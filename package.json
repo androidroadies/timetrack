@@ -17,7 +17,8 @@
     "dist:win": "npm run build && electron-builder --win",
     "dist:mac": "npm run build && electron-builder --mac",
     "dev:admin": "vite --config vite.admin.config.ts",
-    "build:admin": "tsc -p tsconfig.admin.json && vite build --config vite.admin.config.ts"
+    "build:admin": "tsc -p tsconfig.admin.json && vite build --config vite.admin.config.ts",
+    "build:pages-branch": "npm run build:admin && node scripts/publish-branch-site.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.92.0",

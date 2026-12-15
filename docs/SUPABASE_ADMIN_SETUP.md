@@ -1,5 +1,12 @@
 # Admin website and Supabase setup
 
+GitHub Pages can also publish from `main / (root)`. The committed
+`index.html`, `admin-site/assets` and `.nojekyll` support that publishing
+source. After changing the web app, set `VITE_SUPABASE_URL` and
+`VITE_SUPABASE_PUBLISHABLE_KEY` to the public project values and run
+`npm run build:pages-branch`. Commit the generated files with the source
+changes. Only a publishable or legacy anon key belongs in this build.
+
 The admin website is a static React build hosted by GitHub Pages. Supabase
 hosts the database, private screenshot bucket and authenticated API. The
 Electron app can use this API for employee monitoring. Google Drive remains
