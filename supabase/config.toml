@@ -1,0 +1,4 @@
+project_id = "timetrack"
+
+[functions.admin-api]
+verify_jwt = false

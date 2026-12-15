@@ -1,6 +1,7 @@
 import {
   BrowserWindow,
   app,
+  ipcMain,
   powerMonitor,
   safeStorage,
   session,
@@ -27,11 +28,13 @@ import { getOrCreateDeviceIdentity } from './storage/deviceIdentity';
 import { OfflineQueueService } from './storage/offlineQueue';
 import { SettingsStore } from './storage/settingsStore';
 import { TrayManager } from './tray/trayManager';
+import { SupabaseDesktopMonitor, supabaseDesktopConfig } from './supabase/desktopMonitor';
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let monitoringEngineRef: MonitoringEngine | null = null;
 let trayManagerRef: TrayManager | null = null;
+let supabaseMonitorRef: SupabaseDesktopMonitor | null = null;
 
 function resolveAssetsDir(): string {
   if (app.isPackaged) {
@@ -102,7 +105,6 @@ async function bootstrap(): Promise<void> {
     app.quit();
     return;
   }
-
   app.on('second-instance', () => {
     showOrFocusWindow();
   });
@@ -115,6 +117,52 @@ async function bootstrap(): Promise<void> {
     callback(false);
   });
 
+  if (supabaseDesktopConfig().enabled) {
+    const userDataDir = app.getPath('userData');
+    const assetsDir = resolveAssetsDir();
+    const cryptoService = new CryptoService(userDataDir, safeStorage);
+    const settingsStore = new SettingsStore(userDataDir);
+    await settingsStore.init();
+    const capture = new ScreenshotCaptureService();
+    const device = await getOrCreateDeviceIdentity(userDataDir);
+    const guard = new SensitiveAppGuard({
+      listWindowTitles: () => capture.listVisibleWindowTitles(),
+      getForegroundWindowLabel: process.platform === 'win32' ? () => queryWindowsForegroundTitle() : undefined,
+    });
+    const monitor = new SupabaseDesktopMonitor({ dir: userDataDir, crypto: cryptoService, device, capture, guard });
+    supabaseMonitorRef = monitor;
+    ipcMain.handle('supabase:state', () => monitor.state());
+    ipcMain.handle('supabase:login', (_event, email: unknown, password: unknown) => {
+      if (typeof email !== 'string' || email.length > 254 || typeof password !== 'string' || password.length > 128)
+        throw new Error('Invalid credentials.');
+      return monitor.login(email, password);
+    });
+    ipcMain.handle('supabase:logout', () => monitor.logout());
+    ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown) => {
+      if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
+        throw new Error('Invalid action.');
+      return monitor.control(action, consent === true);
+    });
+    mainWindow = createMainWindow(assetsDir, settingsStore);
+    const tray = new TrayManager(assetsDir, {
+      onShowWindow: showOrFocusWindow,
+      onStart: () => void monitor.control('start').catch(() => undefined),
+      onPause: () => void monitor.control('pause').catch(() => undefined),
+      onResume: () => void monitor.control('resume').catch(() => undefined),
+      onStop: () => void monitor.control('stop').catch(() => undefined),
+      onQuit: () => app.quit(),
+    });
+    tray.init(monitor.trayState());
+    trayManagerRef = tray;
+    const trayTimer = setInterval(() => tray.update(monitor.trayState()), 1000);
+    app.once('will-quit', () => clearInterval(trayTimer));
+    powerMonitor.on('suspend', () => void monitor.systemPause());
+    powerMonitor.on('lock-screen', () => void monitor.systemPause());
+    app.on('activate', showOrFocusWindow);
+    return;
+  }
+
+  ipcMain.handle('supabase:state', () => ({ enabled: false }));
   const userDataDir = app.getPath('userData');
   const assetsDir = resolveAssetsDir();
 
@@ -245,6 +293,13 @@ async function bootstrap(): Promise<void> {
 app.on('before-quit', async (event) => {
   if (!isQuitting) {
     isQuitting = true;
+    if (supabaseMonitorRef) {
+      event.preventDefault();
+      await supabaseMonitorRef.shutdown().catch(() => undefined);
+      trayManagerRef?.destroy();
+      app.exit(0);
+      return;
+    }
     if (monitoringEngineRef) {
       event.preventDefault();
       await monitoringEngineRef.handleShutdown().catch(() => undefined);

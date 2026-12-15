@@ -1,0 +1,298 @@
+import { createClient } from 'npm:@supabase/supabase-js@2'
+
+const db = createClient(
+  Deno.env.get('SUPABASE_URL')!,
+  Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+  { auth: { persistSession: false, autoRefreshToken: false } },
+)
+const encoder = new TextEncoder()
+const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+const digest = async (value: string) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))))
+const random = (size: number) => hex(crypto.getRandomValues(new Uint8Array(size)))
+
+async function passwordHash(password: string, salt: string) {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(salt), iterations: 600000 }, key, 256,
+  )
+  return hex(new Uint8Array(bits))
+}
+function equal(a: string, b: string) {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+function fail(status: number, message: string): never {
+  throw new Response(JSON.stringify({ error: message }), { status, headers: { 'Content-Type': 'application/json' } })
+}
+function checked<T>(result: { data: T; error: unknown }): T {
+  if (result.error) throw new Error('Database operation failed')
+  return result.data
+}
+type Admin = { user_id: string; email: string; role: string; status: string }
+async function authenticate(req: Request, adminOnly = true): Promise<Admin> {
+  const token = req.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
+  if (!token) fail(401, 'Please sign in')
+  const session = checked(await db.from('user_sessions').select('id,user_id,expires_at,revoked_at')
+    .eq('token_hash', await digest(token)).maybeSingle())
+  if (!session || session.revoked_at || Date.parse(session.expires_at) <= Date.now()) fail(401, 'Session expired')
+  const user = checked(await db.from('approved_users').select('user_id,email,role,status')
+    .eq('user_id', session.user_id).maybeSingle())
+  if (!user || user.status !== 'active' || (adminOnly && user.role !== 'admin')) fail(403, 'Access denied')
+  return user
+}
+async function audit(admin: Admin, action: string, target?: string) {
+  checked(await db.from('admin_access_logs').insert({
+    admin_user_id: admin.user_id, admin_email: admin.email, action, target_user_id: target ?? null,
+  }))
+}
+const userFields = 'user_id,name,email,role,status,last_login_at,created_at,updated_at'
+function stringField(value: unknown, label: string, max: number) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400, 'Invalid ' + label)
+  return value.trim()
+}
+function passwordField(value: unknown) {
+  if (typeof value !== 'string' || value.length < 12 || value.length > 128) fail(400, 'Password must contain 12–128 characters')
+  return value
+}
+async function handle(req: Request) {
+  if (req.method !== 'POST') fail(405, 'Use POST')
+  if (Number(req.headers.get('content-length') || 0) > 14 * 1024 * 1024) fail(413, 'Request too large')
+  let body: Record<string, unknown>
+  try {
+    const raw = await req.text()
+    if (raw.length > 14 * 1024 * 1024) fail(413, 'Request too large')
+    body = JSON.parse(raw)
+    if (!body || Array.isArray(body) || typeof body !== 'object') fail(400, 'Invalid request')
+  } catch { fail(400, 'Invalid request') }
+  const action = body.action
+  if (JSON.stringify(body).length > 131072 && action === 'desktop_sync') fail(413, 'Request too large')
+  if (JSON.stringify(body).length > 16384 && action !== 'desktop_upload' && action !== 'desktop_sync') fail(413, 'Request too large')
+  if (action === 'login' || action === 'desktop_login') {
+    const email = stringField(body.email, 'email', 254).toLowerCase()
+    const password = typeof body.password === 'string' ? body.password : ''
+    if (!password || password.length > 128) fail(401, 'Invalid email or password')
+    const allowed = checked(await db.rpc('consume_admin_login_attempt', { p_key: await digest(email) }))
+    if (!allowed) fail(429, 'Too many attempts. Try again in 15 minutes.')
+    const user = checked(await db.from('approved_users').select('*').eq('email', email).maybeSingle())
+    const hash = await passwordHash(password, user?.password_salt ?? '00000000000000000000000000000000')
+    if (!user || !equal(hash, user.password_hash) || user.status !== 'active' || (action === 'login' && user.role !== 'admin'))
+      fail(401, 'Invalid email or password')
+    const token = random(32)
+    checked(await db.from('admin_login_limits').delete().eq('key_hash', await digest(email)))
+    const expires = new Date(Date.now() + 12 * 3600000).toISOString()
+    checked(await db.from('user_sessions').insert({
+      user_id: user.user_id, token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
+    }))
+    checked(await db.from('approved_users').update({ last_login_at: new Date().toISOString() }).eq('user_id', user.user_id))
+    if (action === 'login') await audit(user, 'admin_login')
+    return { token, expires, user: { user_id: user.user_id, name: user.name, email: user.email, role: user.role } }
+  }
+  if (typeof action === 'string' && action.startsWith('desktop_')) {
+    const user = await authenticate(req, false)
+    if (action === 'desktop_logout') {
+      const token = req.headers.get('authorization')!.slice(7)
+      checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('token_hash', await digest(token)))
+      return { ok: true }
+    }
+    if (action === 'desktop_settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('id', 1).single()) }
+    const deviceId = stringField(body.deviceId, 'device ID', 64)
+    if (!/^[A-Za-z0-9_-]+$/.test(deviceId)) fail(400, 'Invalid device ID')
+    const deviceName = stringField(body.deviceName, 'device name', 100)
+    const os = stringField(body.os, 'OS', 100)
+    if (action === 'desktop_upload') {
+      const id = stringField(body.id, 'screenshot ID', 36)
+      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)) fail(400, 'Invalid screenshot ID')
+      const date = stringField(body.localDate, 'date', 10)
+      const captured = stringField(body.capturedAt, 'capture time', 40)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(captured))) fail(400, 'Invalid capture date')
+      const image = typeof body.image === 'string' ? body.image : ''
+      if (!image || image.length > 13 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) fail(400, 'Invalid image')
+      const bytes = Uint8Array.from(atob(image), c => c.charCodeAt(0))
+      if (bytes.length > 10 * 1024 * 1024 || bytes[0] !== 0xff || bytes[1] !== 0xd8) fail(400, 'Invalid JPEG')
+      const numberField = (value: unknown, max: number) => {
+        if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > max) fail(400, 'Invalid image dimensions')
+        return Number(value)
+      }
+      const width = numberField(body.width, 10000), height = numberField(body.height, 10000), monitor = numberField(body.monitor, 32)
+      const ownedHash = await digest(user.user_id + ':' + id)
+      const ownedId = ownedHash.slice(0, 8) + '-' + ownedHash.slice(8, 12) + '-4' + ownedHash.slice(13, 16) +
+        '-8' + ownedHash.slice(17, 20) + '-' + ownedHash.slice(20, 32)
+      const path = encodeURIComponent(user.user_id) + '/' + ownedId + '.jpg'
+      const upload = await db.storage.from('screenshots').upload(path, bytes, { contentType: 'image/jpeg', upsert: true })
+      if (upload.error) throw new Error('Storage upload failed')
+      checked(await db.from('screenshots').upsert({
+        id: ownedId, user_id: user.user_id, device_id: deviceId, device_name: deviceName, local_date: date,
+        storage_path: path, file_name: ownedId + '.jpg', captured_at: captured, monitor, width, height,
+        size_bytes: bytes.length, status: 'uploaded',
+      }))
+      return { ok: true }
+    }
+    if (action === 'desktop_sync') {
+      const date = stringField(body.localDate, 'date', 10)
+      const status = body.status
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !['idle','monitoring','paused_manual','paused_system'].includes(String(status))) fail(400, 'Invalid activity')
+      const count = (value: unknown) => {
+        if (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 2147483647) fail(400, 'Invalid count')
+        return Number(value)
+      }
+      const activity = { user_id: user.user_id, device_id: deviceId, device_name: deviceName, os,
+        local_date: date, timezone: stringField(body.timezone, 'timezone', 100),
+        monitored_seconds: count(body.monitoredSeconds), manual_pause_seconds: count(body.manualPauseSeconds),
+        system_pause_seconds: count(body.systemPauseSeconds), screenshots_count: count(body.screenshotsCount),
+        updated_at: new Date().toISOString() }
+      checked(await db.from('daily_activities').upsert(activity))
+      if (Array.isArray(body.segments) && body.segments.length <= 100) {
+        const segments = []
+        for (const segment of body.segments) {
+          if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system'].includes(segment.type) ||
+            !Number.isFinite(Date.parse(segment.start_at)) || (segment.end_at && !Number.isFinite(Date.parse(segment.end_at)))) fail(400, 'Invalid segment')
+          const segmentId = await digest(user.user_id + ':' + deviceId + ':' + stringField(segment.id, 'segment ID', 128))
+          segments.push({ id: segmentId, user_id: user.user_id, device_id: deviceId, local_date: date,
+            type: segment.type, start_at: segment.start_at, end_at: segment.end_at || null,
+            duration_seconds: count(segment.duration_seconds), reason: typeof segment.reason === 'string' ? segment.reason.slice(0, 100) : null })
+        }
+        if (segments.length) checked(await db.from('time_segments').upsert(segments))
+      }
+      checked(await db.from('device_status').upsert({
+        user_id: user.user_id, device_id: deviceId, device_name: deviceName, os, status,
+        local_date: date, last_seen: new Date().toISOString(), monitored_seconds: activity.monitored_seconds,
+        screenshots_today: activity.screenshots_count,
+      }))
+      return { ok: true }
+    }
+    fail(400, 'Unknown desktop action')
+  }
+  const admin = await authenticate(req)
+  if (action === 'logout') {
+    const token = req.headers.get('authorization')!.slice(7)
+    checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('token_hash', await digest(token)))
+    return { ok: true }
+  }
+  if (action === 'dashboard') {
+    const settings = checked(await db.from('workspace_settings').select('*').eq('id', 1).single())
+    const parts = new Intl.DateTimeFormat('en', { timeZone: settings.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+    const part = (type: string) => parts.find(p => p.type === type)?.value
+    const today = [part('year'), part('month'), part('day')].join('-')
+    const [users, devices, activities] = await Promise.all([
+      db.from('approved_users').select(userFields).order('name').limit(1000),
+      db.from('device_status').select('*').order('last_seen', { ascending: false }).limit(2000),
+      db.from('daily_activities').select('*').eq('local_date', today).limit(2000),
+    ])
+    await audit(admin, 'view_dashboard')
+    return { settings, users: checked(users), devices: checked(devices), activities: checked(activities) }
+  }
+  if (action === 'gallery') {
+    const userId = stringField(body.userId, 'user', 128)
+    const date = stringField(body.date, 'date', 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(400, 'Invalid date')
+    const page = Number.isInteger(body.page) && Number(body.page) >= 0 ? Math.min(Number(body.page), 10000) : 0
+    const result = await db.from('screenshots').select('*', { count: 'exact' })
+      .eq('user_id', userId).eq('local_date', date).eq('status', 'uploaded')
+      .order('captured_at', { ascending: false }).range(page * 24, page * 24 + 23)
+    const rows = checked(result)
+    const items = await Promise.all((rows ?? []).map(async row => {
+      if (row.storage_bucket !== 'screenshots') return { ...row, url: null }
+      const signed = await db.storage.from('screenshots').createSignedUrl(row.storage_path, 120)
+      return { ...row, url: signed.data?.signedUrl ?? null }
+    }))
+    await audit(admin, 'view_employee_gallery', userId)
+    const [activities, segments] = await Promise.all([
+      db.from('daily_activities').select('*').eq('user_id', userId).eq('local_date', date),
+      db.from('time_segments').select('*').eq('user_id', userId).eq('local_date', date).order('start_at'),
+    ])
+    return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments) }
+  }
+  if (action === 'users') return { users: checked(await db.from('approved_users').select(userFields).order('name').limit(1000)) }
+  if (action === 'save_user') {
+    const name = stringField(body.name, 'name', 100)
+    const email = stringField(body.email, 'email', 254).toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Invalid email')
+    if (body.role !== 'admin' && body.role !== 'employee') fail(400, 'Invalid role')
+    if (body.status !== 'active' && body.status !== 'suspended') fail(400, 'Invalid status')
+    const id = typeof body.userId === 'string' && body.userId ? body.userId : random(16)
+    if (id === admin.user_id && (body.role !== 'admin' || body.status !== 'active')) fail(400, 'You cannot disable your own admin access')
+    const values: Record<string, unknown> = { user_id: id, name, email, role: body.role, status: body.status, updated_at: new Date().toISOString() }
+    if (body.password) {
+      const salt = random(16)
+      values.password_salt = salt
+      values.password_hash = await passwordHash(passwordField(body.password), salt)
+    }
+    if (body.userId) {
+      const existing = checked(await db.from('approved_users').select('user_id').eq('user_id', id).maybeSingle())
+      if (!existing) fail(404, 'User not found')
+      checked(await db.from('approved_users').update(values).eq('user_id', id))
+      if (body.password || body.status === 'suspended')
+        checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('user_id', id))
+    } else {
+      if (!values.password_hash) fail(400, 'A password is required for a new user')
+      const result = await db.from('approved_users').insert(values)
+      if (result.error?.code === '23505') fail(409, 'Email already exists')
+      checked(result)
+    }
+    await audit(admin, 'save_user', id)
+    return { ok: true }
+  }
+  if (action === 'settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('id', 1).single()) }
+  if (action === 'save_settings') {
+    const patch = body.settings as Record<string, unknown>
+    if (!patch || typeof patch !== 'object') fail(400, 'Invalid settings')
+    const ranges: Record<string, [number, number]> = {
+      screenshot_interval_seconds: [30, 3600], screenshot_quality: [30, 100],
+      screenshot_max_width: [800, 3840], sync_interval_seconds: [15, 1800], retention_days: [1, 3650],
+    }
+    const update: Record<string, unknown> = {}
+    for (const [key, [min, max]] of Object.entries(ranges)) {
+      if (patch[key] === undefined) continue
+      if (!Number.isInteger(patch[key]) || Number(patch[key]) < min || Number(patch[key]) > max) fail(400, 'Invalid ' + key)
+      update[key] = patch[key]
+    }
+    for (const key of ['working_hours_start', 'working_hours_end']) {
+      if (patch[key] === undefined) continue
+      if (typeof patch[key] !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(patch[key])) fail(400, 'Invalid working hours')
+      update[key] = patch[key]
+    }
+    if (patch.enforce_working_hours !== undefined) {
+      if (typeof patch.enforce_working_hours !== 'boolean') fail(400, 'Invalid schedule setting')
+      update.enforce_working_hours = patch.enforce_working_hours
+    }
+    if (patch.working_days !== undefined) {
+      const days = ['mon','tue','wed','thu','fri','sat','sun']
+      if (!Array.isArray(patch.working_days) || !patch.working_days.length || patch.working_days.some(d => !days.includes(d))) fail(400, 'Invalid working days')
+      update.working_days = [...new Set(patch.working_days)]
+    }
+    if (Object.keys(update).length === 0) fail(400, 'No settings provided')
+    update.updated_at = new Date().toISOString()
+    checked(await db.from('workspace_settings').update(update).eq('id', 1))
+    await audit(admin, 'update_settings')
+    return { ok: true }
+  }
+  if (action === 'logs') return { logs: checked(await db.from('admin_access_logs').select('*').order('timestamp', { ascending: false }).limit(200)) }
+  fail(400, 'Unknown action')
+}
+
+Deno.serve(async req => {
+  const origin = req.headers.get('origin')
+  const allowedOrigin = Deno.env.get('ADMIN_WEB_ORIGIN')
+  const cors = {
+    'Access-Control-Allow-Origin': allowedOrigin || '*',
+    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Vary': 'Origin',
+    'Cache-Control': 'no-store',
+  }
+  if (allowedOrigin && origin && origin !== allowedOrigin) return new Response('Forbidden', { status: 403 })
+  if (req.method === 'OPTIONS') return new Response(null, { headers: cors })
+  try {
+    return Response.json(await handle(req), { headers: cors })
+  } catch (err) {
+    if (err instanceof Response) {
+      const headers = new Headers(err.headers)
+      for (const [key, value] of Object.entries(cors)) headers.set(key, value)
+      return new Response(err.body, { status: err.status, headers })
+    }
+    console.error('admin-api request failed', err instanceof Error ? err.message : 'unknown error')
+    return Response.json({ error: 'Request failed. Check the function logs.' }, { status: 500, headers: cors })
+  }
+})

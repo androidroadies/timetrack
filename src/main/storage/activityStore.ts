@@ -205,6 +205,13 @@ export class ActivityStore {
     return rec;
   }
 
+  async closeCurrentSegment(now = new Date()): Promise<void> {
+    if (!this.currentRecord) return;
+    this.closeOpenSegmentSync(this.currentRecord, now);
+    Object.assign(this.currentRecord, recalculateActivityTotals(this.currentRecord, now.getTime()), { updated_at: now.toISOString() });
+    await this.persistCurrent();
+  }
+
   private closeOpenSegmentSync(rec: DailyActivityRecord, now: Date): void {
     const nowIso = now.toISOString();
     const nowMs = now.getTime();

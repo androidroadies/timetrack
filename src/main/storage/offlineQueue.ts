@@ -97,6 +97,26 @@ export class OfflineQueueService {
     });
   }
 
+  /** Flush to a non-Drive transport using the same encrypted queue and retry ledger. */
+  async flushTo(upload: (item: OfflineQueueItem, jpeg: Buffer) => Promise<void>): Promise<void> {
+    for (const item of [...this.items]) {
+      if (Date.parse(item.next_retry_at) > Date.now()) continue;
+      if (this.uploadedIds.has(item.id)) {
+        await this.removeItemAndBlob(item.id, item.blob_file);
+        continue;
+      }
+      try {
+        const encrypted = await fs.promises.readFile(path.join(this.blobsDir, item.blob_file));
+        const jpeg = await this.crypto.decryptBuffer(encrypted);
+        await upload(item, jpeg);
+        await this.markUploadedAndDeleteBlob(item.id, item.blob_file);
+      } catch (err) {
+        await this.markFailedAttempt(item.id, err instanceof Error ? err.message : 'Upload failed');
+        throw err;
+      }
+    }
+  }
+
   private async enforceRetentionAndQuotaInternal(
     maxStorageMb: number,
     retentionDays: number,

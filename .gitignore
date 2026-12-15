@@ -7,3 +7,7 @@ coverage/
 *.log
 .DS_Store
 Thumbs.db
+
+web-admin-dist/
+web-admin/.env.local
+.env.admin.local

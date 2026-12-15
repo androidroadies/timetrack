@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CryptoService, type SafeStorageAdapter } from '../src/main/security/cryptoService';
 import { OfflineQueueService } from '../src/main/storage/offlineQueue';
 import type { GoogleDriveClient } from '../src/main/google-drive/driveClient';
@@ -35,6 +35,29 @@ afterEach(async () => {
 });
 
 describe('CryptoService & OfflineQueueService', () => {
+  it('retains failed uploads and deletes encrypted blobs after a transport succeeds', async () => {
+    const dir = await makeTempDir();
+    const queue = new OfflineQueueService(dir, new CryptoService(dir, createMockSafeStorage()));
+    await queue.init();
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+    await queue.enqueue({ item: {
+      id: 'transport-test', user_id: 'EMP001', device_id: 'DEV1', device_name: 'PC1',
+      file_name: 'shot.jpg', local_date: '2026-12-15', captured_at: new Date().toISOString(),
+      monitor: 1, width: 100, height: 100, size_bytes: jpeg.length, sha256: CryptoService.sha256Hex(jpeg),
+    }, jpegBuffer: jpeg, maxStorageMb: 100, retentionDays: 7 });
+    await expect(queue.flushTo(async () => { throw new Error('offline'); })).rejects.toThrow('offline');
+    expect(queue.getPendingStats().count).toBe(1);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 1000000);
+    try {
+      await queue.flushTo(async (item, bytes) => {
+        expect(item.user_id).toBe('EMP001');
+        expect(bytes.equals(jpeg)).toBe(true);
+      });
+    } finally { clock.mockRestore(); }
+    expect(queue.getPendingStats().count).toBe(0);
+    await expect(fs.promises.access(path.join(dir, 'offline_queue', 'blobs', 'transport-test.bin'))).rejects.toThrow();
+  });
   it('refuses plain-text storage if OS safeStorage is unavailable', async () => {
     const dir = await makeTempDir();
     const cryptoSvc = new CryptoService(dir, createMockSafeStorage(false));

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from '@shared/constants';
 import type { ElectronDesktopAPI } from '@shared/ipcApi';
+import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
 import type {
   MonitorRuntimeState,
 } from '@shared/types';
@@ -64,3 +65,10 @@ const desktopApi: ElectronDesktopAPI = {
 };
 
 contextBridge.exposeInMainWorld('electronAPI', desktopApi);
+const supabaseDesktop: SupabaseDesktopApi = {
+  state: () => ipcRenderer.invoke('supabase:state'),
+  login: (email, password) => ipcRenderer.invoke('supabase:login', email, password),
+  logout: () => ipcRenderer.invoke('supabase:logout'),
+  control: (action, consent) => ipcRenderer.invoke('supabase:control', action, consent),
+};
+contextBridge.exposeInMainWorld('supabaseDesktop', supabaseDesktop);

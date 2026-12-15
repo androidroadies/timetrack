@@ -1,0 +1,263 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
+import { getLocalDateParts, isWithinWorkingSchedule } from '@shared/time';
+import type { SupabaseDesktopState } from '@shared/supabaseDesktop';
+import type { GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
+import { ActivityStore } from '../storage/activityStore';
+import { OfflineQueueService } from '../storage/offlineQueue';
+import type { DeviceIdentity } from '../storage/deviceIdentity';
+import type { CryptoService } from '../security/cryptoService';
+import type { ScreenshotCaptureService } from '../screenshot/captureService';
+import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
+
+type DesktopSession = { token: string; expires: string; user: { user_id: string; name: string; email: string } };
+
+declare const __BUILD_SUPABASE_URL__: string | undefined;
+declare const __BUILD_SUPABASE_KEY__: string | undefined;
+export function supabaseDesktopConfig() {
+  const url = (process.env.SUPABASE_URL || (typeof __BUILD_SUPABASE_URL__ !== 'undefined' ? __BUILD_SUPABASE_URL__ : '') || '').replace(/\/$/, '');
+  const key = process.env.SUPABASE_PUBLISHABLE_KEY || (typeof __BUILD_SUPABASE_KEY__ !== 'undefined' ? __BUILD_SUPABASE_KEY__ : '') || '';
+  if (url && !/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url))
+    throw new Error('SUPABASE_URL must be a Supabase HTTPS project URL or local development URL.');
+  return { url, key, enabled: Boolean(url && key) };
+}
+
+export class SupabaseDesktopMonitor {
+  private session: DesktopSession | null = null;
+  private status: SupabaseDesktopState['status'] = 'idle';
+  private settings: GlobalSettingsConfig = { ...DEFAULT_GLOBAL_SETTINGS,
+    updated_at: new Date().toISOString(), working_days: [...DEFAULT_GLOBAL_SETTINGS.working_days] };
+  private queue: OfflineQueueService | null = null;
+  private activity: ActivityStore | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private work: Promise<void> | null = null;
+  private nextCapture = 0;
+  private nextSync = 0;
+  private message = 'Sign in to begin.';
+  private consent = false;
+  private accessRevoked = false;
+  constructor(private readonly deps: {
+    dir: string; crypto: CryptoService; device: DeviceIdentity;
+    capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
+  }) {}
+
+  private async request<T>(action: string, payload: Record<string, unknown> = {}, token = this.session?.token): Promise<T> {
+    const { url, key } = supabaseDesktopConfig();
+    const response = await fetch(url + '/functions/v1/admin-api', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', apikey: key,
+        ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: JSON.stringify({ ...payload, action }), signal: AbortSignal.timeout(60000),
+    });
+    const result = await response.json() as T & { error?: string };
+    if (!response.ok) {
+      if (token && (response.status === 401 || response.status === 403)) {
+        this.accessRevoked = true;
+      }
+      throw new Error(result.error || 'Supabase request failed');
+    }
+    return result;
+  }
+  async login(email: string, password: string) {
+    if (this.session) throw new Error('Sign out first.');
+    const session = await this.request<DesktopSession>('desktop_login', { email, password }, undefined);
+    const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings', {}, session.token);
+    const userDir = path.join(this.deps.dir, 'supabase', crypto.createHash('sha256').update(session.user.user_id).digest('hex'));
+    const queue = new OfflineQueueService(userDir, this.deps.crypto);
+    await queue.init();
+    const activity = new ActivityStore(userDir, this.deps.device);
+    const s = remote.settings;
+    this.applySettings(s);
+    this.accessRevoked = false;
+    this.session = session; this.queue = queue; this.activity = activity;
+    await activity.loadOrCreateToday(session.user.user_id, this.settings.timezone);
+    this.message = 'Ready. Review the monitoring notice before starting.';
+    this.startTimer();
+    await this.tick();
+    return this.state();
+  }
+  private applySettings(s: Record<string, unknown>) {
+    const interval = Number(s.screenshot_interval_seconds);
+    const weekdays: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    this.settings = { ...DEFAULT_GLOBAL_SETTINGS,
+      updated_at: typeof s.updated_at === 'string' ? s.updated_at : new Date().toISOString(),
+      screenshot_interval_seconds: Number.isInteger(interval) && interval >= 30 && interval <= 3600
+        ? interval : DEFAULT_GLOBAL_SETTINGS.screenshot_interval_seconds,
+      screenshot_quality: Number(s.screenshot_quality), screenshot_max_width: Number(s.screenshot_max_width),
+      drive_sync_interval_seconds: Number(s.sync_interval_seconds), timezone: String(s.timezone),
+      enforce_working_hours: Boolean(s.enforce_working_hours),
+      working_hours_start: String(s.working_hours_start), working_hours_end: String(s.working_hours_end),
+      working_days: Array.isArray(s.working_days)
+        ? weekdays.filter(day => (s.working_days as unknown[]).includes(day)) : [...DEFAULT_GLOBAL_SETTINGS.working_days],
+      sensitive_app_exclusions: Array.isArray(s.sensitive_app_exclusions) ? s.sensitive_app_exclusions.map(String) : DEFAULT_GLOBAL_SETTINGS.sensitive_app_exclusions,
+      local_queue_max_mb: Number(s.local_queue_max_mb), local_queue_retention_days: Number(s.local_queue_retention_days),
+    };
+  }
+  private startTimer() {
+    if (!this.timer) this.timer = setInterval(() => { void this.tick(); }, 1000);
+  }
+  private async tick() {
+    if (this.work || !this.session) return;
+    this.work = this.performTick().catch(err => {
+      this.message = err instanceof Error ? err.message : 'Sync failed';
+      this.nextSync = Date.now() + 15000;
+      if (this.accessRevoked && this.status !== 'idle' && this.session && this.activity) {
+        this.status = 'paused_system';
+        this.consent = false;
+        void this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
+        this.message = 'Access expired or was revoked. Sign out and contact your administrator.';
+      }
+    }).finally(() => { this.work = null; });
+    await this.work;
+  }
+  private async performTick() {
+    const session = this.session, queue = this.queue, activity = this.activity;
+    if (!session || !queue || !activity) return;
+    if (this.accessRevoked) return;
+    if (Date.parse(session.expires) <= Date.now()) {
+      if (this.status !== 'idle') await activity.closeActiveSegment(session.user.user_id, this.settings.timezone);
+      this.status = 'idle'; this.consent = false;
+      this.message = 'Session expired. Sign out and sign in again.';
+      return;
+    }
+    const zone = this.settings.timezone;
+    const today = getLocalDateParts(new Date(), zone).dateKey;
+    if (activity.getSnapshot()?.date !== today) {
+      await activity.closeCurrentSegment();
+      await activity.loadOrCreateToday(session.user.user_id, zone);
+      if (this.status !== 'idle') await activity.openSegment(session.user.user_id, zone, this.status, 'day_rollover');
+    }
+    if (this.status === 'monitoring' && Date.now() >= this.nextCapture) {
+      if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) {
+        this.status = 'paused_system';
+        await activity.openSegment(session.user.user_id, zone, 'paused_system', 'outside_working_hours');
+        this.message = 'Paused outside configured working hours.';
+      }
+    }
+    if (this.status === 'monitoring' && Date.now() >= this.nextCapture) {
+      this.nextCapture = Date.now() + this.settings.screenshot_interval_seconds * 1000;
+      const excluded = await this.deps.guard.check(this.settings.sensitive_app_exclusions);
+      if (excluded.excluded) this.message = 'Capture skipped for a sensitive application.';
+      else if (this.status === 'monitoring') {
+        const frames = await this.deps.capture.captureAllMonitors({ quality: this.settings.screenshot_quality, maxWidth: this.settings.screenshot_max_width });
+        const now = new Date(), parts = getLocalDateParts(now, zone);
+        if (this.status !== 'monitoring') return;
+        for (const frame of frames) {
+          await queue.enqueue({ item: {
+            id: crypto.randomUUID(), user_id: session.user.user_id, device_id: this.deps.device.device_id,
+            device_name: this.deps.device.device_name, file_name: parts.timeFilenamePart + '.jpg',
+            local_date: parts.dateKey, captured_at: now.toISOString(), monitor: frame.monitor,
+            width: frame.width, height: frame.height, size_bytes: frame.jpegBuffer.length,
+            sha256: CryptoHash(frame.jpegBuffer),
+          }, jpegBuffer: frame.jpegBuffer, maxStorageMb: this.settings.local_queue_max_mb,
+          retentionDays: this.settings.local_queue_retention_days });
+        }
+        this.message = 'Screenshot captured.';
+      }
+    }
+    if (Date.now() >= this.nextSync) {
+      this.nextSync = Date.now() + this.settings.drive_sync_interval_seconds * 1000;
+      const device = this.deps.device;
+      const identity = { deviceId: device.device_id, deviceName: device.device_name, os: device.os };
+      const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings');
+      this.applySettings(remote.settings);
+      await queue.flushTo(async (item, jpeg) => {
+        if (item.user_id !== session.user.user_id) throw new Error('Queue belongs to another user');
+        await this.request('desktop_upload', { ...identity, id: item.id, localDate: item.local_date,
+          capturedAt: item.captured_at, width: item.width, height: item.height, monitor: item.monitor, image: jpeg.toString('base64') });
+        await activity.upsertScreenshotRecord(session.user.user_id, zone, {
+          id: item.id, user_id: item.user_id, device_id: item.device_id, device_name: item.device_name,
+          file_name: item.file_name, google_drive_file_id: item.id, captured_at: item.captured_at,
+          uploaded_at: new Date().toISOString(), monitor: item.monitor, status: 'uploaded',
+        }, item.local_date);
+      });
+      const snap = activity.getSnapshot();
+      if (snap) await this.request('desktop_sync', { ...identity, localDate: snap.date, timezone: zone, status: this.status,
+        monitoredSeconds: snap.monitored_seconds, manualPauseSeconds: snap.manual_pause_seconds,
+        systemPauseSeconds: snap.system_pause_seconds, screenshotsCount: snap.screenshots_count,
+        segments: snap.segments.slice(-100) });
+      await activity.persistCurrent();
+    }
+  }
+  state(): SupabaseDesktopState {
+    const snap = this.activity?.getSnapshot();
+    return { enabled: true, user: this.session?.user ?? null, status: this.status, seconds: snap?.monitored_seconds ?? 0,
+      screenshots: snap?.screenshots_count ?? 0, screenshotIntervalSeconds: this.settings.screenshot_interval_seconds,
+      pending: this.queue?.getPendingStats().count ?? 0,
+      message: this.message, macPermission: this.deps.capture.getMacScreenPermissionStatus() };
+  }
+  async control(action: 'start' | 'pause' | 'resume' | 'stop', consent = false) {
+    if (!this.session || !this.activity) throw new Error('Sign in first.');
+    if (this.accessRevoked && action !== 'stop' && action !== 'pause') throw new Error('Access revoked. Sign out and sign in again.');
+    if (Date.parse(this.session.expires) <= Date.now() && action !== 'stop' && action !== 'pause')
+      throw new Error('Session expired. Sign out and sign in again.');
+    const previous = this.status;
+    if (action === 'pause' && previous === 'monitoring') this.status = 'paused_manual';
+    if (action === 'stop') this.status = 'idle';
+    if (this.work) await this.work;
+    const id = this.session.user.user_id, zone = this.settings.timezone;
+    if (action === 'start' && previous === 'idle') {
+      if (!consent && !this.consent) throw new Error('Acknowledge the monitoring notice first.');
+      const permission = this.deps.capture.getMacScreenPermissionStatus();
+      if (permission === 'denied' || permission === 'restricted') throw new Error('Enable screen recording permission first.');
+      if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
+      this.consent = true; this.status = 'monitoring'; this.nextCapture = 0;
+      await this.activity.openSegment(id, zone, 'monitoring', 'user_started');
+    } else if (action === 'resume' && this.status !== 'idle') {
+      if (!this.consent) throw new Error('Acknowledge the monitoring notice first.');
+      if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
+      this.status = 'monitoring'; this.nextCapture = 0;
+      await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed');
+    } else if (action === 'pause' && previous === 'monitoring') {
+      await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused');
+    } else if (action === 'stop') {
+      this.status = 'idle'; await this.activity.closeActiveSegment(id, zone);
+    }
+    this.message = this.status === 'monitoring' ? 'Monitoring active.' : 'Monitoring ' + this.status + '.';
+    this.nextSync = 0;
+    await this.tick();
+    return this.state();
+  }
+  async systemPause() {
+    if (this.status !== 'monitoring' || !this.session || !this.activity) return;
+    this.status = 'paused_system';
+    await this.activity.openSegment(this.session.user.user_id, this.settings.timezone, 'paused_system', 'system_lock_or_sleep');
+    this.message = 'Paused by system. Resume manually when ready.';
+    this.nextSync = 0;
+  }
+  async logout() {
+    this.status = 'idle';
+    if (this.work) await this.work;
+    if (this.activity && this.session) await this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
+    this.status = 'idle';
+    if (this.session) {
+      this.nextSync = 0; await this.tick();
+      await this.request('desktop_logout').catch(() => undefined);
+    }
+    this.session = null; this.activity = null; this.queue = null; this.consent = false;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null; this.message = 'Signed out.';
+    return this.state();
+  }
+  async shutdown() {
+    this.status = 'idle';
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    if (this.work) await this.work;
+    if (this.session && this.activity) {
+      this.status = 'idle';
+      await this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
+      this.nextSync = 0; await this.tick();
+    }
+  }
+  trayState(): MonitorRuntimeState {
+    const s = this.state();
+    return { status: s.status, sessionStartedAt: null, todayMonitoredSeconds: s.seconds, todayManualPauseSeconds: 0,
+      todaySystemPauseSeconds: 0, todayScreenshotsCount: s.screenshots, lastScreenshotAt: null, nextScreenshotAt: null,
+      pendingUploadsCount: s.pending, pendingUploadsBytes: this.queue?.getPendingStats().totalBytes ?? 0,
+      driveStatus: this.session ? 'connected' : 'unconfigured', lastSyncAt: null, lastCaptureMessage: s.message,
+      deviceId: this.deps.device.device_id, deviceName: this.deps.device.device_name, osName: this.deps.device.os,
+      macScreenPermission: this.deps.capture.getMacScreenPermissionStatus(), consentRequired: !this.consent, outsideWorkingHours: false };
+  }
+}
+function CryptoHash(buffer: Buffer) { return crypto.createHash('sha256').update(buffer).digest('hex'); }

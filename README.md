@@ -1,10 +1,18 @@
 # Employee Monitor
 
-Cross-platform desktop application (Windows 10/11 & macOS) built with **Electron**, **React**, **TypeScript**, and **Tailwind CSS** for authorized employee screenshot monitoring with direct **Google Drive API v3** synchronization and JSON-based storage — requiring zero custom backend servers or SQL databases.
+## Admin website and Supabase mode
+
+The browser admin dashboard can be published on GitHub Pages and connected to
+Supabase. The desktop app supports an optional Supabase mode alongside its
+existing Google Drive mode. Follow the [deployment guide](docs/SUPABASE_ADMIN_SETUP.md)
+to configure the project, create the first admin, deploy the Edge Function,
+and publish the website.
+
+Cross-platform desktop application (Windows 10/11 & macOS) built with **Electron**, **React**, **TypeScript**, and **Tailwind CSS** for authorized employee screenshot monitoring. It supports Google Drive synchronization and an optional Supabase mode with a browser-based admin dashboard.
 
 ## Key Capabilities
 
-- **Zero Backend & Zero SQL Database**: Uses atomic local JSON files and Google Drive JSON files (`profile.json`, `status.json`, `status_<device>.json`, `activity_<device>.json`, `activity.json`, `Config/settings.json`, `Config/approved_users.json`, `AdminLogs/`).
+- **Google Drive mode**: Uses atomic local JSON files and Google Drive JSON files (`profile.json`, `status.json`, `status_<device>.json`, `activity_<device>.json`, `activity.json`, `Config/settings.json`, `Config/approved_users.json`, `AdminLogs/`).
 - **Google OAuth 2.0 PKCE + Persistent Session**: System-browser loopback login, automatic access token refresh, immediate revocation detection (`invalid_grant`), and OS-level encrypted token storage via Electron `safeStorage` (Windows DPAPI / macOS Keychain).
 - **Strict Role & Drive Isolation**: Enforces real Google Drive write capabilities (`capabilities.canEdit` / `canAddChildren`) before granting Admin access and supports administrator-provisioned isolated private employee folders.
 - **Multi-Monitor Capture & Privacy**:

@@ -1,0 +1,124 @@
+# Admin website and Supabase setup
+
+The admin website is a static React build hosted by GitHub Pages. Supabase
+hosts the database, private screenshot bucket and authenticated API. The
+Electron app can use this API for employee monitoring. Google Drive remains
+available when Supabase desktop configuration is absent.
+
+## 1. Prepare Supabase
+
+Create or select a Supabase project. Copy its **Project URL** and
+**publishable key** from the project settings. A legacy anon key also works.
+Never put a service-role key or secret key in the website, desktop build or
+GitHub variables.
+
+From the repository root, install the Supabase CLI or use it through npx.
+Sign in and link the intended project before applying migrations.
+
+```powershell
+npx supabase login
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase db push
+npx supabase functions deploy admin-api --no-verify-jwt
+```
+
+The function uses Supabase's server-provided service-role key. JWT
+verification is disabled at the gateway because this application uses its
+own opaque, hashed sessions. The function validates the session and current
+user role on every protected request. Tables have RLS enabled and direct
+client access is revoked. Screenshot URLs are signed for two minutes after
+an admin authorization check.
+
+For a production deployment, restrict browser origins to the GitHub Pages
+origin. This is an additional browser control and does not replace session
+authorization. Use the origin without the repository path.
+
+```powershell
+npx supabase secrets set ADMIN_WEB_ORIGIN=https://androidroadies.github.io
+```
+
+## 2. Create the first admin
+
+Run the following in an interactive terminal. Enter a password of at least
+12 characters when prompted. The script prints an SQL insert containing a
+salt and PBKDF2-SHA256 hash. Copy that statement into the Supabase SQL
+Editor and run it in the intended project.
+
+```powershell
+node scripts/create-admin-sql.mjs admin@example.com "Workspace Admin"
+```
+
+The password is entered locally and is not included in the SQL. After
+signing in to the website, use **Employees → Add user** to create employee
+accounts. Share credentials through your organization's approved channel.
+The website uses application-managed accounts and sessions stored in
+`approved_users` and `user_sessions`.
+
+## 3. Publish GitHub Pages
+
+In the GitHub repository, open **Settings → Secrets and variables → Actions
+→ Variables** and create these repository variables.
+
+| Variable | Value |
+| --- | --- |
+| `SUPABASE_URL` | Project URL, such as `https://PROJECT_REF.supabase.co` |
+| `SUPABASE_PUBLISHABLE_KEY` | Publishable or legacy anon key |
+
+Then open **Settings → Pages → Build and deployment** and select **GitHub
+Actions**. Commit and push the changes to `main`, or run **Publish admin
+website** from the Actions tab after the workflow exists on the default
+branch. The deploy job displays the published URL. For the current repository
+remote, the expected project URL is
+[https://androidroadies.github.io/timetrack/](https://androidroadies.github.io/timetrack/).
+GitHub Pages availability depends on the repository's plan and settings.
+
+The static site is public. Data access requires an active admin session.
+The browser stores its session in session storage until sign-out or expiry.
+Avoid placing sensitive data or privileged keys in the repository.
+
+## 4. Configure employee desktops
+
+For development, add these values to the local, ignored `.env` file.
+
+```dotenv
+SUPABASE_URL=https://PROJECT_REF.supabase.co
+SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
+```
+
+Run `npm run dev`. The desktop opens the Supabase employee sign-in screen
+when both values are set. Sign in with an employee account created in the
+admin website, acknowledge the monitoring notice and start monitoring.
+The dashboard receives device status, daily totals, time segments and
+screenshots. Offline screenshots are encrypted locally and retried while
+the employee session remains available. Sign in again after the 12-hour
+session expires to resume pending uploads.
+
+For a packaged desktop build, set the same variables in the build environment
+or local `.env` before running `npm run dist:win` or `npm run dist:mac`.
+The project URL and publishable key are embedded at build time. Keep the
+service-role key out of the desktop build. Existing Google Drive data is
+not automatically imported into Supabase.
+
+## 5. Verify
+
+1. Sign in to the published admin website.
+2. Create an employee and sign in to the configured desktop app.
+3. Acknowledge the notice and start monitoring.
+4. Refresh **Overview** after the sync interval. Open **Gallery**, select
+   the employee and date, and load the gallery.
+5. Check **Audit log** for admin actions and **Settings** for workspace
+   monitoring configuration.
+
+To run the website locally, set `VITE_SUPABASE_URL` and
+`VITE_SUPABASE_PUBLISHABLE_KEY` in `web-admin/.env.local`, then run
+`npm run dev:admin`. Build with `npm run build:admin`.
+
+## Retention
+
+The schema includes a retention setting and cleanup log table. Automatic
+deletion is deferred until a purge function and project-specific scheduling
+are configured. The initial migration no longer schedules a request to a
+hard-coded project URL. If an earlier version of that migration was already
+applied, inspect Supabase Cron for the
+`purge-expired-screenshots-daily` job and review its target before enabling
+it. Changing the retention setting alone does not delete cloud screenshots.
