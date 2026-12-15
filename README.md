@@ -1,0 +1,90 @@
+# Employee Monitor
+
+Cross-platform desktop application (Windows 10/11 & macOS) built with **Electron**, **React**, **TypeScript**, and **Tailwind CSS** for authorized employee screenshot monitoring with direct **Google Drive API v3** synchronization and JSON-based storage — requiring zero custom backend servers or SQL databases.
+
+## Key Capabilities
+
+- **Zero Backend & Zero SQL Database**: Uses atomic local JSON files and Google Drive JSON files (`profile.json`, `status.json`, `status_<device>.json`, `activity_<device>.json`, `activity.json`, `Config/settings.json`, `Config/approved_users.json`, `AdminLogs/`).
+- **Google OAuth 2.0 PKCE + Persistent Session**: System-browser loopback login, automatic access token refresh, immediate revocation detection (`invalid_grant`), and OS-level encrypted token storage via Electron `safeStorage` (Windows DPAPI / macOS Keychain).
+- **Strict Role & Drive Isolation**: Enforces real Google Drive write capabilities (`capabilities.canEdit` / `canAddChildren`) before granting Admin access and supports administrator-provisioned isolated private employee folders.
+- **Multi-Monitor Capture & Privacy**:
+  - Configurable capture interval (default 5 minutes) and JPEG quality/resolution optimization.
+  - Excludes configured sensitive applications when active/visible (capture skipped, never records keystrokes, passwords, clipboard, webcam, or microphone).
+  - Automatic pause during OS sleep or screen lock (`powerMonitor`), plus manual Start / Pause / Resume / Stop controls and transparent employee consent.
+  - macOS Screen Recording permission checks and System Settings shortcut.
+- **Offline Encrypted Queue**: Encrypts pending screenshots locally with AES-256-GCM (DEK protected by OS `safeStorage`), enforces configurable retention and MB limits, prevents duplicate uploads, and deletes temporary blobs immediately after Drive upload succeeds.
+- **Unified Employee & Admin Dashboards**:
+  - Employee Dashboard with live timezone clock (`Asia/Kolkata` default), countdown timer, monitored duration (`HHh MMm SSs`), tray/menu bar status, and light/dark theme.
+  - Admin Dashboard with live summary metrics, multi-device employee table, lazy-loaded paginated gallery with date/time/device filters, chronological timeline view, full-screen lightbox, Open in Drive, isolation audit, and admin access logs.
+
+## Project Structure
+
+```text
+├── src/
+│   ├── main/
+│   │   ├── auth/           # PKCE OAuth 2.0, encrypted session store, Drive RBAC
+│   │   ├── config/         # Build/runtime & safeStorage OAuth config resolution
+│   │   ├── google-drive/   # Drive API v3 client, workspace provisioner, admin queries
+│   │   ├── ipc/            # Zod-validated IPC handlers with auth/admin guards
+│   │   ├── scheduler/      # Monitoring state machine, powerMonitor, capture/sync timers
+│   │   ├── screenshot/     # Multi-monitor desktopCapturer & sensitive app exclusion
+│   │   ├── security/       # safeStorage DEK, AES-256-GCM, audit logger, URL allowlists
+│   │   ├── storage/        # Atomic JSON I/O, device ID, settings, activity, offline queue
+│   │   └── tray/           # Windows System Tray & macOS Menu Bar controls
+│   ├── preload/            # Sandboxed contextBridge API
+│   ├── renderer/           # React + Tailwind UI (Auth, Employee, Settings, Admin)
+│   └── shared/             # Shared TypeScript types, Zod schemas, constants, time utils
+├── assets/                 # App icons (.ico, .png) & tray status icons
+├── build/                  # macOS entitlements.mac.plist
+├── docs/                   # Google OAuth & isolation guide
+└── tests/                  # Automated Vitest suite
+```
+
+## Installation & Development Setup
+
+### Prerequisites
+
+- **Node.js 22+** (tested on Node `v24.22.0`) and **npm 10+**
+- Google Cloud Desktop OAuth 2.0 Client ID (see [docs/GOOGLE_OAUTH_SETUP.md](docs/GOOGLE_OAUTH_SETUP.md))
+
+### Setup Steps
+
+```bash
+npm install
+copy .env.example .env   # On macOS: cp .env.example .env
+```
+
+Edit `.env` to supply `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` (or configure them securely on first launch in the app UI).
+
+### Run in Development
+
+```bash
+npm run dev
+```
+
+### Run Typecheck, Tests & Production Build
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+### Build Desktop Installers
+
+- **Windows EXE (NSIS Installer)**:
+  ```bash
+  npm run dist:win
+  ```
+  Outputs installer to `release/`.
+
+- **macOS DMG Installer** *(must be built on macOS with Xcode Command Line Tools)*:
+  ```bash
+  npm run dist:mac
+  ```
+  Outputs dual-arch (`x64` + `arm64`) `.dmg` to `release/`.
+
+## Limitations & Platform Notes
+
+- **Sensitive Application Exclusion**: Works by inspecting visible/foreground window titles and process names via `desktopCapturer` (and Win32 foreground window lookup on Windows) and skipping screenshot capture when an excluded rule matches; Electron's cross-platform screen capture API captures the full display framebuffer and cannot selectively mask a single overlapping window within a display without OS-private capture APIs.
+- **macOS Installer Packaging**: Building a `.dmg` requires macOS (`hdiutil` and Apple packaging tools) and cannot be compiled natively from a Windows host.

@@ -1,0 +1,266 @@
+import {
+  BrowserWindow,
+  app,
+  powerMonitor,
+  safeStorage,
+  session,
+  shell,
+} from 'electron';
+import path from 'node:path';
+import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
+import { AuthorizationService } from './auth/authorizationService';
+import { OAuthService } from './auth/oauthService';
+import { SessionStore } from './auth/sessionStore';
+import { AppConfigService } from './config/appConfig';
+import { AdminDriveService } from './google-drive/adminService';
+import { GoogleDriveClient } from './google-drive/driveClient';
+import { WorkspaceProvisioner } from './google-drive/workspaceProvisioner';
+import { registerIpcHandlers } from './ipc/registerHandlers';
+import { MonitoringEngine } from './scheduler/monitoringEngine';
+import { ScreenshotCaptureService } from './screenshot/captureService';
+import { SensitiveAppGuard, queryWindowsForegroundTitle } from './screenshot/sensitiveAppGuard';
+import { AdminAuditLogger } from './security/auditLogger';
+import { CryptoService } from './security/cryptoService';
+import { isAllowedAppNavigationUrl } from './security/urlValidator';
+import { ActivityStore } from './storage/activityStore';
+import { getOrCreateDeviceIdentity } from './storage/deviceIdentity';
+import { OfflineQueueService } from './storage/offlineQueue';
+import { SettingsStore } from './storage/settingsStore';
+import { TrayManager } from './tray/trayManager';
+
+let mainWindow: BrowserWindow | null = null;
+let isQuitting = false;
+let monitoringEngineRef: MonitoringEngine | null = null;
+let trayManagerRef: TrayManager | null = null;
+
+function resolveAssetsDir(): string {
+  if (app.isPackaged) {
+    return path.join(app.getAppPath(), 'assets');
+  }
+  return path.resolve(process.cwd(), 'assets');
+}
+
+function showOrFocusWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createMainWindow(assetsDir: string, settingsStore: SettingsStore): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 980,
+    minHeight: 680,
+    title: APP_NAME,
+    icon: path.join(assetsDir, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+    },
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedAppNavigationUrl(targetUrl, devServerUrl)) {
+      event.preventDefault();
+    }
+  });
+
+  win.once('ready-to-show', () => {
+    win.show();
+  });
+
+  win.on('close', (event) => {
+    if (!isQuitting && settingsStore.getLocalPreferences().minimize_to_tray) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  if (devServerUrl) {
+    void win.loadURL(devServerUrl);
+  } else {
+    void win.loadFile(path.join(__dirname, '../renderer/index.html'));
+  }
+
+  return win;
+}
+
+async function bootstrap(): Promise<void> {
+  const singleInstance = app.requestSingleInstanceLock();
+  if (!singleInstance) {
+    app.quit();
+    return;
+  }
+
+  app.on('second-instance', () => {
+    showOrFocusWindow();
+  });
+
+  await app.whenReady();
+  app.setAppUserModelId('com.timetrack.employeemonitor');
+
+  // Block all renderer web permission requests (webcam, microphone, geolocation, etc.)
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+
+  const userDataDir = app.getPath('userData');
+  const assetsDir = resolveAssetsDir();
+
+  const cryptoService = new CryptoService(userDataDir, safeStorage);
+  const appConfig = new AppConfigService(cryptoService);
+  const sessionStore = new SessionStore(cryptoService);
+  const oauthService = new OAuthService(appConfig, sessionStore, async (url) => {
+    await shell.openExternal(url);
+  });
+  const driveClient = new GoogleDriveClient(oauthService);
+  const provisioner = new WorkspaceProvisioner(driveClient);
+  const captureService = new ScreenshotCaptureService();
+
+  const authService = new AuthorizationService({
+    appConfig,
+    oauth: oauthService,
+    drive: driveClient,
+    provisioner,
+    crypto: cryptoService,
+    getMacScreenPerm: () => captureService.getMacScreenPermissionStatus(),
+  });
+
+  const settingsStore = new SettingsStore(userDataDir, {
+    setAutoStart: (enabled) => {
+      if (process.platform === 'win32' || process.platform === 'darwin') {
+        app.setLoginItemSettings({
+          openAtLogin: enabled,
+        });
+      }
+    },
+  });
+  await settingsStore.init();
+
+  const device = await getOrCreateDeviceIdentity(userDataDir);
+  const activityStore = new ActivityStore(userDataDir, device);
+  const offlineQueue = new OfflineQueueService(userDataDir, cryptoService);
+  await offlineQueue.init();
+
+  const sensitiveAppGuard = new SensitiveAppGuard({
+    listWindowTitles: () => captureService.listVisibleWindowTitles(),
+    getForegroundWindowLabel:
+      process.platform === 'win32' ? () => queryWindowsForegroundTitle() : undefined,
+  });
+
+  const auditLogger = new AdminAuditLogger(userDataDir);
+  const adminService = new AdminDriveService({
+    auth: authService,
+    drive: driveClient,
+    provisioner,
+    auditLogger,
+  });
+
+  const monitoringEngine = new MonitoringEngine({
+    auth: authService,
+    settingsStore,
+    activityStore,
+    offlineQueue,
+    captureService,
+    sensitiveAppGuard,
+    drive: driveClient,
+    provisioner,
+    device,
+  });
+  monitoringEngineRef = monitoringEngine;
+
+  // Wire IPC handlers cleanly
+  registerIpcHandlers({
+    appConfig,
+    auth: authService,
+    settingsStore,
+    monitoring: monitoringEngine,
+    captureService,
+    adminService,
+    auditLogger,
+    driveClient,
+  });
+
+  mainWindow = createMainWindow(assetsDir, settingsStore);
+
+  const trayManager = new TrayManager(assetsDir, {
+    onShowWindow: () => showOrFocusWindow(),
+    onStart: () => void monitoringEngine.startMonitoring().catch(() => undefined),
+    onPause: () => void monitoringEngine.pauseMonitoring().catch(() => undefined),
+    onResume: () => void monitoringEngine.resumeMonitoring().catch(() => undefined),
+    onStop: () => void monitoringEngine.stopMonitoring().catch(() => undefined),
+    onQuit: () => {
+      isQuitting = true;
+      app.quit();
+    },
+  });
+  trayManager.init(monitoringEngine.getRuntimeState());
+  trayManagerRef = trayManager;
+
+  monitoringEngine.subscribe((state) => {
+    trayManager.update(state);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.MONITOR_STATE_CHANGED, state);
+    }
+  });
+
+  // Pause monitoring automatically on OS sleep or screen lock
+  powerMonitor.on('suspend', () => {
+    void monitoringEngine.handleSystemPause('sleep');
+  });
+  powerMonitor.on('lock-screen', () => {
+    void monitoringEngine.handleSystemPause('lock-screen');
+  });
+  powerMonitor.on('resume', () => {
+    void monitoringEngine.handleSystemResume();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    void monitoringEngine.handleSystemResume();
+  });
+
+  // Restore persistent session on launch
+  await authService.initializeOrRefreshSession();
+  const activeCtx = authService.getActiveContext();
+  if (activeCtx) {
+    auditLogger.configureDriveTarget(driveClient, activeCtx.workspace.adminLogsFolderId);
+    await monitoringEngine.initializeForAuthenticatedUser();
+  }
+
+  app.on('activate', () => {
+    showOrFocusWindow();
+  });
+}
+
+app.on('before-quit', async (event) => {
+  if (!isQuitting) {
+    isQuitting = true;
+    if (monitoringEngineRef) {
+      event.preventDefault();
+      await monitoringEngineRef.handleShutdown().catch(() => undefined);
+      trayManagerRef?.destroy();
+      app.exit(0);
+    }
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin' && isQuitting) {
+    app.quit();
+  }
+});
+
+void bootstrap().catch((err) => {
+  console.error('Fatal startup error:', err);
+  app.quit();
+});

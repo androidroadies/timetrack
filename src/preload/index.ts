@@ -1,0 +1,66 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { IPC_CHANNELS } from '@shared/constants';
+import type { ElectronDesktopAPI } from '@shared/ipcApi';
+import type {
+  MonitorRuntimeState,
+} from '@shared/types';
+
+const desktopApi: ElectronDesktopAPI = {
+  auth: {
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_GET_STATE),
+    saveOAuthConfig: (input) => ipcRenderer.invoke(IPC_CHANNELS.AUTH_SAVE_OAUTH_CONFIG, input),
+    signIn: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_SIGN_IN),
+    bootstrapWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_BOOTSTRAP_WORKSPACE),
+    refreshSession: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_REFRESH_SESSION),
+    signOut: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_SIGN_OUT),
+  },
+  monitor: {
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_GET_STATE),
+    acceptConsent: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_ACCEPT_CONSENT),
+    start: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_START),
+    pause: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_PAUSE),
+    resume: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_RESUME),
+    stop: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_STOP),
+    triggerSync: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_TRIGGER_SYNC),
+    getTodayActivity: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_GET_TODAY_ACTIVITY),
+    onStateChanged: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, state: MonitorRuntimeState) => {
+        listener(state);
+      };
+      ipcRenderer.on(IPC_CHANNELS.MONITOR_STATE_CHANGED, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.MONITOR_STATE_CHANGED, handler);
+      };
+    },
+  },
+  settings: {
+    getAll: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET_ALL),
+    updateLocal: (patch) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE_LOCAL, patch),
+    updateGlobal: (patch) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE_GLOBAL, patch),
+  },
+  system: {
+    checkPermissions: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_CHECK_PERMISSIONS),
+    openMacScreenPrefs: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_OPEN_MAC_SCREEN_PREFS),
+    openExternalUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_OPEN_EXTERNAL_URL, { url }),
+    getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_GET_APP_INFO),
+  },
+  admin: {
+    getDashboard: () => ipcRenderer.invoke(IPC_CHANNELS.ADMIN_GET_DASHBOARD),
+    getEmployeeGallery: (query) => ipcRenderer.invoke(IPC_CHANNELS.ADMIN_GET_EMPLOYEE_GALLERY, query),
+    getScreenshotData: (fileId, targetUserId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ADMIN_GET_SCREENSHOT_DATA, { fileId, targetUserId }),
+    listApprovedUsers: () => ipcRenderer.invoke(IPC_CHANNELS.ADMIN_LIST_APPROVED_USERS),
+    upsertApprovedUser: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ADMIN_UPSERT_APPROVED_USER, input),
+    removeApprovedUser: (email) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ADMIN_REMOVE_APPROVED_USER, { email }),
+    provisionPrivateFolder: (user_id) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ADMIN_PROVISION_PRIVATE_FOLDER, { user_id }),
+    auditIsolation: () => ipcRenderer.invoke(IPC_CHANNELS.ADMIN_AUDIT_ISOLATION),
+    getAccessLogs: () => ipcRenderer.invoke(IPC_CHANNELS.ADMIN_GET_ACCESS_LOGS),
+    recordDriveOpen: (fileId, targetUserId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ADMIN_RECORD_DRIVE_OPEN, { fileId, targetUserId }),
+  },
+};
+
+contextBridge.exposeInMainWorld('electronAPI', desktopApi);
