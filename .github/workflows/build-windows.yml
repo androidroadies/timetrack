@@ -1,0 +1,61 @@
+name: Build Windows installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'electron-builder.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsup.config.ts'
+      - 'vite.config.ts'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:win
+      - name: Verify installer archive
+        shell: pwsh
+        run: |
+          $exe = "release\Employee Monitor Setup 1.0.0.exe"
+          if (-not (Test-Path $exe)) { throw "Installer not found: $exe" }
+          $out = & 7z t $exe 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -gt 1 -or $out -match "Sub items Errors|CRC Failed|Data Error") {
+            throw "Installer archive check failed (exit $LASTEXITCODE)"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: employee-monitor-windows-installer
+          path: release/Employee Monitor Setup 1.0.0.exe
+      - name: Publish GitHub Release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v1.0.0"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Employee Monitor v1.0.0" --notes "Windows installer for TimeTrack"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release upload $tag "release/Employee Monitor Setup 1.0.0.exe" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

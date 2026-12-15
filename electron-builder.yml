@@ -25,6 +25,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  runAfterFinish: false
   shortcutName: Employee Monitor
 mac:
   category: public.app-category.productivity
