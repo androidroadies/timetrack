@@ -38,7 +38,7 @@ Enter the desired admin email. The workflow applies migrations, deploys
 `admin-api`, and creates the admin using the password secret. Selecting the
 option again resets that account's password and revokes its existing sessions.
 
-The workflow targets project `sdcfwhkmokdsuazbfjug`. Review pending
+The workflow targets project `kiwiwaulrwquokzukdsn`. Review pending
 migrations before running it against an existing project. The website build
 continues to use the separate `SUPABASE_URL` and
 `SUPABASE_PUBLISHABLE_KEY` repository variables described below.

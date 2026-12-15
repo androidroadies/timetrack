@@ -24,7 +24,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      SUPABASE_PROJECT_REF: sdcfwhkmokdsuazbfjug
+      SUPABASE_PROJECT_REF: kiwiwaulrwquokzukdsn
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,11 +52,11 @@ jobs:
       - name: Deploy admin API
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy admin-api --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
+        run: supabase functions deploy admin-api --remote="$SUPABASE_PROJECT_REF" --no-verify-jwt --use-api --yes
       - name: Restrict browser origin
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase secrets set ADMIN_WEB_ORIGIN=https://androidroadies.github.io --project-ref "$SUPABASE_PROJECT_REF"
+        run: supabase secrets set ADMIN_WEB_ORIGIN=https://androidroadies.github.io --remote="$SUPABASE_PROJECT_REF" --yes
       - uses: actions/setup-node@v4
         if: inputs.bootstrap_admin
         with:

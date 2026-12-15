@@ -30,11 +30,11 @@ const rootFolderId =
 const supabaseUrl =
   process.env.SUPABASE_URL ??
   dotEnv.SUPABASE_URL ??
-  'https://sdcfwhkmokdsuazbfjug.supabase.co';
+  'https://kiwiwaulrwquokzukdsn.supabase.co';
 const supabaseKey =
   process.env.SUPABASE_PUBLISHABLE_KEY ??
   dotEnv.SUPABASE_PUBLISHABLE_KEY ??
-  'sb_publishable_SPkLmgQIql99arKDep6GoA_iyGG24hx';
+  'sb_publishable_HgJdi1L-ZoZAZjVV5Uca7w_NevX4RYH';
 
 export default defineConfig({
   tsconfig: 'tsconfig.main.json',

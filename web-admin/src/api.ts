@@ -1,5 +1,5 @@
-const projectUrl = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) || 'https://sdcfwhkmokdsuazbfjug.supabase.co').replace(/\/$/, '');
-const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) || 'sb_publishable_SPkLmgQIql99arKDep6GoA_iyGG24hx';
+const projectUrl = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) || 'https://kiwiwaulrwquokzukdsn.supabase.co').replace(/\/$/, '');
+const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) || 'sb_publishable_HgJdi1L-ZoZAZjVV5Uca7w_NevX4RYH';
 const sessionKey = 'timetrack.admin.session';
 
 export const configured = Boolean(projectUrl && key);
