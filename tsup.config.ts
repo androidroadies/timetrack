@@ -27,6 +27,14 @@ const rootFolderId =
   process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID ??
   dotEnv.GOOGLE_DRIVE_ROOT_FOLDER_ID ??
   '18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM';
+const supabaseUrl =
+  process.env.SUPABASE_URL ??
+  dotEnv.SUPABASE_URL ??
+  'https://sdcfwhkmokdsuazbfjug.supabase.co';
+const supabaseKey =
+  process.env.SUPABASE_PUBLISHABLE_KEY ??
+  dotEnv.SUPABASE_PUBLISHABLE_KEY ??
+  'sb_publishable_SPkLmgQIql99arKDep6GoA_iyGG24hx';
 
 export default defineConfig({
   tsconfig: 'tsconfig.main.json',
@@ -46,8 +54,8 @@ export default defineConfig({
   external: ['electron'],
   noExternal: ['zod'],
   define: {
-    __BUILD_SUPABASE_URL__: JSON.stringify(process.env.SUPABASE_URL ?? dotEnv.SUPABASE_URL ?? ''),
-    __BUILD_SUPABASE_KEY__: JSON.stringify(process.env.SUPABASE_PUBLISHABLE_KEY ?? dotEnv.SUPABASE_PUBLISHABLE_KEY ?? ''),
+    __BUILD_SUPABASE_URL__: JSON.stringify(supabaseUrl),
+    __BUILD_SUPABASE_KEY__: JSON.stringify(supabaseKey),
     __BUILD_GOOGLE_OAUTH_CLIENT_ID__: JSON.stringify(clientId),
     __BUILD_GOOGLE_OAUTH_CLIENT_SECRET__: JSON.stringify(clientSecret),
     __BUILD_GOOGLE_DRIVE_ROOT_FOLDER_ID__: JSON.stringify(rootFolderId),

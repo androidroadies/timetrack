@@ -34,9 +34,7 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
-        run: |
-          test -n "$VITE_SUPABASE_URL" && test -n "$VITE_SUPABASE_PUBLISHABLE_KEY"
-          npm run build:admin
+        run: npm run build:admin
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
