@@ -68,6 +68,7 @@ export const globalSettingsSchema = z.object({
   local_queue_retention_days: z.number().int().min(1).max(90),
   sensitive_app_exclusions: z.array(z.string().trim().min(1).max(120)).max(100),
   timezone: z.string().trim().refine(isValidTimeZone, 'Invalid IANA timezone'),
+  idle_timeout_seconds: z.number().int().min(60).max(3600).default(300),
 });
 
 export const globalSettingsPatchSchema = globalSettingsSchema
@@ -177,7 +178,7 @@ export const screenshotRecordSchema = z.object({
 
 export const timeSegmentSchema = z.object({
   id: z.string().min(1),
-  type: z.enum(['monitoring', 'paused_manual', 'paused_system']),
+  type: z.enum(['monitoring', 'paused_manual', 'paused_system', 'idle']),
   start_at: z.string(),
   end_at: z.string().nullable(),
   duration_seconds: z.number().nonnegative(),
@@ -192,6 +193,7 @@ export const dailyActivityRecordSchema = z.object({
   device_name: z.string().min(1),
   os: z.string().min(1),
   monitored_seconds: z.number().nonnegative(),
+  idle_seconds: z.number().nonnegative().default(0),
   manual_pause_seconds: z.number().nonnegative(),
   system_pause_seconds: z.number().nonnegative(),
   screenshots_count: z.number().int().nonnegative(),

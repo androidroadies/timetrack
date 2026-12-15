@@ -32,10 +32,10 @@ export async function api<T>(action: string, token?: string, data: Record<string
   return result as T;
 }
 export type User = { user_id: string; name: string; email: string; role: 'admin' | 'employee'; status: 'active' | 'suspended' };
-export type Device = { user_id: string; device_id: string; device_name: string; os: string; status: string; last_seen: string };
-export type Activity = { user_id: string; local_date: string; monitored_seconds: number; manual_pause_seconds: number; screenshots_count: number };
-export type Settings = { screenshot_interval_seconds: number; screenshot_quality: number; screenshot_max_width: number; sync_interval_seconds: number; retention_days: number; timezone: string; working_hours_start: string; working_hours_end: string; working_days: string[]; enforce_working_hours: boolean };
+export type Device = { user_id: string; device_id: string; device_name: string; os: string; status: string; is_idle?: boolean; monitored_seconds?: number; idle_seconds?: number; last_seen: string };
+export type Activity = { user_id: string; local_date: string; monitored_seconds: number; idle_seconds?: number; manual_pause_seconds: number; screenshots_count: number };
+export type Settings = { screenshot_interval_seconds: number; screenshot_quality: number; screenshot_max_width: number; sync_interval_seconds: number; retention_days: number; idle_timeout_seconds?: number; timezone: string; working_hours_start: string; working_hours_end: string; working_days: string[]; enforce_working_hours: boolean };
 export type Dashboard = { users: User[]; devices: Device[]; activities: Activity[]; settings: Settings };
 export type Shot = { id: string; captured_at: string; device_name: string; monitor: number; url: string | null };
-export type Segment = { id: string; type: string; start_at: string; end_at: string | null; device_id: string };
+export type Segment = { id: string; type: string; start_at: string; end_at: string | null; duration_seconds?: number; device_id: string };
 export type Log = { id: string; timestamp: string; admin_email: string; action: string; target_user_id: string | null };

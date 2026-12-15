@@ -19,8 +19,20 @@ function stamp(value: string | null, zone: string) {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString(undefined, { timeZone: zone });
 }
 function Badge({ children }: { children: ReactNode }) {
-  const active = ['monitoring', 'active', 'Online', 'checked_in'].includes(String(children));
+  const active = ['monitoring', 'Active', 'active', 'Online', 'checked_in'].includes(String(children));
   return <span className={'badge ' + (active ? 'positive' : '')}>{children}</span>;
+}
+function deviceLabel(device: { status: string; is_idle?: boolean }) {
+  if (device.status === 'monitoring') return device.is_idle ? 'Idle' : 'Active';
+  if (device.status === 'idle') return 'Checked out';
+  return device.status;
+}
+function segmentLabel(type: string) {
+  if (type === 'monitoring') return 'Active';
+  if (type === 'idle') return 'Idle';
+  if (type === 'paused_manual') return 'Manual pause';
+  if (type === 'paused_system') return 'System pause';
+  return type;
 }
 function App() {
   const [session, setSession] = useState<Session | null>(readSession);
@@ -101,7 +113,7 @@ function App() {
   async function saveSettings(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const numericKeys = ['screenshot_interval_seconds', 'screenshot_quality', 'screenshot_max_width', 'sync_interval_seconds', 'retention_days'];
+    const numericKeys = ['screenshot_interval_seconds', 'screenshot_quality', 'screenshot_max_width', 'sync_interval_seconds', 'retention_days', 'idle_timeout_seconds'];
     const settings = { ...Object.fromEntries(numericKeys.map(k => [k, Number(f.get(k))])),
       working_hours_start: f.get('working_hours_start'), working_hours_end: f.get('working_hours_end'),
       working_days: f.getAll('working_days'), enforce_working_hours: f.has('enforce_working_hours') };
@@ -144,15 +156,18 @@ function App() {
         <section className="stats">
           {[
             ['Employees', employees.length], ['Online', employees.filter(u => online(u.user_id)).length],
-            ['Monitored today', duration(activity.reduce((n, a) => n + a.monitored_seconds, 0))],
+            ['Active today', duration(activity.reduce((n, a) => n + a.monitored_seconds, 0))],
+            ['Idle today', duration(activity.reduce((n, a) => n + (a.idle_seconds ?? 0), 0))],
             ['Screenshots today', activity.reduce((n, a) => n + a.screenshots_count, 0)],
           ].map(([label, value]) => <article key={label}><small>{label}</small><strong>{value}</strong></article>)}
         </section>
         <section className="panel"><h2>Device status</h2>
           {!devices.length ? <p className="muted">No device activity has been synced yet.</p> :
-            <div className="scroll"><table><thead><tr><th>Employee</th><th>Device</th><th>Status</th><th>Last seen</th></tr></thead>
+            <div className="scroll"><table><thead><tr><th>Employee</th><th>Device</th><th>Status</th><th>Active</th><th>Idle</th><th>Last seen</th></tr></thead>
               <tbody>{devices.map(d => <tr key={d.user_id + d.device_id}><td>{users.find(u => u.user_id === d.user_id)?.name ?? d.user_id}</td>
-                <td>{d.device_name}</td><td><Badge>{d.status}</Badge></td><td>{stamp(d.last_seen, zone)}</td></tr>)}</tbody></table></div>}
+                <td>{d.device_name}</td><td><Badge>{deviceLabel(d)}</Badge></td>
+                <td>{duration(d.monitored_seconds ?? 0)}</td><td>{duration(d.idle_seconds ?? 0)}</td>
+                <td>{stamp(d.last_seen, zone)}</td></tr>)}</tbody></table></div>}
         </section>
       </>}
       {data && tab === 'Employees' && <section className="panel">
@@ -174,7 +189,7 @@ function App() {
         {count === 0 && <p className="muted">{galleryLoaded ? 'No screenshots for this date.' : 'Choose an employee and date to view available screenshots.'}</p>}
         {galleryLoaded && <section className="timeline"><h2>Activity timeline</h2>
           {!segments.length ? <p className="muted">No activity segments for this date.</p> :
-            segments.map(s => <p key={s.id}>{stamp(s.start_at, zone)} · {s.type} · {s.end_at ? stamp(s.end_at, zone) : 'Open'} · {s.device_id}</p>)}
+            segments.map(s => <p key={s.id}>{stamp(s.start_at, zone)} · {segmentLabel(s.type)} · {s.end_at ? stamp(s.end_at, zone) : 'Open'}{s.duration_seconds !== undefined ? ` (${duration(s.duration_seconds)})` : ''} · {s.device_id}</p>)}
         </section>}
         {count > 0 && <div className="pagination"><button className="secondary" disabled={busy || page === 0} onClick={() => void loadGallery(page - 1)}>Previous</button>
           <span>Page {page + 1} · {count} screenshots</span><button className="secondary" disabled={busy || (page + 1) * 24 >= count} onClick={() => void loadGallery(page + 1)}>Next</button></div>}
@@ -183,10 +198,11 @@ function App() {
         <form className="settings-form" onSubmit={saveSettings}>
           {([
             ['screenshot_interval_seconds', 'Screenshot interval (seconds)', 30, 3600],
+            ['idle_timeout_seconds', 'Idle timeout (seconds)', 60, 3600],
             ['screenshot_quality', 'JPEG quality', 30, 100], ['screenshot_max_width', 'Maximum width', 800, 3840],
             ['sync_interval_seconds', 'Sync interval (seconds)', 15, 1800], ['retention_days', 'Retention (days)', 1, 3650],
           ] as const).map(([key, label, min, max]) => <label key={key}>{label}
-            <input type="number" name={key} min={min} max={max} defaultValue={data.settings[key]} required /></label>)}
+            <input type="number" name={key} min={min} max={max} defaultValue={data.settings[key] ?? 300} required /></label>)}
           <label>Working hours start<input type="time" name="working_hours_start" defaultValue={data.settings.working_hours_start} required /></label>
           <label>Working hours end<input type="time" name="working_hours_end" defaultValue={data.settings.working_hours_end} required /></label>
           <fieldset><legend>Working days</legend><div className="days">{['mon','tue','wed','thu','fri','sat','sun'].map(d =>

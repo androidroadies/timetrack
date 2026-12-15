@@ -34,12 +34,14 @@ export class SupabaseDesktopMonitor {
   private work: Promise<void> | null = null;
   private nextCapture = 0;
   private nextSync = 0;
-  private message = 'Sign in to begin.';
-  private consent = false;
+  private message = 'Ready to check in.';
+  private consent = true;
+  private isIdle = false;
   private accessRevoked = false;
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
+    getIdleSeconds?: () => number;
   }) {}
 
   private async request<T>(action: string, payload: Record<string, unknown> = {}, token = this.session?.token): Promise<T> {
@@ -71,18 +73,22 @@ export class SupabaseDesktopMonitor {
     this.accessRevoked = false;
     this.session = session; this.queue = queue; this.activity = activity;
     await activity.loadOrCreateToday(session.user.user_id, this.settings.timezone);
-    this.message = 'Ready. Review the monitoring notice before starting.';
+    this.isIdle = false;
+    this.message = 'Ready to check in.';
     this.startTimer();
     await this.tick();
     return this.state();
   }
   private applySettings(s: Record<string, unknown>) {
     const interval = Number(s.screenshot_interval_seconds);
+    const idleTimeout = Number(s.idle_timeout_seconds);
     const weekdays: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
     this.settings = { ...DEFAULT_GLOBAL_SETTINGS,
       updated_at: typeof s.updated_at === 'string' ? s.updated_at : new Date().toISOString(),
       screenshot_interval_seconds: Number.isInteger(interval) && interval >= 30 && interval <= 3600
         ? interval : DEFAULT_GLOBAL_SETTINGS.screenshot_interval_seconds,
+      idle_timeout_seconds: Number.isInteger(idleTimeout) && idleTimeout >= 60 && idleTimeout <= 3600
+        ? idleTimeout : DEFAULT_GLOBAL_SETTINGS.idle_timeout_seconds,
       screenshot_quality: Number(s.screenshot_quality), screenshot_max_width: Number(s.screenshot_max_width),
       drive_sync_interval_seconds: Number(s.sync_interval_seconds), timezone: String(s.timezone),
       enforce_working_hours: Boolean(s.enforce_working_hours),
@@ -125,7 +131,23 @@ export class SupabaseDesktopMonitor {
     if (activity.getSnapshot()?.date !== today) {
       await activity.closeCurrentSegment();
       await activity.loadOrCreateToday(session.user.user_id, zone);
-      if (this.status !== 'idle') await activity.openSegment(session.user.user_id, zone, this.status, 'day_rollover');
+      if (this.status !== 'idle') {
+        const segType = this.status === 'monitoring' && this.isIdle ? 'idle' : this.status;
+        await activity.openSegment(session.user.user_id, zone, segType, 'day_rollover');
+      }
+    }
+    if (this.status === 'monitoring' && this.deps.getIdleSeconds) {
+      const threshold = this.settings.idle_timeout_seconds ?? DEFAULT_GLOBAL_SETTINGS.idle_timeout_seconds;
+      const osIdle = Math.max(0, Math.floor(this.deps.getIdleSeconds()));
+      if (!this.isIdle && osIdle >= threshold) {
+        this.isIdle = true;
+        await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(Date.now() - osIdle * 1000));
+        this.nextSync = 0;
+      } else if (this.isIdle && osIdle < threshold) {
+        this.isIdle = false;
+        await activity.openSegment(session.user.user_id, zone, 'monitoring', 'activity_resumed');
+        this.nextSync = 0;
+      }
     }
     if (this.status === 'monitoring' && Date.now() >= this.nextCapture) {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) {
@@ -173,7 +195,9 @@ export class SupabaseDesktopMonitor {
       });
       const snap = activity.getSnapshot();
       if (snap) await this.request('desktop_sync', { ...identity, localDate: snap.date, timezone: zone, status: this.status,
-        monitoredSeconds: snap.monitored_seconds, manualPauseSeconds: snap.manual_pause_seconds,
+        isIdle: this.status === 'monitoring' && this.isIdle,
+        monitoredSeconds: snap.monitored_seconds, idleSeconds: snap.idle_seconds ?? 0,
+        manualPauseSeconds: snap.manual_pause_seconds,
         systemPauseSeconds: snap.system_pause_seconds, screenshotsCount: snap.screenshots_count,
         segments: snap.segments.slice(-100) });
       await activity.persistCurrent();
@@ -182,11 +206,12 @@ export class SupabaseDesktopMonitor {
   state(): SupabaseDesktopState {
     const snap = this.activity?.getSnapshot();
     return { enabled: true, user: this.session?.user ?? null, status: this.status, seconds: snap?.monitored_seconds ?? 0,
+      idleSeconds: snap?.idle_seconds ?? 0, isIdle: this.status === 'monitoring' && this.isIdle,
       screenshots: snap?.screenshots_count ?? 0, screenshotIntervalSeconds: this.settings.screenshot_interval_seconds,
       pending: this.queue?.getPendingStats().count ?? 0,
       message: this.message, macPermission: this.deps.capture.getMacScreenPermissionStatus() };
   }
-  async control(action: 'start' | 'pause' | 'resume' | 'stop', consent = false) {
+  async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true) {
     if (!this.session || !this.activity) throw new Error('Sign in first.');
     if (this.accessRevoked && action !== 'stop' && action !== 'pause') throw new Error('Access revoked. Sign out and sign in again.');
     if (Date.parse(this.session.expires) <= Date.now() && action !== 'stop' && action !== 'pause')
@@ -197,35 +222,37 @@ export class SupabaseDesktopMonitor {
     if (this.work) await this.work;
     const id = this.session.user.user_id, zone = this.settings.timezone;
     if (action === 'start' && previous === 'idle') {
-      if (!consent && !this.consent) throw new Error('Acknowledge the monitoring notice first.');
       const permission = this.deps.capture.getMacScreenPermissionStatus();
       if (permission === 'denied' || permission === 'restricted') throw new Error('Enable screen recording permission first.');
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
-      this.consent = true; this.status = 'monitoring'; this.nextCapture = 0;
+      this.consent = true; this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
       await this.activity.openSegment(id, zone, 'monitoring', 'user_started');
     } else if (action === 'resume' && this.status !== 'idle') {
-      if (!this.consent) throw new Error('Acknowledge the monitoring notice first.');
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
-      this.status = 'monitoring'; this.nextCapture = 0;
+      this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
       await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed');
     } else if (action === 'pause' && previous === 'monitoring') {
+      this.isIdle = false;
       await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused');
     } else if (action === 'stop') {
+      this.isIdle = false;
       this.status = 'idle'; await this.activity.closeActiveSegment(id, zone);
     }
-    this.message = this.status === 'monitoring' ? 'Monitoring active.' : 'Monitoring ' + this.status + '.';
+    this.message = this.status === 'monitoring' ? 'Checked in.' : 'Checked out.';
     this.nextSync = 0;
     await this.tick();
     return this.state();
   }
   async systemPause() {
     if (this.status !== 'monitoring' || !this.session || !this.activity) return;
+    this.isIdle = false;
     this.status = 'paused_system';
     await this.activity.openSegment(this.session.user.user_id, this.settings.timezone, 'paused_system', 'system_lock_or_sleep');
-    this.message = 'Paused by system. Resume manually when ready.';
+    this.message = 'Checked out.';
     this.nextSync = 0;
   }
   async logout() {
+    this.isIdle = false;
     this.status = 'idle';
     if (this.work) await this.work;
     if (this.activity && this.session) await this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
@@ -234,12 +261,13 @@ export class SupabaseDesktopMonitor {
       this.nextSync = 0; await this.tick();
       await this.request('desktop_logout').catch(() => undefined);
     }
-    this.session = null; this.activity = null; this.queue = null; this.consent = false;
+    this.session = null; this.activity = null; this.queue = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null; this.message = 'Signed out.';
     return this.state();
   }
   async shutdown() {
+    this.isIdle = false;
     this.status = 'idle';
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -257,7 +285,7 @@ export class SupabaseDesktopMonitor {
       pendingUploadsCount: s.pending, pendingUploadsBytes: this.queue?.getPendingStats().totalBytes ?? 0,
       driveStatus: this.session ? 'connected' : 'unconfigured', lastSyncAt: null, lastCaptureMessage: s.message,
       deviceId: this.deps.device.device_id, deviceName: this.deps.device.device_name, osName: this.deps.device.os,
-      macScreenPermission: this.deps.capture.getMacScreenPermissionStatus(), consentRequired: !this.consent, outsideWorkingHours: false };
+      macScreenPermission: this.deps.capture.getMacScreenPermissionStatus(), consentRequired: false, outsideWorkingHours: false };
   }
 }
 function CryptoHash(buffer: Buffer) { return crypto.createHash('sha256').update(buffer).digest('hex'); }

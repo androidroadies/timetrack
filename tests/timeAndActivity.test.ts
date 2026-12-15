@@ -160,4 +160,29 @@ describe('Time formatting & ActivityStore', () => {
     expect(merged?.screenshots).toHaveLength(2);
     expect(merged?.screenshots.map((s) => s.id)).toEqual(['shot-a', 'shot-b']);
   });
+
+  it('moves inactive threshold time out of active monitored time into idle time', async () => {
+    const dir = await makeTempDir();
+    const store = new ActivityStore(dir, {
+      device_id: 'DEV1',
+      device_name: 'John-PC',
+      os: 'Windows 11',
+      platform: 'win32',
+    });
+
+    const tStart = new Date('2026-12-15T04:00:00.000Z');
+    const tIdleStart = new Date('2026-12-15T04:10:00.000Z'); // 10m active
+    const tIdleDetected = new Date('2026-12-15T04:15:00.000Z'); // 5m idle threshold reached
+    const tResume = new Date('2026-12-15T04:20:00.000Z'); // 10m total idle
+    const tEnd = new Date('2026-12-15T04:25:00.000Z'); // +5m active
+
+    await store.openSegment('EMP001', 'Asia/Kolkata', 'monitoring', 'user_started', tStart);
+    await store.splitOpenSegmentToIdle('EMP001', 'Asia/Kolkata', tIdleStart, tIdleDetected);
+    await store.openSegment('EMP001', 'Asia/Kolkata', 'monitoring', 'activity_resumed', tResume);
+    const final = await store.closeActiveSegment('EMP001', 'Asia/Kolkata', tEnd);
+
+    expect(final.monitored_seconds).toBe(15 * 60);
+    expect(final.idle_seconds).toBe(10 * 60);
+    expect(final.segments.map((s) => s.type)).toEqual(['monitoring', 'idle', 'monitoring']);
+  });
 });

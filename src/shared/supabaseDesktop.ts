@@ -3,6 +3,8 @@ export type SupabaseDesktopState = {
   user: { name: string; email: string } | null;
   status: 'idle' | 'monitoring' | 'paused_manual' | 'paused_system';
   seconds: number;
+  idleSeconds: number;
+  isIdle: boolean;
   screenshots: number;
   screenshotIntervalSeconds: number;
   pending: number;

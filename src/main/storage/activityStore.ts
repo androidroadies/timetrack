@@ -20,10 +20,12 @@ export function recalculateActivityTotals(
   nowMs: number = Date.now(),
 ): {
   monitored_seconds: number;
+  idle_seconds: number;
   manual_pause_seconds: number;
   system_pause_seconds: number;
 } {
   let monitored = 0;
+  let idle = 0;
   let manualPause = 0;
   let systemPause = 0;
 
@@ -33,12 +35,14 @@ export function recalculateActivityTotals(
       : Math.max(0, Math.floor((nowMs - Date.parse(seg.start_at)) / 1000));
 
     if (seg.type === 'monitoring') monitored += dur;
+    else if (seg.type === 'idle') idle += dur;
     else if (seg.type === 'paused_manual') manualPause += dur;
     else if (seg.type === 'paused_system') systemPause += dur;
   }
 
   return {
     monitored_seconds: monitored,
+    idle_seconds: idle,
     manual_pause_seconds: manualPause,
     system_pause_seconds: systemPause,
   };
@@ -51,11 +55,13 @@ export function mergeDailyActivities(records: DailyActivityRecord[]): DailyActiv
   const segmentMap = new Map<string, TimeSegment>();
 
   let monitoredTotal = 0;
+  let idleTotal = 0;
   let manualPauseTotal = 0;
   let systemPauseTotal = 0;
 
   for (const rec of records) {
     monitoredTotal += rec.monitored_seconds;
+    idleTotal += rec.idle_seconds ?? 0;
     manualPauseTotal += rec.manual_pause_seconds;
     systemPauseTotal += rec.system_pause_seconds;
     for (const seg of rec.segments) {
@@ -84,6 +90,7 @@ export function mergeDailyActivities(records: DailyActivityRecord[]): DailyActiv
     device_name: records.length === 1 ? base.device_name : `${records.length} Devices`,
     os: base.os,
     monitored_seconds: monitoredTotal,
+    idle_seconds: idleTotal,
     manual_pause_seconds: manualPauseTotal,
     system_pause_seconds: systemPauseTotal,
     screenshots_count: screenshots.length,
@@ -152,6 +159,7 @@ export class ActivityStore {
       device_name: this.device.device_name,
       os: this.device.os,
       monitored_seconds: 0,
+      idle_seconds: 0,
       manual_pause_seconds: 0,
       system_pause_seconds: 0,
       screenshots_count: 0,
@@ -189,6 +197,40 @@ export class ActivityStore {
       end_at: null,
       duration_seconds: 0,
       ...(reason ? { reason } : {}),
+    });
+    const totals = recalculateActivityTotals(rec, now.getTime());
+    Object.assign(rec, totals, { updated_at: now.toISOString() });
+    await this.persistCurrent();
+    return rec;
+  }
+
+  async splitOpenSegmentToIdle(
+    userId: string,
+    timeZone: string,
+    idleStartedAt: Date,
+    now = new Date(),
+  ): Promise<DailyActivityRecord> {
+    const rec = await this.loadOrCreateToday(userId, timeZone, now);
+    const open = [...rec.segments].reverse().find((seg) => seg.end_at === null);
+    if (open?.type === 'idle') return rec;
+
+    let splitMs = now.getTime();
+    if (open && open.type === 'monitoring') {
+      const startMs = Date.parse(open.start_at);
+      splitMs = Math.max(startMs, Math.min(now.getTime(), idleStartedAt.getTime()));
+      open.end_at = new Date(splitMs).toISOString();
+      open.duration_seconds = Math.max(0, Math.floor((splitMs - startMs) / 1000));
+    } else if (open) {
+      this.closeOpenSegmentSync(rec, now);
+    }
+
+    rec.segments.push({
+      id: `${this.device.device_id}_${crypto.randomUUID()}`,
+      type: 'idle',
+      start_at: new Date(splitMs).toISOString(),
+      end_at: null,
+      duration_seconds: 0,
+      reason: 'inactivity',
     });
     const totals = recalculateActivityTotals(rec, now.getTime());
     Object.assign(rec, totals, { updated_at: now.toISOString() });
@@ -263,6 +305,7 @@ export class ActivityStore {
           device_name: this.device.device_name,
           os: this.device.os,
           monitored_seconds: 0,
+          idle_seconds: 0,
           manual_pause_seconds: 0,
           system_pause_seconds: 0,
           screenshots_count: 0,

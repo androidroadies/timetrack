@@ -69,14 +69,14 @@ export class TrayManager {
     }
 
     const duration = formatDurationHms(state.todayMonitoredSeconds);
-    const nextTooltip = `${APP_NAME} — ${statusLabel} (${duration})${state.pendingUploadsCount > 0 ? ` | ${state.pendingUploadsCount} pending` : ''}`;
+    const nextTooltip = `${APP_NAME} — ${statusLabel} (${duration})`;
     if (nextTooltip !== this.lastTooltip) {
       this.tray.setToolTip(nextTooltip);
       this.lastTooltip = nextTooltip;
     }
 
     const minuteBucket = Math.floor(state.todayMonitoredSeconds / 60);
-    const menuKey = `${state.status}|${state.consentRequired}|${state.todayScreenshotsCount}|${minuteBucket}`;
+    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}`;
     if (menuKey === this.lastMenuKey) {
       return;
     }
@@ -84,27 +84,17 @@ export class TrayManager {
 
     const menu = Menu.buildFromTemplate([
       { label: `${APP_NAME}: ${statusLabel}`, enabled: false },
-      { label: `Today: ${duration} (${state.todayScreenshotsCount} shots)`, enabled: false },
+      { label: `Today: ${duration}`, enabled: false },
       { type: 'separator' },
       { label: 'Open Dashboard', click: () => this.actions.onShowWindow() },
       { type: 'separator' },
       {
-        label: 'Start Monitoring',
+        label: 'Check In',
         enabled: state.status === 'idle' && !state.consentRequired,
         click: () => this.actions.onStart(),
       },
       {
-        label: 'Pause Monitoring',
-        enabled: state.status === 'monitoring',
-        click: () => this.actions.onPause(),
-      },
-      {
-        label: 'Resume Monitoring',
-        enabled: state.status === 'paused_manual',
-        click: () => this.actions.onResume(),
-      },
-      {
-        label: 'Stop Monitoring',
+        label: 'Check Out',
         enabled: state.status !== 'idle',
         click: () => this.actions.onStop(),
       },

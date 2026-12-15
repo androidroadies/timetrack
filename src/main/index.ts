@@ -129,7 +129,10 @@ async function bootstrap(): Promise<void> {
       listWindowTitles: () => capture.listVisibleWindowTitles(),
       getForegroundWindowLabel: process.platform === 'win32' ? () => queryWindowsForegroundTitle() : undefined,
     });
-    const monitor = new SupabaseDesktopMonitor({ dir: userDataDir, crypto: cryptoService, device, capture, guard });
+    const monitor = new SupabaseDesktopMonitor({
+      dir: userDataDir, crypto: cryptoService, device, capture, guard,
+      getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+    });
     supabaseMonitorRef = monitor;
     ipcMain.handle('supabase:state', () => monitor.state());
     ipcMain.handle('supabase:login', (_event, email: unknown, password: unknown) => {

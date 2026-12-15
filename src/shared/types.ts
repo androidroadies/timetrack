@@ -67,7 +67,7 @@ export interface ScreenshotRecord {
 
 export interface TimeSegment {
   id: string;
-  type: 'monitoring' | 'paused_manual' | 'paused_system';
+  type: 'monitoring' | 'paused_manual' | 'paused_system' | 'idle';
   start_at: string;
   end_at: string | null;
   duration_seconds: number;
@@ -82,6 +82,7 @@ export interface DailyActivityRecord {
   device_name: string;
   os: string;
   monitored_seconds: number;
+  idle_seconds?: number;
   manual_pause_seconds: number;
   system_pause_seconds: number;
   screenshots_count: number;
@@ -126,6 +127,7 @@ export interface GlobalSettingsConfig {
   local_queue_retention_days: number;
   sensitive_app_exclusions: string[];
   timezone: string;
+  idle_timeout_seconds?: number;
 }
 
 export interface LocalPreferences {

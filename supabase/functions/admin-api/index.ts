@@ -139,14 +139,16 @@ async function handle(req: Request) {
       }
       const activity = { user_id: user.user_id, device_id: deviceId, device_name: deviceName, os,
         local_date: date, timezone: stringField(body.timezone, 'timezone', 100),
-        monitored_seconds: count(body.monitoredSeconds), manual_pause_seconds: count(body.manualPauseSeconds),
+        monitored_seconds: count(body.monitoredSeconds),
+        idle_seconds: body.idleSeconds === undefined ? 0 : count(body.idleSeconds),
+        manual_pause_seconds: count(body.manualPauseSeconds),
         system_pause_seconds: count(body.systemPauseSeconds), screenshots_count: count(body.screenshotsCount),
         updated_at: new Date().toISOString() }
       checked(await db.from('daily_activities').upsert(activity))
       if (Array.isArray(body.segments) && body.segments.length <= 100) {
         const segments = []
         for (const segment of body.segments) {
-          if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system'].includes(segment.type) ||
+          if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system','idle'].includes(segment.type) ||
             !Number.isFinite(Date.parse(segment.start_at)) || (segment.end_at && !Number.isFinite(Date.parse(segment.end_at)))) fail(400, 'Invalid segment')
           const segmentId = await digest(user.user_id + ':' + deviceId + ':' + stringField(segment.id, 'segment ID', 128))
           segments.push({ id: segmentId, user_id: user.user_id, device_id: deviceId, local_date: date,
@@ -157,7 +159,9 @@ async function handle(req: Request) {
       }
       checked(await db.from('device_status').upsert({
         user_id: user.user_id, device_id: deviceId, device_name: deviceName, os, status,
+        is_idle: status === 'monitoring' && body.isIdle === true,
         local_date: date, last_seen: new Date().toISOString(), monitored_seconds: activity.monitored_seconds,
+        idle_seconds: activity.idle_seconds,
         screenshots_today: activity.screenshots_count,
       }))
       return { ok: true }
@@ -241,6 +245,7 @@ async function handle(req: Request) {
     const ranges: Record<string, [number, number]> = {
       screenshot_interval_seconds: [30, 3600], screenshot_quality: [30, 100],
       screenshot_max_width: [800, 3840], sync_interval_seconds: [15, 1800], retention_days: [1, 3650],
+      idle_timeout_seconds: [60, 3600],
     }
     const update: Record<string, unknown> = {}
     for (const [key, [min, max]] of Object.entries(ranges)) {
