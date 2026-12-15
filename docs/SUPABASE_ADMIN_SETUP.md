@@ -5,6 +5,37 @@ hosts the database, private screenshot bucket and authenticated API. The
 Electron app can use this API for employee monitoring. Google Drive remains
 available when Supabase desktop configuration is absent.
 
+## Deploy the backend from GitHub Actions
+
+The **Deploy Supabase backend** workflow applies migrations and deploys the
+Edge Function from `main`. It runs only when started manually.
+
+In **GitHub repository → Settings → Secrets and variables → Actions →
+Secrets**, add these repository secrets.
+
+| Secret | Value |
+| --- | --- |
+| `SUPABASE_ACCESS_TOKEN` | A Supabase personal access token with project deployment and database write permissions |
+| `SUPABASE_DB_PASSWORD` | The Supabase project database password |
+| `TIMETRACK_ADMIN_PASSWORD` | The initial TimeTrack admin password, at least 12 characters |
+
+Create a personal access token in your Supabase account's access token
+settings. The project database password is separate from the TimeTrack admin
+password. Keep these values in GitHub **Secrets**.
+The token is also used for a database query through the Supabase Management
+API when creating the admin.
+
+Open **Actions → Deploy Supabase backend → Run workflow**, select `main`,
+and enable **Create or reset the configured admin account** for initial setup.
+Enter the desired admin email. The workflow applies migrations, deploys
+`admin-api`, and creates the admin using the password secret. Selecting the
+option again resets that account's password and revokes its existing sessions.
+
+The workflow targets project `kiwiwaulrwquokzukdsn`. Review pending
+migrations before running it against an existing project. The website build
+continues to use the separate `SUPABASE_URL` and
+`SUPABASE_PUBLISHABLE_KEY` repository variables described below.
+
 ## 1. Prepare Supabase
 
 Create or select a Supabase project. Copy its **Project URL** and
