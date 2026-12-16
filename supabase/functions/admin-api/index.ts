@@ -42,11 +42,6 @@ async function authenticate(req: Request, adminOnly = true): Promise<Admin> {
   if (!user || user.status !== 'active' || (adminOnly && user.role !== 'admin')) fail(403, 'Access denied')
   return user
 }
-async function audit(admin: Admin, action: string, target?: string) {
-  checked(await db.from('admin_access_logs').insert({
-    admin_user_id: admin.user_id, admin_email: admin.email, action, target_user_id: target ?? null,
-  }))
-}
 function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }) {
   if (segment.reason === 'day_rollover') return null
   if (segment.type === 'idle') return { action: 'idle_started', details: 'No mouse/keyboard activity' }
@@ -110,9 +105,7 @@ async function handle(req: Request) {
       user_id: user.user_id, token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
     }))
     checked(await db.from('approved_users').update({ last_login_at: new Date().toISOString() }).eq('user_id', user.user_id))
-    if (action === 'login') {
-      await audit(user, 'admin_login')
-    } else {
+    if (action !== 'login') {
       const devId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null
       const devName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 100) : null
       await employeeAudit({
@@ -300,7 +293,6 @@ async function handle(req: Request) {
       db.from('daily_activities').select('*').eq('local_date', today).limit(2000),
       db.from('time_segments').select('*').eq('local_date', today).order('start_at', { ascending: false }).limit(500),
     ])
-    await audit(admin, 'view_dashboard')
     return { settings, users: checked(users), devices: checked(devices), activities: checked(activities), segments: checked(segments) }
   }
   if (action === 'gallery') {
@@ -317,7 +309,6 @@ async function handle(req: Request) {
       const signed = await db.storage.from('screenshots').createSignedUrl(row.storage_path, 120)
       return { ...row, url: signed.data?.signedUrl ?? null }
     }))
-    await audit(admin, 'view_employee_gallery', userId)
     const [activities, segments] = await Promise.all([
       db.from('daily_activities').select('*').eq('user_id', userId).eq('local_date', date),
       db.from('time_segments').select('*').eq('user_id', userId).eq('local_date', date).order('start_at'),
@@ -351,7 +342,6 @@ async function handle(req: Request) {
       if (result.error?.code === '23505') fail(409, 'Email already exists')
       checked(result)
     }
-    await audit(admin, 'save_user', id)
     return { ok: true }
   }
   if (action === 'settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('id', 1).single()) }
@@ -386,7 +376,6 @@ async function handle(req: Request) {
     if (Object.keys(update).length === 0) fail(400, 'No settings provided')
     update.updated_at = new Date().toISOString()
     checked(await db.from('workspace_settings').update(update).eq('id', 1))
-    await audit(admin, 'update_settings')
     return { ok: true }
   }
   if (action === 'logs') return { logs: checked(await db.from('employee_audit_logs').select('*').order('timestamp', { ascending: false }).limit(500)) }

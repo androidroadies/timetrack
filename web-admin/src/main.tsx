@@ -484,9 +484,11 @@ function App() {
     });
   }, [users, userQuery, userRoleFilter, userStatusFilter]);
 
+  const employeeLogs = useMemo(() => logs.filter(l => Boolean(l.user_id)), [logs]);
+
   const filteredLogs = useMemo(() => {
     const q = logQuery.trim().toLowerCase();
-    return logs.filter(l => {
+    return employeeLogs.filter(l => {
       if (logActionFilter !== 'all' && l.action !== logActionFilter) return false;
       if (!q) return true;
       const emp = userMap.get(l.user_id);
@@ -499,7 +501,7 @@ function App() {
         (emp?.email ?? '').toLowerCase().includes(q)
       );
     });
-  }, [logs, logQuery, logActionFilter, userMap]);
+  }, [employeeLogs, logQuery, logActionFilter, userMap]);
 
   const deviceNameById = useMemo(
     () => new Map(devices.map(d => [d.device_id, d.device_name])),
@@ -1661,7 +1663,7 @@ function App() {
               <div className="panel-header">
                 <div className="panel-title">
                   <h2>Employee audit</h2>
-                  <p>Last {logs.length} employee sign-ins, check-ins, active mouse/keyboard checks, idle events, and check-outs.</p>
+                  <p>Last {employeeLogs.length} employee sign-ins, check-ins, active mouse/keyboard checks, idle events, and check-outs.</p>
                 </div>
 
                 <div className="toolbar">
@@ -1697,8 +1699,8 @@ function App() {
 
               {!filteredLogs.length ? (
                 <div className="empty-state">
-                  <strong>{logs.length ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
-                  <p>{logs.length ? 'Try adjusting your search or event filter.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
+                  <strong>{employeeLogs.length ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
+                  <p>{employeeLogs.length ? 'Try adjusting your search or event filter.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
                 </div>
               ) : (
                 <div className="table-wrap">
