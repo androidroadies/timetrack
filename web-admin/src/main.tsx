@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Download,
+  ExternalLink,
   Eye,
   FileText,
   Images,
@@ -21,6 +22,7 @@ import {
   RefreshCw,
   Search,
   Settings as SettingsIcon,
+  ShieldCheck,
   Sun,
   UserPlus,
   Users,
@@ -523,53 +525,243 @@ function App() {
 
   if (!session) {
     return (
-      <main className="login-page">
-        <div className="login-card">
-          <div className="login-brand">
-            <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
-            <div>
-              <p className="eyebrow">SKY TRACK</p>
-              <h1>Admin Console</h1>
-            </div>
-          </div>
-          <p className="login-sub">Sign in with your administrator credentials to manage your workspace.</p>
-          {!configured && (
-            <div className="banner banner-error" style={{ marginBottom: 16 }}>
-              <span>Supabase configuration is missing. Set the web build environment variables.</span>
-            </div>
-          )}
-          {error && (
-            <div className="banner banner-error" role="alert" style={{ marginBottom: 16 }}>
-              <span className="banner-content"><AlertCircle size={16} /> {error}</span>
-            </div>
-          )}
-          <form className="login-form" onSubmit={login}>
-            <label className="field">
-              <span className="field-label">Email</span>
-              <input className="input" name="email" type="email" autoComplete="username" placeholder="admin@company.com" required />
-            </label>
-            <label className="field">
-              <span className="field-label">Password</span>
-              <input className="input" name="password" type="password" autoComplete="current-password" required maxLength={128} />
-            </label>
-            <button className="btn btn-primary btn-full" disabled={busy || !configured}>
-              {busy ? 'Signing in…' : 'Sign in'}
-            </button>
-          </form>
-          <div className="login-download">
-            <a
-              className="btn btn-secondary btn-full"
-              href={appDownload.url}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <Download size={15} />
-              <span>{appDownload.version ? `Download Desktop App (${appDownload.version})` : 'Download Desktop App'}</span>
+      <div className="landing-page">
+        <header className="landing-nav">
+          <div className="landing-nav-inner">
+            <a className="landing-brand" href="#top">
+              <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
+              <div className="landing-brand-text">
+                <strong>Sky Track</strong>
+                <small>Workforce Time &amp; Activity Monitor</small>
+              </div>
             </a>
-            <span className="login-download-hint">Windows desktop installer (.exe)</span>
+
+            <nav className="landing-links" aria-label="Landing navigation">
+              <a href="#features">Features</a>
+              <a href="#how-it-works">How it works</a>
+              <a href="#download">Download</a>
+              <a href="#admin-login">Admin Login</a>
+            </nav>
+
+            <div className="landing-nav-actions">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                onClick={() => setTheme(prev => (prev === 'dark' ? 'light' : 'dark'))}
+                aria-label="Toggle color theme"
+                title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              >
+                {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              </button>
+              <a
+                className="btn btn-primary"
+                href={appDownload.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Download size={14} />
+                <span>Download App</span>
+              </a>
+            </div>
           </div>
-        </div>
-      </main>
+        </header>
+
+        <main id="top" className="landing-container">
+          <section className="landing-hero">
+            <div className="hero-copy">
+              <span className="hero-pill">
+                <span className="hero-pill-dot" aria-hidden="true" />
+                <span>Windows Desktop App · {appDownload.version ?? 'Latest Release'}</span>
+              </span>
+
+              <h1 className="hero-title">
+                Track active work, idle time, and team activity in real time.
+              </h1>
+
+              <p className="hero-desc">
+                Sky Track gives remote and in-office teams a lightweight desktop check-in client with
+                1-minute mouse &amp; keyboard activity verification, configurable screenshots, and a
+                live web Admin Console.
+              </p>
+
+              <div className="hero-actions" id="download">
+                <a
+                  className="btn btn-primary btn-lg"
+                  href={appDownload.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Download size={16} />
+                  <span>
+                    {appDownload.version
+                      ? `Download for Windows (${appDownload.version})`
+                      : 'Download for Windows'}
+                  </span>
+                </a>
+                <a
+                  className="btn btn-secondary btn-lg"
+                  href={LATEST_RELEASE_PAGE}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ExternalLink size={15} />
+                  <span>Release notes</span>
+                </a>
+              </div>
+
+              <div className="hero-meta">
+                <span className="hero-meta-item">
+                  <CheckCircle2 size={14} />
+                  <span>Windows 10 / 11 (64-bit)</span>
+                </span>
+                <span className="hero-meta-item">
+                  <CheckCircle2 size={14} />
+                  <span>Automatic in-app updates</span>
+                </span>
+                <span className="hero-meta-item">
+                  <CheckCircle2 size={14} />
+                  <span>Privacy-safe input activity</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="login-card" id="admin-login">
+              <div className="login-brand">
+                <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
+                <div>
+                  <p className="eyebrow">SKY TRACK</p>
+                  <h1>Admin Console</h1>
+                </div>
+              </div>
+              <p className="login-sub">Sign in with your administrator credentials to manage your workspace.</p>
+              {!configured && (
+                <div className="banner banner-error" style={{ marginBottom: 16 }}>
+                  <span>Supabase configuration is missing. Set the web build environment variables.</span>
+                </div>
+              )}
+              {error && (
+                <div className="banner banner-error" role="alert" style={{ marginBottom: 16 }}>
+                  <span className="banner-content"><AlertCircle size={16} /> {error}</span>
+                </div>
+              )}
+              <form className="login-form" onSubmit={login}>
+                <label className="field">
+                  <span className="field-label">Email</span>
+                  <input className="input" name="email" type="email" autoComplete="username" placeholder="admin@company.com" required />
+                </label>
+                <label className="field">
+                  <span className="field-label">Password</span>
+                  <input className="input" name="password" type="password" autoComplete="current-password" required maxLength={128} />
+                </label>
+                <button className="btn btn-primary btn-full" disabled={busy || !configured}>
+                  {busy ? 'Signing in…' : 'Sign in'}
+                </button>
+              </form>
+              <div className="login-download">
+                <a
+                  className="btn btn-secondary btn-full"
+                  href={appDownload.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Download size={15} />
+                  <span>{appDownload.version ? `Download Desktop App (${appDownload.version})` : 'Download Desktop App'}</span>
+                </a>
+                <span className="login-download-hint">Employees sign in and check in from the desktop app.</span>
+              </div>
+            </div>
+          </section>
+
+          <section id="features" className="landing-section">
+            <div className="landing-section-head">
+              <p className="eyebrow">FEATURES</p>
+              <h2>Everything your team needs in one place</h2>
+              <p>Built for transparent attendance, accurate active-vs-idle separation, and simple workspace administration.</p>
+            </div>
+
+            <div className="features-grid">
+              <article className="feature-card">
+                <span className="feature-icon"><Clock size={18} /></span>
+                <h3>Simple Check-In &amp; Out</h3>
+                <p>Employees sign in once on the desktop app and check in or out with a single click, with work-schedule support.</p>
+              </article>
+
+              <article className="feature-card">
+                <span className="feature-icon"><ActivityIcon size={18} /></span>
+                <h3>1-Min Mouse &amp; Keyboard Audit</h3>
+                <p>Verifies mouse and keyboard activity every minute without logging keystrokes, automatically separating idle periods.</p>
+              </article>
+
+              <article className="feature-card">
+                <span className="feature-icon"><Camera size={18} /></span>
+                <h3>Smart Screenshot Capture</h3>
+                <p>Multi-monitor captures at configurable intervals and quality, automatically skipping excluded sensitive apps.</p>
+              </article>
+
+              <article className="feature-card">
+                <span className="feature-icon"><ShieldCheck size={18} /></span>
+                <h3>Live Admin Workspace</h3>
+                <p>View live online devices, daily active totals, screenshot timelines, user accounts, and employee audit history.</p>
+              </article>
+            </div>
+          </section>
+
+          <section id="how-it-works" className="landing-section">
+            <div className="landing-section-head">
+              <p className="eyebrow">GET STARTED</p>
+              <h2>Up and running in three steps</h2>
+            </div>
+
+            <div className="steps-grid">
+              <article className="step-card">
+                <span className="step-num">01</span>
+                <h3>Download &amp; Install</h3>
+                <p>Download the Sky Track Windows installer (.exe) and install it on the employee&apos;s PC.</p>
+              </article>
+
+              <article className="step-card">
+                <span className="step-num">02</span>
+                <h3>Sign In</h3>
+                <p>Launch Sky Track and sign in with the email and password provisioned by your workspace administrator.</p>
+              </article>
+
+              <article className="step-card">
+                <span className="step-num">03</span>
+                <h3>Check In &amp; Monitor</h3>
+                <p>Click Check in to begin tracking active work, idle breaks, and scheduled screenshots automatically.</p>
+              </article>
+            </div>
+          </section>
+
+          <section className="download-banner">
+            <div>
+              <h2>Ready to install Sky Track on Windows?</h2>
+              <p>Get the latest desktop installer{appDownload.version ? ` (${appDownload.version})` : ''} or manage your team in the Admin Console above.</p>
+            </div>
+            <div className="hero-actions" style={{ marginTop: 0 }}>
+              <a
+                className="btn btn-primary btn-lg"
+                href={appDownload.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Download size={16} />
+                <span>Download Windows Installer</span>
+              </a>
+              <a className="btn btn-secondary btn-lg" href="#admin-login">
+                <span>Admin Sign In</span>
+              </a>
+            </div>
+          </section>
+        </main>
+
+        <footer className="landing-footer">
+          <div className="landing-footer-inner">
+            <span>Sky Track · Workforce Time &amp; Activity Monitor</span>
+            <span>{appDownload.version ? `Latest desktop build: ${appDownload.version}` : 'Windows Desktop Client & Web Admin'}</span>
+          </div>
+        </footer>
+      </div>
     );
   }
 
