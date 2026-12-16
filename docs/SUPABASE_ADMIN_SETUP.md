@@ -15,22 +15,25 @@ available when Supabase desktop configuration is absent.
 ## Deploy the backend from GitHub Actions
 
 The **Deploy Supabase backend** workflow applies migrations and deploys the
-Edge Function from `main`. It runs only when started manually.
+Edge Function from `main` when backend files change or when started manually.
 
 In **GitHub repository → Settings → Secrets and variables → Actions →
 Secrets**, add these repository secrets.
 
 | Secret | Value |
 | --- | --- |
-| `SUPABASE_ACCESS_TOKEN` | A Supabase personal access token with project deployment and database write permissions |
-| `SUPABASE_DB_PASSWORD` | The Supabase project database password |
-| `TIMETRACK_ADMIN_PASSWORD` | The initial TimeTrack admin password, at least 12 characters |
+| `SUPABASE_ACCESS_TOKEN` | A Supabase personal access token scoped to the project with database write and Edge Functions write permissions |
+| `TIMETRACK_ADMIN_PASSWORD` | The TimeTrack admin password, at least 12 characters, needed only when bootstrapping an admin |
 
 Create a personal access token in your Supabase account's access token
-settings. The project database password is separate from the TimeTrack admin
-password. Keep these values in GitHub **Secrets**.
+settings. The CLI uses a temporary login role for migrations, so this workflow
+does not require a database password. The token may also need project and
+database pooling configuration read permissions. Keep credentials in GitHub
+**Secrets**.
 The token is also used for a database query through the Supabase Management
-API when creating the admin.
+API when creating the admin. The existing project should have
+`ADMIN_WEB_ORIGIN` set to `https://androidroadies.github.io` in Supabase
+Edge Function secrets.
 
 Open **Actions → Deploy Supabase backend → Run workflow**, select `main`,
 and enable **Create or reset the configured admin account** for initial setup.
