@@ -91,6 +91,7 @@ export function mergeDailyActivities(records: DailyActivityRecord[]): DailyActiv
     os: base.os,
     monitored_seconds: monitoredTotal,
     idle_seconds: idleTotal,
+    active_input_seconds: records.reduce((sum, rec) => sum + (rec.active_input_seconds ?? 0), 0),
     manual_pause_seconds: manualPauseTotal,
     system_pause_seconds: systemPauseTotal,
     screenshots_count: screenshots.length,
@@ -160,6 +161,8 @@ export class ActivityStore {
       os: this.device.os,
       monitored_seconds: 0,
       idle_seconds: 0,
+      active_input_seconds: 0,
+      last_input_at: null,
       manual_pause_seconds: 0,
       system_pause_seconds: 0,
       screenshots_count: 0,
@@ -236,6 +239,16 @@ export class ActivityStore {
     Object.assign(rec, totals, { updated_at: now.toISOString() });
     await this.persistCurrent();
     return rec;
+  }
+
+  /**
+   * Accumulates privacy-safe OS input activity seconds without recording keystrokes or coordinates.
+   */
+  recordInputActivity(seconds: number, lastInputAt: string): void {
+    if (!this.currentRecord || seconds <= 0) return;
+    this.currentRecord.active_input_seconds =
+      (this.currentRecord.active_input_seconds ?? 0) + Math.floor(seconds);
+    this.currentRecord.last_input_at = lastInputAt;
   }
 
   async closeActiveSegment(userId: string, timeZone: string, now = new Date()): Promise<DailyActivityRecord> {

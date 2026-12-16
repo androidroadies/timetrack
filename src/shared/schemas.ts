@@ -194,6 +194,8 @@ export const dailyActivityRecordSchema = z.object({
   os: z.string().min(1),
   monitored_seconds: z.number().nonnegative(),
   idle_seconds: z.number().nonnegative().default(0),
+  active_input_seconds: z.number().nonnegative().default(0),
+  last_input_at: z.string().nullable().optional(),
   manual_pause_seconds: z.number().nonnegative(),
   system_pause_seconds: z.number().nonnegative(),
   screenshots_count: z.number().int().nonnegative(),

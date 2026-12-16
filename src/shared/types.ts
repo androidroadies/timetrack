@@ -83,6 +83,8 @@ export interface DailyActivityRecord {
   os: string;
   monitored_seconds: number;
   idle_seconds?: number;
+  active_input_seconds?: number;
+  last_input_at?: string | null;
   manual_pause_seconds: number;
   system_pause_seconds: number;
   screenshots_count: number;

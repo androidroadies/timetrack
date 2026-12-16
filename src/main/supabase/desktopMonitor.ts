@@ -34,6 +34,7 @@ export class SupabaseDesktopMonitor {
   private work: Promise<void> | null = null;
   private nextCapture = 0;
   private nextSync = 0;
+  private lastInputSampleAt = 0;
   private message = 'Ready to check in.';
   private consent = true;
   private isIdle = false;
@@ -137,17 +138,27 @@ export class SupabaseDesktopMonitor {
       }
     }
     if (this.status === 'monitoring' && this.deps.getIdleSeconds) {
+      const nowMs = Date.now();
       const threshold = this.settings.idle_timeout_seconds ?? DEFAULT_GLOBAL_SETTINGS.idle_timeout_seconds;
       const osIdle = Math.max(0, Math.floor(this.deps.getIdleSeconds()));
+      const elapsedSec = this.lastInputSampleAt > 0
+        ? Math.min(5, Math.max(0, Math.round((nowMs - this.lastInputSampleAt) / 1000)))
+        : 1;
+      this.lastInputSampleAt = nowMs;
+      if (osIdle <= 2 && elapsedSec > 0) {
+        activity.recordInputActivity(elapsedSec, new Date(nowMs - osIdle * 1000).toISOString());
+      }
       if (!this.isIdle && osIdle >= threshold) {
         this.isIdle = true;
-        await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(Date.now() - osIdle * 1000));
+        await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(nowMs - osIdle * 1000));
         this.nextSync = 0;
       } else if (this.isIdle && osIdle < threshold) {
         this.isIdle = false;
         await activity.openSegment(session.user.user_id, zone, 'monitoring', 'activity_resumed');
         this.nextSync = 0;
       }
+    } else {
+      this.lastInputSampleAt = 0;
     }
     if (this.status === 'monitoring' && Date.now() >= this.nextCapture) {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) {
@@ -194,12 +205,23 @@ export class SupabaseDesktopMonitor {
         }, item.local_date);
       });
       const snap = activity.getSnapshot();
-      if (snap) await this.request('desktop_sync', { ...identity, localDate: snap.date, timezone: zone, status: this.status,
-        isIdle: this.status === 'monitoring' && this.isIdle,
-        monitoredSeconds: snap.monitored_seconds, idleSeconds: snap.idle_seconds ?? 0,
-        manualPauseSeconds: snap.manual_pause_seconds,
-        systemPauseSeconds: snap.system_pause_seconds, screenshotsCount: snap.screenshots_count,
-        segments: snap.segments.slice(-100) });
+      if (snap) {
+        const syncNowMs = Date.now();
+        const segments = snap.segments.slice(-100).map((seg) => ({
+          ...seg,
+          duration_seconds: seg.end_at
+            ? seg.duration_seconds
+            : Math.max(0, Math.floor((syncNowMs - Date.parse(seg.start_at)) / 1000)),
+        }));
+        await this.request('desktop_sync', { ...identity, localDate: snap.date, timezone: zone, status: this.status,
+          isIdle: this.status === 'monitoring' && this.isIdle,
+          monitoredSeconds: snap.monitored_seconds, idleSeconds: snap.idle_seconds ?? 0,
+          activeInputSeconds: snap.active_input_seconds ?? 0,
+          lastInputAt: snap.last_input_at ?? null,
+          manualPauseSeconds: snap.manual_pause_seconds,
+          systemPauseSeconds: snap.system_pause_seconds, screenshotsCount: snap.screenshots_count,
+          segments });
+      }
       await activity.persistCurrent();
     }
   }
@@ -246,6 +268,7 @@ export class SupabaseDesktopMonitor {
   async systemPause() {
     if (this.status !== 'monitoring' || !this.session || !this.activity) return;
     this.isIdle = false;
+    this.lastInputSampleAt = 0;
     this.status = 'paused_system';
     await this.activity.openSegment(this.session.user.user_id, this.settings.timezone, 'paused_system', 'system_lock_or_sleep');
     this.message = 'Checked out.';
@@ -253,6 +276,7 @@ export class SupabaseDesktopMonitor {
   }
   async logout() {
     this.isIdle = false;
+    this.lastInputSampleAt = 0;
     this.status = 'idle';
     if (this.work) await this.work;
     if (this.activity && this.session) await this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
@@ -268,6 +292,7 @@ export class SupabaseDesktopMonitor {
   }
   async shutdown() {
     this.isIdle = false;
+    this.lastInputSampleAt = 0;
     this.status = 'idle';
     if (this.timer) clearInterval(this.timer);
     this.timer = null;

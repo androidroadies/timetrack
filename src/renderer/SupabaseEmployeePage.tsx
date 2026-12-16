@@ -146,6 +146,16 @@ export function SupabaseEmployeePage() {
                 Logout
               </button>
             </div>
+
+            {state.message && (
+              <p className={`text-xs ${
+                /fail|error|revoked|expired|denied|outside/i.test(state.message)
+                  ? 'text-red-300'
+                  : 'text-zinc-400'
+              }`}>
+                {state.message}
+              </p>
+            )}
           </div>
         )}
 

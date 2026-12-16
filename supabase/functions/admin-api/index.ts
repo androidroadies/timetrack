@@ -137,10 +137,15 @@ async function handle(req: Request) {
         if (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 2147483647) fail(400, 'Invalid count')
         return Number(value)
       }
+      const lastInputAt =
+        typeof body.lastInputAt === 'string' && Number.isFinite(Date.parse(body.lastInputAt))
+          ? body.lastInputAt
+          : null
       const activity = { user_id: user.user_id, device_id: deviceId, device_name: deviceName, os,
         local_date: date, timezone: stringField(body.timezone, 'timezone', 100),
         monitored_seconds: count(body.monitoredSeconds),
         idle_seconds: body.idleSeconds === undefined ? 0 : count(body.idleSeconds),
+        active_input_seconds: body.activeInputSeconds === undefined ? 0 : count(body.activeInputSeconds),
         manual_pause_seconds: count(body.manualPauseSeconds),
         system_pause_seconds: count(body.systemPauseSeconds), screenshots_count: count(body.screenshotsCount),
         updated_at: new Date().toISOString() }
@@ -162,6 +167,8 @@ async function handle(req: Request) {
         is_idle: status === 'monitoring' && body.isIdle === true,
         local_date: date, last_seen: new Date().toISOString(), monitored_seconds: activity.monitored_seconds,
         idle_seconds: activity.idle_seconds,
+        active_input_seconds: activity.active_input_seconds,
+        ...(lastInputAt ? { last_input_at: lastInputAt } : {}),
         screenshots_today: activity.screenshots_count,
       }))
       return { ok: true }
@@ -179,13 +186,14 @@ async function handle(req: Request) {
     const parts = new Intl.DateTimeFormat('en', { timeZone: settings.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
     const part = (type: string) => parts.find(p => p.type === type)?.value
     const today = [part('year'), part('month'), part('day')].join('-')
-    const [users, devices, activities] = await Promise.all([
+    const [users, devices, activities, segments] = await Promise.all([
       db.from('approved_users').select(userFields).order('name').limit(1000),
       db.from('device_status').select('*').order('last_seen', { ascending: false }).limit(2000),
       db.from('daily_activities').select('*').eq('local_date', today).limit(2000),
+      db.from('time_segments').select('*').eq('local_date', today).order('start_at', { ascending: false }).limit(500),
     ])
     await audit(admin, 'view_dashboard')
-    return { settings, users: checked(users), devices: checked(devices), activities: checked(activities) }
+    return { settings, users: checked(users), devices: checked(devices), activities: checked(activities), segments: checked(segments) }
   }
   if (action === 'gallery') {
     const userId = stringField(body.userId, 'user', 128)

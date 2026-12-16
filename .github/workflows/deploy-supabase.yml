@@ -1,6 +1,12 @@
 name: Deploy Supabase backend
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/functions/**'
+      - '.github/workflows/deploy-supabase.yml'
   workflow_dispatch:
     inputs:
       bootstrap_admin:

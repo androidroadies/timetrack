@@ -184,5 +184,10 @@ describe('Time formatting & ActivityStore', () => {
     expect(final.monitored_seconds).toBe(15 * 60);
     expect(final.idle_seconds).toBe(10 * 60);
     expect(final.segments.map((s) => s.type)).toEqual(['monitoring', 'idle', 'monitoring']);
+
+    store.recordInputActivity(12, '2026-12-15T04:24:00.000Z');
+    const snap = store.getSnapshot();
+    expect(snap?.active_input_seconds).toBe(12);
+    expect(snap?.last_input_at).toBe('2026-12-15T04:24:00.000Z');
   });
 });

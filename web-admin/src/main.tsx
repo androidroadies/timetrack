@@ -13,6 +13,11 @@ function dateKey(zone = 'Asia/Kolkata') {
 function duration(seconds: number) {
   return Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm';
 }
+function activityPercent(activeInput: number, monitored: number, idle: number) {
+  const total = monitored + idle;
+  if (total <= 0) return '—';
+  return Math.min(100, Math.round((activeInput / total) * 100)) + '%';
+}
 function stamp(value: string | null, zone: string) {
   if (!value) return '—';
   const date = new Date(value);
@@ -163,11 +168,25 @@ function App() {
         </section>
         <section className="panel"><h2>Device status</h2>
           {!devices.length ? <p className="muted">No device activity has been synced yet.</p> :
-            <div className="scroll"><table><thead><tr><th>Employee</th><th>Device</th><th>Status</th><th>Active</th><th>Idle</th><th>Last seen</th></tr></thead>
+            <div className="scroll"><table><thead><tr><th>Employee</th><th>Device</th><th>Status</th><th>Active</th><th>Idle</th><th>Activity</th><th>Last input</th><th>Last seen</th></tr></thead>
               <tbody>{devices.map(d => <tr key={d.user_id + d.device_id}><td>{users.find(u => u.user_id === d.user_id)?.name ?? d.user_id}</td>
                 <td>{d.device_name}</td><td><Badge>{deviceLabel(d)}</Badge></td>
                 <td>{duration(d.monitored_seconds ?? 0)}</td><td>{duration(d.idle_seconds ?? 0)}</td>
+                <td>{activityPercent(d.active_input_seconds ?? 0, d.monitored_seconds ?? 0, d.idle_seconds ?? 0)}</td>
+                <td>{stamp(d.last_input_at ?? null, zone)}</td>
                 <td>{stamp(d.last_seen, zone)}</td></tr>)}</tbody></table></div>}
+        </section>
+        <section className="panel"><h2>Today&apos;s activity &amp; idle log</h2>
+          {!(data.segments ?? []).length ? <p className="muted">No activity or idle logs synced today yet.</p> :
+            <div className="scroll"><table><thead><tr><th>Employee</th><th>Device</th><th>Type</th><th>Start</th><th>End</th><th>Duration</th><th>Reason</th></tr></thead>
+              <tbody>{(data.segments ?? []).map(s => {
+                const empName = users.find(u => u.user_id === s.user_id)?.name ?? s.user_id ?? '—';
+                const devName = devices.find(d => d.device_id === s.device_id)?.device_name ?? s.device_id;
+                return <tr key={s.id}><td>{empName}</td><td>{devName}</td><td><Badge>{segmentLabel(s.type)}</Badge></td>
+                  <td>{stamp(s.start_at, zone)}</td><td>{s.end_at ? stamp(s.end_at, zone) : 'Open'}</td>
+                  <td>{s.duration_seconds !== undefined ? duration(s.duration_seconds) : '—'}</td>
+                  <td>{s.reason ?? '—'}</td></tr>;
+              })}</tbody></table></div>}
         </section>
       </>}
       {data && tab === 'Employees' && <section className="panel">
