@@ -96,7 +96,7 @@ npm run build
 
 The **Build macOS installers** GitHub Actions workflow builds both architectures on macOS and uploads the installers as workflow artifacts. Run it manually from Actions or push changes to `main`.
 
-To publish signed installers to the versioned GitHub release, configure repository secrets `MAC_CSC_LINK` (a base64 encoded Developer ID Application certificate and private key in a `.p12` file) and `MAC_CSC_KEY_PASSWORD`. For notarization, also configure `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. Without signing credentials, the workflow uploads artifacts for development and skips release publication. macOS automatic updates require a signed app and the ZIP files and `latest-mac.yml` from the same release.
+The minimum supported version is macOS 13 Ventura. The workflow publishes DMGs to the versioned GitHub release on `main`. To sign installers and publish automatic updates, configure repository secrets `MAC_CSC_LINK` (a base64 encoded Developer ID Application certificate and private key in a `.p12` file) and `MAC_CSC_KEY_PASSWORD`. For notarization, also configure `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. Without signing credentials, the workflow uses an ad hoc signature and publishes DMGs without notarization. macOS may require approval in System Settings to open them. Automatic updates require a Developer ID signed app and the ZIP files and `latest-mac.yml` from the same release.
 
 On first check in, allow Sky Track under **System Settings → Privacy & Security → Screen Recording**. Use the app's **Enable screen recording** button to request permission or open settings, then reopen Sky Track if macOS requests it.
 

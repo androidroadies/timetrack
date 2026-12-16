@@ -12,6 +12,7 @@ files:
   - "!src/**"
   - "!**/*.map"
 asar: true
+afterPack: ./scripts/sign-macos.cjs
 compression: normal
 publish:
   provider: github

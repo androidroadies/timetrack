@@ -55,6 +55,19 @@ const THEME_KEY = 'skytrack.admin.theme';
 const LATEST_RELEASE_PAGE = 'https://github.com/androidroadies/timetrack/releases/latest';
 const LATEST_RELEASE_API = 'https://api.github.com/repos/androidroadies/timetrack/releases/latest';
 
+function MacDownloadLinks({ armUrl, intelUrl }: { armUrl: string | null; intelUrl: string | null }) {
+  return <>
+    <a className="btn btn-secondary btn-lg" href={armUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
+      <Download size={16} />
+      <span>{armUrl ? 'Download for Mac (Apple Silicon)' : 'Find Mac Apple Silicon installer'}</span>
+    </a>
+    <a className="btn btn-secondary btn-lg" href={intelUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
+      <Download size={16} />
+      <span>{intelUrl ? 'Download for Mac (Intel)' : 'Find Mac Intel installer'}</span>
+    </a>
+  </>;
+}
+
 const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'Employees', label: 'Employees', icon: Users },
@@ -232,9 +245,11 @@ function App() {
   const [logs, setLogs] = useState<Log[]>([]);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-  const [appDownload, setAppDownload] = useState<{ url: string; version: string | null }>({
+  const [appDownload, setAppDownload] = useState<{ url: string; version: string | null; armUrl: string | null; intelUrl: string | null }>({
     url: LATEST_RELEASE_PAGE,
     version: null,
+    armUrl: null,
+    intelUrl: null,
   });
 
   const token = session?.token;
@@ -247,12 +262,13 @@ function App() {
       .then((release: { tag_name?: string; assets?: Array<{ name?: string; browser_download_url?: string }> } | null) => {
         if (!active || !release) return;
         const exe = release.assets?.find(a => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe'));
-        if (exe?.browser_download_url) {
-          setAppDownload({
-            url: exe.browser_download_url,
-            version: typeof release.tag_name === 'string' ? release.tag_name : null,
-          });
-        }
+        const macAsset = (arch: string) => release.assets?.find(a => a.name?.toLowerCase().endsWith(`-${arch}.dmg`))?.browser_download_url ?? null;
+        setAppDownload({
+          url: exe?.browser_download_url ?? LATEST_RELEASE_PAGE,
+          version: typeof release.tag_name === 'string' ? release.tag_name : null,
+          armUrl: macAsset('arm64'),
+          intelUrl: macAsset('x64'),
+        });
       })
       .catch(() => undefined);
     return () => { active = false; };
@@ -562,7 +578,7 @@ function App() {
                 rel="noreferrer"
               >
                 <Download size={14} />
-                <span>Download App</span>
+                <span>Download Windows App</span>
               </a>
             </div>
           </div>
@@ -573,7 +589,7 @@ function App() {
             <div className="hero-copy">
               <span className="hero-pill">
                 <span className="hero-pill-dot" aria-hidden="true" />
-                <span>Windows Desktop App · {appDownload.version ?? 'Latest Release'}</span>
+                <span>Windows and macOS Desktop App · {appDownload.version ?? 'Latest Release'}</span>
               </span>
 
               <h1 className="hero-title">
@@ -600,6 +616,7 @@ function App() {
                       : 'Download for Windows'}
                   </span>
                 </a>
+                <MacDownloadLinks armUrl={appDownload.armUrl} intelUrl={appDownload.intelUrl} />
                 <a
                   className="btn btn-secondary btn-lg"
                   href={LATEST_RELEASE_PAGE}
@@ -615,6 +632,10 @@ function App() {
                 <span className="hero-meta-item">
                   <CheckCircle2 size={14} />
                   <span>Windows 10 / 11 (64-bit)</span>
+                </span>
+                <span className="hero-meta-item">
+                  <CheckCircle2 size={14} />
+                  <span>macOS 13 Ventura or later</span>
                 </span>
                 <span className="hero-meta-item">
                   <CheckCircle2 size={14} />
@@ -718,7 +739,7 @@ function App() {
               <article className="step-card">
                 <span className="step-num">01</span>
                 <h3>Download &amp; Install</h3>
-                <p>Download the Sky Track Windows installer (.exe) and install it on the employee&apos;s PC.</p>
+                <p>Download the Windows installer (.exe) or the macOS installer (.dmg) for your Mac.</p>
               </article>
 
               <article className="step-card">
@@ -737,7 +758,7 @@ function App() {
 
           <section className="download-banner">
             <div>
-              <h2>Ready to install Sky Track on Windows?</h2>
+              <h2>Ready to install Sky Track?</h2>
               <p>Get the latest desktop installer{appDownload.version ? ` (${appDownload.version})` : ''} or manage your team in the Admin Console above.</p>
             </div>
             <div className="hero-actions" style={{ marginTop: 0 }}>
@@ -750,6 +771,7 @@ function App() {
                 <Download size={16} />
                 <span>Download Windows Installer</span>
               </a>
+              <MacDownloadLinks armUrl={appDownload.armUrl} intelUrl={appDownload.intelUrl} />
               <a className="btn btn-secondary btn-lg" href="#admin-login">
                 <span>Admin Sign In</span>
               </a>
@@ -760,7 +782,7 @@ function App() {
         <footer className="landing-footer">
           <div className="landing-footer-inner">
             <span>Sky Track · Workforce Time &amp; Activity Monitor</span>
-            <span>{appDownload.version ? `Latest desktop build: ${appDownload.version}` : 'Windows Desktop Client & Web Admin'}</span>
+            <span>{appDownload.version ? `Latest desktop build: ${appDownload.version}` : 'Windows and macOS Desktop Client & Web Admin'}</span>
           </div>
         </footer>
       </div>

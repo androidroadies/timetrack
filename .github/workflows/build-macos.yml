@@ -7,6 +7,7 @@ on:
       - 'src/**'
       - 'assets/**'
       - 'build/**'
+      - 'scripts/sign-macos.cjs'
       - 'electron-builder.yml'
       - 'package.json'
       - 'package-lock.json'
@@ -60,7 +61,7 @@ jobs:
             npx electron-builder --mac --x64 --arm64 --publish never --config.forceCodeSigning=true
           else
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-            npx electron-builder --mac --x64 --arm64 --publish never
+            SKYTRACK_ADHOC_SIGN=1 npx electron-builder --mac --x64 --arm64 --publish never
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -84,3 +85,14 @@ jobs:
           shopt -s nullglob
           assets=(release/*.dmg release/*.zip release/*.blockmap release/latest-mac.yml)
           gh release upload "$tag" "${assets[@]}" --clobber
+      - name: Publish unsigned macOS installers
+        if: steps.signing.outputs.enabled != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          tag="v$version"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "Sky Track $tag" --notes "Sky Track desktop installers" || gh release view "$tag" >/dev/null
+          fi
+          gh release upload "$tag" release/*.dmg --clobber
