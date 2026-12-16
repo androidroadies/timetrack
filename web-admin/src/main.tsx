@@ -275,12 +275,16 @@ function App() {
   }, [token, refresh, run]);
 
   useEffect(() => {
-    if (!token || !autoRefresh || tab !== 'Overview') return;
+    if (!token || !autoRefresh || (tab !== 'Overview' && tab !== 'Audit log')) return;
     const timer = setInterval(() => {
-      void refresh().catch(() => undefined);
+      if (tab === 'Overview') {
+        void refresh().catch(() => undefined);
+      } else {
+        void call<{ logs: Log[] }>('logs').then(res => setLogs(res.logs)).catch(() => undefined);
+      }
     }, 30_000);
     return () => clearInterval(timer);
-  }, [token, autoRefresh, tab, refresh]);
+  }, [token, autoRefresh, tab, refresh, call]);
 
   // Keyboard shortcuts for Lightbox & Modals
   useEffect(() => {
@@ -604,7 +608,7 @@ function App() {
                 <Clock size={14} />
                 <span>{today} · {zone}</span>
               </span>
-              {tab === 'Overview' && (
+              {(tab === 'Overview' || tab === 'Audit log') && (
                 <label className="auto-refresh-toggle">
                   <input
                     type="checkbox"
@@ -1405,6 +1409,16 @@ function App() {
 
           {data && tab === 'Audit log' && (
             <section className="panel">
+              {logs.some(l => !l.user_id) && (
+                <div className="banner banner-error" role="alert" style={{ marginBottom: 14 }}>
+                  <span className="banner-content">
+                    <AlertCircle size={16} />
+                    <span>
+                      The Supabase <code>admin-api</code> backend is still serving an older schema (admin access logs). Deploy the latest Supabase migration and Edge Function to see employee audit events.
+                    </span>
+                  </span>
+                </div>
+              )}
               <div className="panel-header">
                 <div className="panel-title">
                   <h2>Employee audit</h2>
@@ -1473,7 +1487,7 @@ function App() {
                                   <span className="user-cell-sub">{emp.email}</span>
                                 </div>
                               ) : (
-                                <span className="mono muted">{l.user_id}</span>
+                                <span className="mono muted">{l.user_id || '—'}</span>
                               )}
                             </td>
                             <td>{devName}</td>
