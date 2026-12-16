@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Eye,
   FileText,
   Images,
@@ -49,6 +50,8 @@ type Tab = 'Overview' | 'Employees' | 'Gallery' | 'Settings' | 'Audit log';
 type Theme = 'dark' | 'light';
 
 const THEME_KEY = 'skytrack.admin.theme';
+const LATEST_RELEASE_PAGE = 'https://github.com/androidroadies/timetrack/releases/latest';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/androidroadies/timetrack/releases/latest';
 
 const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Overview', label: 'Overview', icon: LayoutDashboard },
@@ -227,9 +230,31 @@ function App() {
   const [logs, setLogs] = useState<Log[]>([]);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [appDownload, setAppDownload] = useState<{ url: string; version: string | null }>({
+    url: LATEST_RELEASE_PAGE,
+    version: null,
+  });
 
   const token = session?.token;
   const zone = data?.settings.timezone ?? 'Asia/Kolkata';
+
+  useEffect(() => {
+    let active = true;
+    fetch(LATEST_RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } })
+      .then(res => (res.ok ? res.json() : null))
+      .then((release: { tag_name?: string; assets?: Array<{ name?: string; browser_download_url?: string }> } | null) => {
+        if (!active || !release) return;
+        const exe = release.assets?.find(a => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe'));
+        if (exe?.browser_download_url) {
+          setAppDownload({
+            url: exe.browser_download_url,
+            version: typeof release.tag_name === 'string' ? release.tag_name : null,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -531,6 +556,18 @@ function App() {
               {busy ? 'Signing in…' : 'Sign in'}
             </button>
           </form>
+          <div className="login-download">
+            <a
+              className="btn btn-secondary btn-full"
+              href={appDownload.url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <Download size={15} />
+              <span>{appDownload.version ? `Download Desktop App (${appDownload.version})` : 'Download Desktop App'}</span>
+            </a>
+            <span className="login-download-hint">Windows desktop installer (.exe)</span>
+          </div>
         </div>
       </main>
     );
@@ -618,6 +655,16 @@ function App() {
                   <span>Auto-refresh (30s)</span>
                 </label>
               )}
+              <a
+                className="btn btn-secondary"
+                href={appDownload.url}
+                target="_blank"
+                rel="noreferrer"
+                title={appDownload.version ? `Download Sky Track Desktop App (${appDownload.version})` : 'Download Sky Track Desktop App'}
+              >
+                <Download size={14} />
+                <span>Download app</span>
+              </a>
               <button
                 type="button"
                 className="btn btn-secondary"
