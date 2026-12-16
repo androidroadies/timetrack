@@ -128,3 +128,13 @@ export type GalleryResponse = {
   activities: Activity[];
   segments: Segment[];
 };
+
+export type Log = {
+  id: string;
+  timestamp: string;
+  user_id: string;
+  device_id?: string | null;
+  device_name?: string | null;
+  action: string;
+  details?: string | null;
+};
