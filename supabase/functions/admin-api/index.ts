@@ -47,30 +47,6 @@ async function audit(admin: Admin, action: string, target?: string) {
     admin_user_id: admin.user_id, admin_email: admin.email, action, target_user_id: target ?? null,
   }))
 }
-function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }) {
-  if (segment.reason === 'day_rollover') return null
-  if (segment.type === 'idle') return { action: 'idle_started', details: 'No mouse/keyboard activity' }
-  if (segment.type === 'paused_manual') return { action: 'manual_pause', details: segment.reason || 'Manual pause' }
-  if (segment.type === 'paused_system') return { action: 'system_pause', details: segment.reason || 'Screen lock or sleep' }
-  if (segment.reason === 'activity_resumed') return { action: 'activity_resumed', details: 'Mouse/keyboard activity resumed' }
-  if (segment.reason === 'user_resumed') return { action: 'check_in', details: 'Resumed work' }
-  return { action: 'check_in', details: 'Checked in' }
-}
-async function employeeAudit(entry: {
-  id?: string; timestamp?: string; user_id: string;
-  device_id?: string | null; device_name?: string | null;
-  action: string; details?: string | null;
-}) {
-  checked(await db.from('employee_audit_logs').upsert({
-    id: entry.id ?? crypto.randomUUID(),
-    timestamp: entry.timestamp ?? new Date().toISOString(),
-    user_id: entry.user_id,
-    device_id: entry.device_id ?? null,
-    device_name: entry.device_name ?? null,
-    action: entry.action,
-    details: entry.details ?? null,
-  }, { onConflict: 'id', ignoreDuplicates: true }))
-}
 const userFields = 'user_id,name,email,role,status,last_login_at,created_at,updated_at'
 function stringField(value: unknown, label: string, max: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400, 'Invalid ' + label)
@@ -110,16 +86,7 @@ async function handle(req: Request) {
       user_id: user.user_id, token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
     }))
     checked(await db.from('approved_users').update({ last_login_at: new Date().toISOString() }).eq('user_id', user.user_id))
-    if (action === 'login') {
-      await audit(user, 'admin_login')
-    } else {
-      const devId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null
-      const devName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 100) : null
-      await employeeAudit({
-        user_id: user.user_id, device_id: devId, device_name: devName,
-        action: 'sign_in', details: 'Signed in on desktop app',
-      })
-    }
+    if (action === 'login') await audit(user, 'admin_login')
     return { token, expires, user: { user_id: user.user_id, name: user.name, email: user.email, role: user.role } }
   }
   if (typeof action === 'string' && action.startsWith('desktop_')) {
@@ -127,12 +94,6 @@ async function handle(req: Request) {
     if (action === 'desktop_logout') {
       const token = req.headers.get('authorization')!.slice(7)
       checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('token_hash', await digest(token)))
-      const devId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null
-      const devName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 100) : null
-      await employeeAudit({
-        user_id: user.user_id, device_id: devId, device_name: devName,
-        action: 'sign_out', details: 'Signed out from desktop app',
-      })
       return { ok: true }
     }
     if (action === 'desktop_settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('id', 1).single()) }
@@ -188,40 +149,18 @@ async function handle(req: Request) {
         manual_pause_seconds: count(body.manualPauseSeconds),
         system_pause_seconds: count(body.systemPauseSeconds), screenshots_count: count(body.screenshotsCount),
         updated_at: new Date().toISOString() }
-      const prevDevice = checked(await db.from('device_status').select('status').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
       checked(await db.from('daily_activities').upsert(activity))
       if (Array.isArray(body.segments) && body.segments.length <= 100) {
         const segments = []
-        const auditRows = []
         for (const segment of body.segments) {
           if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system','idle'].includes(segment.type) ||
             !Number.isFinite(Date.parse(segment.start_at)) || (segment.end_at && !Number.isFinite(Date.parse(segment.end_at)))) fail(400, 'Invalid segment')
           const segmentId = await digest(user.user_id + ':' + deviceId + ':' + stringField(segment.id, 'segment ID', 128))
-          const normalized = { id: segmentId, user_id: user.user_id, device_id: deviceId, local_date: date,
+          segments.push({ id: segmentId, user_id: user.user_id, device_id: deviceId, local_date: date,
             type: segment.type, start_at: segment.start_at, end_at: segment.end_at || null,
-            duration_seconds: count(segment.duration_seconds), reason: typeof segment.reason === 'string' ? segment.reason.slice(0, 100) : null }
-          segments.push(normalized)
-          const mapped = mapSegmentAudit(normalized)
-          if (mapped) {
-            auditRows.push({
-              id: segmentId + ':start',
-              timestamp: normalized.start_at,
-              user_id: user.user_id,
-              device_id: deviceId,
-              device_name: deviceName,
-              action: mapped.action,
-              details: mapped.details,
-            })
-          }
+            duration_seconds: count(segment.duration_seconds), reason: typeof segment.reason === 'string' ? segment.reason.slice(0, 100) : null })
         }
         if (segments.length) checked(await db.from('time_segments').upsert(segments))
-        if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
-      }
-      if (prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
-        await employeeAudit({
-          user_id: user.user_id, device_id: deviceId, device_name: deviceName,
-          action: 'check_out', details: 'Checked out',
-        })
       }
       checked(await db.from('device_status').upsert({
         user_id: user.user_id, device_id: deviceId, device_name: deviceName, os, status,

@@ -9,7 +9,6 @@ import {
   ChevronRight,
   Clock,
   Eye,
-  FileText,
   Images,
   LayoutDashboard,
   LogOut,
@@ -36,7 +35,6 @@ import {
   type Dashboard,
   type Device,
   type GalleryResponse,
-  type Log,
   type Segment,
   type Session,
   type Shot,
@@ -45,7 +43,7 @@ import {
 import skyTrackLogo from './logo.svg';
 import './style.css';
 
-type Tab = 'Overview' | 'Employees' | 'Gallery' | 'Settings' | 'Audit log';
+type Tab = 'Overview' | 'Employees' | 'Gallery' | 'Settings';
 type Theme = 'dark' | 'light';
 
 const THEME_KEY = 'skytrack.admin.theme';
@@ -55,7 +53,6 @@ const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Employees', label: 'Employees', icon: Users },
   { id: 'Gallery', label: 'Gallery', icon: Images },
   { id: 'Settings', label: 'Settings', icon: SettingsIcon },
-  { id: 'Audit log', label: 'Employee audit', icon: FileText },
 ];
 
 const WEEK_DAYS = [
@@ -169,20 +166,6 @@ function segmentTone(type: string): BadgeTone {
   return 'neutral';
 }
 
-function formatActionLabel(action: string) {
-  return action
-    .split('_')
-    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
-}
-
-function auditActionTone(action: string): BadgeTone {
-  if (action === 'check_in' || action === 'activity_resumed') return 'positive';
-  if (action === 'idle_started') return 'warning';
-  if (action === 'sign_in') return 'accent';
-  return 'neutral';
-}
-
 type BadgeTone = 'positive' | 'warning' | 'danger' | 'accent' | 'neutral';
 
 function Badge({ tone = 'neutral', dot = false, children }: { tone?: BadgeTone; dot?: boolean; children: ReactNode }) {
@@ -210,7 +193,6 @@ function App() {
   const [userQuery, setUserQuery] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('all');
   const [userStatusFilter, setUserStatusFilter] = useState('all');
-  const [logQuery, setLogQuery] = useState('');
 
   // Gallery state
   const [selected, setSelected] = useState('');
@@ -222,8 +204,7 @@ function App() {
   const [galleryActivities, setGalleryActivities] = useState<Activity[]>([]);
   const [galleryLoaded, setGalleryLoaded] = useState(false);
 
-  // Audit logs & modals
-  const [logs, setLogs] = useState<Log[]>([]);
+  // Modals
   const [editing, setEditing] = useState<User | 'new' | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
@@ -321,7 +302,6 @@ function App() {
         setSession(null);
         setData(null);
         setShots([]);
-        setLogs([]);
         setEditing(null);
         setPreviewIndex(null);
       }
@@ -354,9 +334,6 @@ function App() {
     setError('');
     setNotice('');
     setPreviewIndex(null);
-    if (next === 'Audit log') {
-      void run(async () => setLogs((await call<{ logs: Log[] }>('logs')).logs));
-    }
   }
 
   function openEmployeeGallery(userId: string) {
@@ -451,22 +428,6 @@ function App() {
       return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
     });
   }, [users, userQuery, userRoleFilter, userStatusFilter]);
-
-  const filteredLogs = useMemo(() => {
-    const q = logQuery.trim().toLowerCase();
-    if (!q) return logs;
-    return logs.filter(l => {
-      const emp = userMap.get(l.user_id);
-      return (
-        l.user_id.toLowerCase().includes(q) ||
-        l.action.toLowerCase().includes(q) ||
-        (l.device_name ?? '').toLowerCase().includes(q) ||
-        (l.details ?? '').toLowerCase().includes(q) ||
-        (emp?.name ?? '').toLowerCase().includes(q) ||
-        (emp?.email ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [logs, logQuery, userMap]);
 
   const deviceNameById = useMemo(
     () => new Map(devices.map(d => [d.device_id, d.device_name])),
@@ -616,14 +577,7 @@ function App() {
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await refresh();
-                    if (tab === 'Audit log') {
-                      setLogs((await call<{ logs: Log[] }>('logs')).logs);
-                    }
-                  })
-                }
+                onClick={() => void run(refresh)}
               >
                 <RefreshCw size={14} className={busy ? 'spin' : ''} />
                 <span>Refresh</span>
@@ -1399,75 +1353,6 @@ function App() {
                 </button>
               </div>
             </form>
-          )}
-
-          {data && tab === 'Audit log' && (
-            <section className="panel">
-              <div className="panel-header">
-                <div className="panel-title">
-                  <h2>Employee audit</h2>
-                  <p>Last {logs.length} employee sign-ins, check-ins, idle events, and check-outs.</p>
-                </div>
-
-                <div className="toolbar">
-                  <div className="input-with-icon toolbar-grow">
-                    <Search size={15} />
-                    <input
-                      className="input"
-                      type="search"
-                      placeholder="Filter by employee, device, action, or details…"
-                      value={logQuery}
-                      onChange={e => setLogQuery(e.target.value)}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {!filteredLogs.length ? (
-                <div className="empty-state">
-                  <strong>{logs.length ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
-                  <p>{logs.length ? 'Try adjusting your search query.' : 'Employee sign-ins, check-ins, idle periods, and check-outs will appear here.'}</p>
-                </div>
-              ) : (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Timestamp</th>
-                        <th>Employee</th>
-                        <th>Device</th>
-                        <th>Event</th>
-                        <th>Details</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredLogs.map(l => {
-                        const emp = userMap.get(l.user_id);
-                        const devName = l.device_name ?? (l.device_id ? deviceNameById.get(l.device_id) : undefined) ?? l.device_id ?? '—';
-                        return (
-                          <tr key={l.id}>
-                            <td className="tabular">{stamp(l.timestamp, zone)}</td>
-                            <td>
-                              {emp ? (
-                                <div className="user-cell-text">
-                                  <span className="user-cell-name">{emp.name}</span>
-                                  <span className="user-cell-sub">{emp.email}</span>
-                                </div>
-                              ) : (
-                                <span className="mono muted">{l.user_id}</span>
-                              )}
-                            </td>
-                            <td>{devName}</td>
-                            <td><Badge tone={auditActionTone(l.action)} dot>{formatActionLabel(l.action)}</Badge></td>
-                            <td>{l.details ?? '—'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
           )}
         </div>
       </main>
