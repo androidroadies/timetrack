@@ -134,14 +134,6 @@ export class WorkspaceProvisioner {
         timetrackRootId: params.rootFolderId,
       },
     });
-    const adminLogsFolder = await this.drive.ensureChildFolder({
-      parentId: params.rootFolderId,
-      name: DRIVE_FOLDER_NAMES.ADMIN_LOGS,
-      appProperties: {
-        timetrackRole: 'admin_logs',
-        timetrackRootId: params.rootFolderId,
-      },
-    });
 
     const existingApproved = await this.drive.findChildFileByName(
       configFolder.id,
@@ -213,7 +205,7 @@ export class WorkspaceProvisioner {
         configFolder.capabilities?.canEdit || configFolder.capabilities?.canAddChildren,
       ),
       employeesFolderId: employeesFolder.id,
-      adminLogsFolderId: adminLogsFolder.id,
+      adminLogsFolderId: null,
       approvedUsersFileId,
       settingsFileId,
       approvedUsers,

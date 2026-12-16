@@ -1,32 +1,12 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { DEFAULT_GLOBAL_SETTINGS } from '../src/shared/constants';
 import type { ActiveAuthorizedContext, AuthorizationService } from '../src/main/auth/authorizationService';
 import { AdminDriveService } from '../src/main/google-drive/adminService';
 import type { DriveFileMetadata, GoogleDriveClient } from '../src/main/google-drive/driveClient';
 import type { WorkspaceProvisioner } from '../src/main/google-drive/workspaceProvisioner';
-import { AdminAuditLogger } from '../src/main/security/auditLogger';
-
-const tempDirs: string[] = [];
-async function makeTempDir(): Promise<string> {
-  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'em-admin-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(async () => {
-  while (tempDirs.length > 0) {
-    await fs.promises.rm(tempDirs.pop()!, { recursive: true, force: true });
-  }
-});
 
 describe('AdminDriveService', () => {
-  it('loads employee gallery with date, time-range, device filters, and pagination while logging audit trail', async () => {
-    const dir = await makeTempDir();
-    const auditLogger = new AdminAuditLogger(dir);
-
+  it('loads employee gallery with date, time-range, device filters, and pagination', async () => {
     const ctx: ActiveAuthorizedContext = {
       session: {
         access_token: 'tok',
@@ -171,7 +151,6 @@ describe('AdminDriveService', () => {
       auth: mockAuth,
       drive: mockDrive,
       provisioner: {} as WorkspaceProvisioner,
-      auditLogger,
     });
 
     const all = await service.getEmployeeGallery({
@@ -196,8 +175,5 @@ describe('AdminDriveService', () => {
     expect(afternoonOnly.totalCount).toBe(1);
     expect(afternoonOnly.items[0]?.id).toBe('s-2');
 
-    const logs = await auditLogger.getRecentLogs();
-    expect(logs.length).toBeGreaterThanOrEqual(2);
-    expect(logs[0]?.action).toBe('view_employee_gallery');
   });
 });

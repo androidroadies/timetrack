@@ -1586,7 +1586,7 @@ function App() {
                       <span className="field-hint">15 – 1800 seconds</span>
                     </label>
                     <label className="field">
-                      <span className="field-label">Retention (days)</span>
+                      <span className="field-label">Screenshot and activity retention (days)</span>
                       <input
                         className="input tabular"
                         type="number"

@@ -181,7 +181,6 @@ export function EmployeeGalleryPage({
   }, []);
 
   const openInDrive = async (item: AdminGalleryItem) => {
-    await getDesktopApi().admin.recordDriveOpen(item.google_drive_file_id, selectedUserId);
     await getDesktopApi().system.openExternalUrl(item.drive_web_url);
   };
 

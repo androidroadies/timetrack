@@ -7,23 +7,16 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
-import { formatDisplayDateTime } from '@shared/time';
 import type {
-  AdminAccessLogEntry,
   ApprovedUsersConfig,
   DrivePermissionAuditReport,
   UserRole,
 } from '@shared/types';
 import { getDesktopApi } from '../../services/desktopApi';
 
-interface AdminManagementPageProps {
-  timeZone: string;
-}
-
-export function AdminManagementPage({ timeZone }: AdminManagementPageProps) {
+export function AdminManagementPage() {
   const [usersConfig, setUsersConfig] = useState<ApprovedUsersConfig | null>(null);
   const [auditReport, setAuditReport] = useState<DrivePermissionAuditReport | null>(null);
-  const [logs, setLogs] = useState<AdminAccessLogEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -39,14 +32,12 @@ export function AdminManagementPage({ timeZone }: AdminManagementPageProps) {
     setErr(null);
     try {
       const api = getDesktopApi().admin;
-      const [u, a, l] = await Promise.all([
+      const [u, a] = await Promise.all([
         api.listApprovedUsers(),
         api.auditIsolation(),
-        api.getAccessLogs(),
       ]);
       setUsersConfig(u);
       setAuditReport(a);
-      setLogs(l);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to load management data.');
     } finally {
@@ -94,8 +85,6 @@ export function AdminManagementPage({ timeZone }: AdminManagementPageProps) {
       setMsg(
         `Private folder (${res.folderId}) provisioned & shared with ${targetUserId}. Config/ shared read-only.`,
       );
-      const updatedLogs = await getDesktopApi().admin.getAccessLogs();
-      setLogs(updatedLogs);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to provision private folder.');
     } finally {
@@ -122,11 +111,10 @@ export function AdminManagementPage({ timeZone }: AdminManagementPageProps) {
     <div className="mx-auto max-w-6xl space-y-6">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          Approved Users, Isolation &amp; Audit Logs
+          Approved Users and Isolation
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Manage access control, provision isolated private Drive folders, and inspect admin audit
-          trails.
+          Manage access control and provision isolated private Drive folders.
         </p>
       </div>
 
@@ -320,43 +308,6 @@ export function AdminManagementPage({ timeZone }: AdminManagementPageProps) {
         </div>
       </div>
 
-      {/* Administrator Access Logs */}
-      <div className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="border-b border-slate-200 px-5 py-3.5 text-sm font-bold dark:border-slate-800">
-          Administrator Access Audit Logs
-        </div>
-        <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 text-xs dark:divide-slate-800">
-          {logs.length === 0 ? (
-            <div className="p-6 text-center text-slate-400">No admin access events logged yet.</div>
-          ) : (
-            logs.map((entry) => (
-              <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5">
-                <div>
-                  <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {entry.admin_email}
-                  </span>{' '}
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] dark:bg-slate-800">
-                    {entry.action}
-                  </span>{' '}
-                  {entry.target_user_id && (
-                    <span className="text-slate-600 dark:text-slate-400">
-                      → {entry.target_user_id}
-                    </span>
-                  )}
-                  {entry.details && (
-                    <span className="ml-2 text-slate-500 dark:text-slate-400">
-                      ({entry.details})
-                    </span>
-                  )}
-                </div>
-                <span className="text-[11px] text-slate-400">
-                  {formatDisplayDateTime(entry.timestamp, timeZone)}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
     </div>
   );
 }

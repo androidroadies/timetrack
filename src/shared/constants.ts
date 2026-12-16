@@ -56,7 +56,7 @@ export const DEFAULT_GLOBAL_SETTINGS = {
   working_days: ['mon', 'tue', 'wed', 'thu', 'fri'] as const,
   enforce_working_hours: false,
   drive_sync_interval_seconds: 60,
-  retention_days: 90,
+  retention_days: 7,
   local_queue_max_mb: 500,
   local_queue_retention_days: 7,
   sensitive_app_exclusions: DEFAULT_SENSITIVE_APPS,

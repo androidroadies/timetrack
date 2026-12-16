@@ -66,6 +66,8 @@ const desktopApi: ElectronDesktopAPI = {
 
 contextBridge.exposeInMainWorld('electronAPI', desktopApi);
 const supabaseDesktop: SupabaseDesktopApi = {
+  getStartup: () => ipcRenderer.invoke('supabase:startup-get'),
+  setStartup: (enabled) => ipcRenderer.invoke('supabase:startup-set', enabled),
   state: () => ipcRenderer.invoke('supabase:state'),
   login: (email, password) => ipcRenderer.invoke('supabase:login', email, password),
   logout: () => ipcRenderer.invoke('supabase:logout'),

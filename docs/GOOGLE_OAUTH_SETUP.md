@@ -54,7 +54,6 @@ Target Root Folder:
    - `Config/approved_users.json` (registers the initial Admin)
    - `Config/settings.json` (default 5-minute capture interval, `Asia/Kolkata` timezone, sensitive app exclusions)
    - `Employees/`
-   - `AdminLogs/`
 
 ## 4. Enforcing Employee Folder Isolation on Google Drive
 

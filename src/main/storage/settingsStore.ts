@@ -26,17 +26,22 @@ export class SettingsStore {
     updated_at: new Date().toISOString(),
   };
 
-  constructor(userDataDir: string, autoStart: AutoStartAdapter = { setAutoStart: () => undefined }) {
+  constructor(
+    userDataDir: string,
+    autoStart: AutoStartAdapter = { setAutoStart: () => undefined },
+    defaultAutoStart = DEFAULT_LOCAL_PREFERENCES.auto_start,
+  ) {
     this.localPrefsPath = path.join(userDataDir, 'local_preferences.json');
     this.cachedGlobalPath = path.join(userDataDir, 'cached_global_settings.json');
     this.autoStart = autoStart;
+    this.localPrefs.auto_start = defaultAutoStart;
   }
 
   async init(): Promise<void> {
     const savedLocal = await readJsonFile<Partial<LocalPreferences>>(this.localPrefsPath);
     if (savedLocal) {
       this.localPrefs = {
-        ...DEFAULT_LOCAL_PREFERENCES,
+        ...this.localPrefs,
         ...savedLocal,
       };
     }

@@ -30,6 +30,8 @@ export type SupabaseDesktopState = {
   macPermission: string;
 };
 export type SupabaseDesktopApi = {
+  getStartup(): Promise<{ enabled: boolean; supported: boolean }>;
+  setStartup(enabled: boolean): Promise<{ enabled: boolean; supported: boolean }>;
   state(): Promise<SupabaseDesktopState>;
   login(email: string, password: string): Promise<SupabaseDesktopState>;
   logout(): Promise<SupabaseDesktopState>;

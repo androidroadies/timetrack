@@ -147,7 +147,7 @@ export function App() {
       )}
 
       {effectiveRoute === 'admin_management' && isAdmin && (
-        <AdminManagementPage timeZone={timeZone} />
+        <AdminManagementPage />
       )}
 
       {effectiveRoute === 'settings' && (

@@ -19,7 +19,6 @@ import type { AdminDriveService } from '../google-drive/adminService';
 import type { GoogleDriveClient } from '../google-drive/driveClient';
 import type { MonitoringEngine } from '../scheduler/monitoringEngine';
 import type { ScreenshotCaptureService } from '../screenshot/captureService';
-import type { AdminAuditLogger } from '../security/auditLogger';
 import { isAllowedExternalUrl } from '../security/urlValidator';
 import type { SettingsStore } from '../storage/settingsStore';
 
@@ -30,7 +29,6 @@ export interface MainServicesContainer {
   monitoring: MonitoringEngine;
   captureService: ScreenshotCaptureService;
   adminService: AdminDriveService;
-  auditLogger: AdminAuditLogger;
   driveClient: GoogleDriveClient;
 }
 
@@ -42,7 +40,6 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     monitoring,
     captureService,
     adminService,
-    auditLogger,
     driveClient,
   } = services;
 
@@ -60,7 +57,6 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     const state = await auth.signIn();
     const ctx = auth.getActiveContext();
     if (ctx) {
-      auditLogger.configureDriveTarget(driveClient, ctx.workspace.adminLogsFolderId);
       await monitoring.initializeForAuthenticatedUser();
     }
     return state;
@@ -70,7 +66,6 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     const state = await auth.bootstrapWorkspace();
     const ctx = auth.getActiveContext();
     if (ctx) {
-      auditLogger.configureDriveTarget(driveClient, ctx.workspace.adminLogsFolderId);
       await monitoring.initializeForAuthenticatedUser();
     }
     return state;
@@ -80,7 +75,6 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     const state = await auth.initializeOrRefreshSession();
     const ctx = auth.getActiveContext();
     if (ctx) {
-      auditLogger.configureDriveTarget(driveClient, ctx.workspace.adminLogsFolderId);
       await monitoring.initializeForAuthenticatedUser();
     }
     return state;
@@ -160,12 +154,6 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     ctx.workspace.settings = settings;
     ctx.workspace.settingsFileId = fileId;
 
-    await auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'update_settings',
-      details: `Updated global settings (v${settings.version})`,
-    });
 
     await monitoring.handleSettingsUpdated();
     return {
@@ -253,19 +241,12 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
 
   ipcMain.handle(IPC_CHANNELS.ADMIN_GET_ACCESS_LOGS, async () => {
     auth.requireAdmin();
-    return auditLogger.getRecentLogs(200);
+    return [];
   });
 
   ipcMain.handle(IPC_CHANNELS.ADMIN_RECORD_DRIVE_OPEN, async (_event, rawPayload: unknown) => {
-    const ctx = auth.requireAdmin();
-    const { fileId, targetUserId } = recordDriveOpenSchema.parse(rawPayload);
-    await auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'open_in_drive',
-      target_user_id: targetUserId,
-      target_resource_id: fileId,
-    });
+    auth.requireAdmin();
+    recordDriveOpenSchema.parse(rawPayload);
     return true;
   });
 }

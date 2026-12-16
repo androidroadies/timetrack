@@ -156,10 +156,33 @@ To run the website locally, set `VITE_SUPABASE_URL` and
 
 ## Retention
 
-The schema includes a retention setting and cleanup log table. Automatic
-deletion is deferred until a purge function and project-specific scheduling
-are configured. The initial migration no longer schedules a request to a
-hard-coded project URL. If an earlier version of that migration was already
-applied, inspect Supabase Cron for the
-`purge-expired-screenshots-daily` job and review its target before enabling
-it. Changing the retention setting alone does not delete cloud screenshots.
+The Supabase cleanup job runs hourly at minute 17. The default retention is
+seven days for screenshots and employee history. It deletes screenshot objects
+and their metadata, daily activity, time segments, completed attendance and
+employee audit logs. Live device status and user accounts are retained.
+Daily aggregates are kept until the entire local day has expired. Each run
+handles up to 1,000 screenshots; remaining expired images are picked up
+on subsequent runs. Results are recorded in retention_cleanup_logs.
+Deletion is permanent. The workspace retention setting controls both types
+of history. Local offline queue retention is configured separately.
+
+The deployment workflow applies the migration, deploys retention-cleanup
+and configures the project URL in Vault. For a manual deployment, also deploy
+the function and create the Vault secret in the target project's SQL Editor,
+substituting its project reference:
+
+~~~powershell
+npx supabase functions deploy retention-cleanup --no-verify-jwt
+~~~
+
+~~~sql
+select vault.create_secret('https://YOUR_PROJECT_REF.supabase.co', 'timetrack_project_url');
+~~~
+
+If the secret already exists, update it in Vault. Check Supabase Cron for
+timetrack-retention-cleanup and inspect retention_cleanup_logs after the
+next run. If an earlier migration created purge-expired-screenshots-daily,
+review and disable that old job to avoid duplicate cleanup.
+
+This scheduled cleanup applies to Supabase. Google Drive mode uses separate
+storage and is not covered by this job.

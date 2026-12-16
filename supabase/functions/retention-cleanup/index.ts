@@ -1,0 +1,69 @@
+import { createClient } from 'npm:@supabase/supabase-js@2'
+
+const db = createClient(
+  Deno.env.get('SUPABASE_URL')!,
+  Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+  { auth: { persistSession: false, autoRefreshToken: false } },
+)
+
+function checked<T>(result: { data: T; error: unknown }): T {
+  if (result.error) throw new Error('Cleanup operation failed')
+  return result.data
+}
+
+async function equalSecret(a: string, b: string): Promise<boolean> {
+  const encoder = new TextEncoder()
+  const hash = async (value: string) => new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))
+  const [left, right] = await Promise.all([hash(a), hash(b)])
+  let difference = 0
+  for (let i = 0; i < left.length; i++) difference |= left[i] ^ right[i]
+  return difference === 0
+}
+
+Deno.serve(async req => {
+  if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
+  try {
+    const config = checked(await db.from('internal_cron_config').select('secret_value')
+      .eq('key', 'retention_cleanup').single())
+    if (!config?.secret_value || !await equalSecret(req.headers.get('x-cron-secret') ?? '', config.secret_value)) {
+      return new Response('Unauthorized', { status: 401 })
+    }
+    const settings = checked(await db.from('workspace_settings').select('retention_days').eq('id', 1).single())
+    const days = settings.retention_days
+    if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('Invalid retention setting')
+    const cutoff = new Date(Date.now() - days * 86400000).toISOString()
+    let storageCount = 0
+    let dbCount = 0
+    let errorMessage: string | null = null
+    try {
+      // Bound each invocation. Remaining expired images are handled on the next run.
+      for (let batch = 0; batch < 10; batch++) {
+        const rows = checked(await db.from('screenshots').select('id,storage_bucket,storage_path')
+          .lt('captured_at', cutoff).order('captured_at').limit(100))
+        if (!rows.length) break
+        if (rows.some(row => row.storage_bucket !== 'screenshots')) throw new Error('Unexpected screenshot bucket')
+        const removed = await db.storage.from('screenshots').remove(rows.map(row => row.storage_path))
+        if (removed.error) throw new Error('Screenshot storage deletion failed')
+        storageCount += rows.length
+        checked(await db.from('screenshots').delete().in('id', rows.map(row => row.id)))
+        dbCount += rows.length
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : 'Screenshot cleanup failed'
+    }
+    try {
+      dbCount += checked(await db.rpc('cleanup_employee_history', { p_cutoff: cutoff }))
+    } catch {
+      errorMessage = errorMessage ? errorMessage + '; Activity cleanup failed' : 'Activity cleanup failed'
+    }
+    checked(await db.from('retention_cleanup_logs').insert({
+      triggered_by: 'cron', retention_days: days, cutoff_at: cutoff,
+      deleted_storage_count: storageCount, deleted_db_count: dbCount, error_message: errorMessage,
+    }))
+    return Response.json({ deleted_storage_count: storageCount, deleted_db_count: dbCount, error: errorMessage },
+      { status: errorMessage ? 500 : 200 })
+  } catch {
+    console.error('Retention cleanup failed')
+    return new Response('Cleanup failed', { status: 500 })
+  }
+})

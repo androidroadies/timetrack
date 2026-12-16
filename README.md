@@ -12,7 +12,7 @@ Cross-platform desktop application (Windows 10/11 & macOS) built with **Electron
 
 ## Key Capabilities
 
-- **Google Drive mode**: Uses atomic local JSON files and Google Drive JSON files (`profile.json`, `status.json`, `status_<device>.json`, `activity_<device>.json`, `activity.json`, `Config/settings.json`, `Config/approved_users.json`, `AdminLogs/`).
+- **Google Drive mode**: Uses atomic local JSON files and Google Drive JSON files (`profile.json`, `status.json`, `status_<device>.json`, `activity_<device>.json`, `activity.json`, `Config/settings.json`, `Config/approved_users.json`).
 - **Google OAuth 2.0 PKCE + Persistent Session**: System-browser loopback login, automatic access token refresh, immediate revocation detection (`invalid_grant`), and OS-level encrypted token storage via Electron `safeStorage` (Windows DPAPI / macOS Keychain).
 - **Strict Role & Drive Isolation**: Enforces real Google Drive write capabilities (`capabilities.canEdit` / `canAddChildren`) before granting Admin access and supports administrator-provisioned isolated private employee folders.
 - **Multi-Monitor Capture & Privacy**:
@@ -85,6 +85,12 @@ npm run build
   npm run dist:win
   ```
   Outputs installer to `release/`.
+
+The installed Windows app starts automatically when the current user signs in.
+The installer offers to launch Sky Track on completion so it can register the
+startup setting. Turn it off using **Start Sky Track at login** in Supabase mode
+or **Auto-start on system login** in Google Drive mode. Opening the app at login
+does not check in or start a monitoring session.
 
 - **macOS DMG Installer** *(must be built on macOS with Xcode Command Line Tools)*:
   ```bash

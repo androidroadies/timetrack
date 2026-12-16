@@ -91,6 +91,7 @@ export class MonitoringEngine {
     if (!ctx) return;
 
     await this.settingsStore.applyRemoteGlobalSettings(ctx.workspace.settings);
+    if (ctx.approvedEntry.role !== 'employee') return;
     const settings = this.settingsStore.getGlobalSettings();
     const rec = await this.activityStore.loadOrCreateToday(ctx.profile.user_id, settings.timezone);
     const lastShot = rec.screenshots[rec.screenshots.length - 1];
@@ -153,6 +154,9 @@ export class MonitoringEngine {
 
   async startMonitoring(): Promise<MonitorRuntimeState> {
     const ctx = this.auth.requireAuthenticated();
+    if (ctx.approvedEntry.role !== 'employee') {
+      throw new Error('Monitoring is available for employee accounts only.');
+    }
     if (this.settingsStore.isConsentRequired()) {
       throw new Error('Monitoring consent must be acknowledged before starting a session.');
     }
@@ -351,7 +355,7 @@ export class MonitoringEngine {
     if (this.capturePromise) return this.capturePromise;
     if (this.status !== 'monitoring') return;
     const ctx = this.auth.getActiveContext();
-    if (!ctx || !ctx.employeeFolderId || !ctx.isolationVerified) return;
+    if (!ctx || ctx.approvedEntry.role !== 'employee' || !ctx.employeeFolderId || !ctx.isolationVerified) return;
 
     this.capturePromise = this.performCaptureTick(ctx).finally(() => {
       this.capturePromise = null;
@@ -452,7 +456,7 @@ export class MonitoringEngine {
   private async flushQueueAndSync(opts: { forceRetryAll: boolean }): Promise<void> {
     if (this.syncPromise) return this.syncPromise;
     const ctx = this.auth.getActiveContext();
-    if (!ctx || !ctx.employeeFolderId || !ctx.isolationVerified) return;
+    if (!ctx || ctx.approvedEntry.role !== 'employee' || !ctx.employeeFolderId || !ctx.isolationVerified) return;
 
     this.syncPromise = this.performFlushQueueAndSync(ctx, opts).finally(() => {
       this.syncPromise = null;
@@ -562,6 +566,7 @@ export class MonitoringEngine {
       clearInterval(this.syncTimer);
       this.syncTimer = null;
     }
+    if (this.auth.getActiveContext()?.approvedEntry.role !== 'employee') return;
     const settings = this.settingsStore.getGlobalSettings();
     const intervalMs = Math.max(15_000, settings.drive_sync_interval_seconds * 1000);
     this.syncTimer = setInterval(() => {

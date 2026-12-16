@@ -31,7 +31,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  runAfterFinish: false
+  runAfterFinish: true
   shortcutName: Sky Track
 mac:
   category: public.app-category.productivity

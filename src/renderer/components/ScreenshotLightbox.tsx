@@ -74,7 +74,6 @@ export function ScreenshotLightbox({
   if (!activeItem || index === null) return null;
 
   const openInDrive = async () => {
-    await getDesktopApi().admin.recordDriveOpen(activeItem.google_drive_file_id, targetUserId);
     await getDesktopApi().system.openExternalUrl(activeItem.drive_web_url);
   };
 

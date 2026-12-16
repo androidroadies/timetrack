@@ -20,7 +20,6 @@ import { registerIpcHandlers } from './ipc/registerHandlers';
 import { MonitoringEngine } from './scheduler/monitoringEngine';
 import { ScreenshotCaptureService } from './screenshot/captureService';
 import { SensitiveAppGuard, queryWindowsForegroundTitle } from './screenshot/sensitiveAppGuard';
-import { AdminAuditLogger } from './security/auditLogger';
 import { CryptoService } from './security/cryptoService';
 import { isAllowedAppNavigationUrl } from './security/urlValidator';
 import { ActivityStore } from './storage/activityStore';
@@ -38,6 +37,21 @@ let installingUpdate = false;
 let monitoringEngineRef: MonitoringEngine | null = null;
 let trayManagerRef: TrayManager | null = null;
 let supabaseMonitorRef: SupabaseDesktopMonitor | null = null;
+
+async function createSettingsStore(userDataDir: string): Promise<SettingsStore> {
+  const windowsStartup = process.platform === 'win32' && app.isPackaged;
+  const setAutoStart = (enabled: boolean) => {
+    if (windowsStartup || (process.platform === 'darwin' && app.isPackaged)) {
+      app.setLoginItemSettings({ openAtLogin: enabled });
+    }
+  };
+  const store = new SettingsStore(userDataDir, { setAutoStart }, windowsStartup);
+  await store.init();
+  if (windowsStartup) {
+    setAutoStart(store.getLocalPreferences().auto_start);
+  }
+  return store;
+}
 
 function resolveAssetsDir(): string {
   if (app.isPackaged) {
@@ -141,8 +155,19 @@ async function bootstrap(): Promise<void> {
     const userDataDir = app.getPath('userData');
     const assetsDir = resolveAssetsDir();
     const cryptoService = new CryptoService(userDataDir, safeStorage);
-    const settingsStore = new SettingsStore(userDataDir);
-    await settingsStore.init();
+    const settingsStore = await createSettingsStore(userDataDir);
+    ipcMain.handle('supabase:startup-get', () => ({
+      enabled: settingsStore.getLocalPreferences().auto_start,
+      supported: app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin'),
+    }));
+    ipcMain.handle('supabase:startup-set', async (_event, enabled: unknown) => {
+      if (typeof enabled !== 'boolean' || !app.isPackaged ||
+          (process.platform !== 'win32' && process.platform !== 'darwin')) {
+        throw new Error('Startup setting unavailable.');
+      }
+      await settingsStore.updateLocalPreferences({ auto_start: enabled });
+      return { enabled, supported: true };
+    });
     const capture = new ScreenshotCaptureService();
     const device = await getOrCreateDeviceIdentity(userDataDir);
     const guard = new SensitiveAppGuard({
@@ -255,16 +280,7 @@ async function bootstrap(): Promise<void> {
     getMacScreenPerm: () => captureService.getMacScreenPermissionStatus(),
   });
 
-  const settingsStore = new SettingsStore(userDataDir, {
-    setAutoStart: (enabled) => {
-      if (process.platform === 'win32' || process.platform === 'darwin') {
-        app.setLoginItemSettings({
-          openAtLogin: enabled,
-        });
-      }
-    },
-  });
-  await settingsStore.init();
+  const settingsStore = await createSettingsStore(userDataDir);
 
   const device = await getOrCreateDeviceIdentity(userDataDir);
   const activityStore = new ActivityStore(userDataDir, device);
@@ -277,12 +293,10 @@ async function bootstrap(): Promise<void> {
       process.platform === 'win32' ? () => queryWindowsForegroundTitle() : undefined,
   });
 
-  const auditLogger = new AdminAuditLogger(userDataDir);
   const adminService = new AdminDriveService({
     auth: authService,
     drive: driveClient,
     provisioner,
-    auditLogger,
   });
 
   const monitoringEngine = new MonitoringEngine({
@@ -306,7 +320,6 @@ async function bootstrap(): Promise<void> {
     monitoring: monitoringEngine,
     captureService,
     adminService,
-    auditLogger,
     driveClient,
   });
 
@@ -349,7 +362,6 @@ async function bootstrap(): Promise<void> {
   await authService.initializeOrRefreshSession();
   const activeCtx = authService.getActiveContext();
   if (activeCtx) {
-    auditLogger.configureDriveTarget(driveClient, activeCtx.workspace.adminLogsFolderId);
     await monitoringEngine.initializeForAuthenticatedUser();
   }
 

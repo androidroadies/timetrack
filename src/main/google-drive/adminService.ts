@@ -18,7 +18,6 @@ import type {
   ScreenshotRecord,
 } from '@shared/types';
 import type { AuthorizationService } from '../auth/authorizationService';
-import type { AdminAuditLogger } from '../security/auditLogger';
 import { mergeDailyActivities } from '../storage/activityStore';
 import type { GoogleDriveClient } from './driveClient';
 import type { WorkspaceProvisioner } from './workspaceProvisioner';
@@ -47,19 +46,16 @@ export class AdminDriveService {
   private readonly auth: AuthorizationService;
   private readonly drive: GoogleDriveClient;
   private readonly provisioner: WorkspaceProvisioner;
-  private readonly auditLogger: AdminAuditLogger;
   private readonly imageCache = new Map<string, { dataUrl: string; cachedAt: number }>();
 
   constructor(params: {
     auth: AuthorizationService;
     drive: GoogleDriveClient;
     provisioner: WorkspaceProvisioner;
-    auditLogger: AdminAuditLogger;
   }) {
     this.auth = params.auth;
     this.drive = params.drive;
     this.provisioner = params.provisioner;
-    this.auditLogger = params.auditLogger;
   }
 
   async getDashboard(): Promise<AdminDashboardResponse> {
@@ -174,13 +170,6 @@ export class AdminDriveService {
 
     const isolationReport = await this.provisioner.auditWorkspaceIsolation(workspace);
 
-    await this.auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'view_dashboard',
-      details: `Loaded ${rows.length} users`,
-    });
-
     const summary = {
       totalEmployees: rows.length,
       onlineEmployees: rows.filter((r) => r.online).length,
@@ -238,14 +227,6 @@ export class AdminDriveService {
     const ctx = this.auth.requireAdmin();
     const settings = ctx.workspace.settings;
     const { entry, folderId } = await this.resolveEmployeeFolderIdForAdmin(query.userId);
-
-    await this.auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'view_employee_gallery',
-      target_user_id: query.userId,
-      details: `Date=${query.date}`,
-    });
 
     const emptyResult: AdminGalleryResult = {
       userId: query.userId,
@@ -403,7 +384,7 @@ export class AdminDriveService {
   }
 
   async getScreenshotDataUrl(fileId: string, targetUserId: string): Promise<string> {
-    const ctx = this.auth.requireAdmin();
+    this.auth.requireAdmin();
     const cached = this.imageCache.get(fileId);
     if (cached && Date.now() - cached.cachedAt < 10 * 60_000) {
       return cached.dataUrl;
@@ -427,15 +408,6 @@ export class AdminDriveService {
       if (oldestKey) this.imageCache.delete(oldestKey);
     }
     this.imageCache.set(fileId, { dataUrl, cachedAt: Date.now() });
-
-    await this.auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'view_screenshot',
-      target_user_id: targetUserId,
-      target_resource_id: fileId,
-      details: meta.name,
-    });
 
     return dataUrl;
   }
@@ -529,14 +501,6 @@ export class AdminDriveService {
     workspace.approvedUsers = nextConfig;
     ctx.workspace = workspace;
 
-    await this.auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'upsert_user',
-      target_user_id: input.user_id,
-      details: `${emailLower} (${input.role}, ${input.status})`,
-    });
-
     return nextConfig;
   }
 
@@ -572,13 +536,6 @@ export class AdminDriveService {
     workspace.approvedUsers = nextConfig;
     ctx.workspace = workspace;
 
-    await this.auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'remove_user',
-      details: emailLower,
-    });
-
     return nextConfig;
   }
 
@@ -600,15 +557,6 @@ export class AdminDriveService {
     });
     ctx.workspace = workspace;
 
-    await this.auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'provision_folder',
-      target_user_id: userId,
-      target_resource_id: folderId,
-      details: `Provisioned private folder for ${entry.email}`,
-    });
-
     return { folderId, audit, users: workspace.approvedUsers };
   }
 
@@ -616,15 +564,6 @@ export class AdminDriveService {
     const ctx = this.auth.requireAdmin();
     const workspace = await this.provisioner.resolveWorkspace(ctx.workspace.rootFolderId);
     const report = await this.provisioner.auditWorkspaceIsolation(workspace);
-
-    await this.auditLogger.log({
-      admin_user_id: ctx.profile.user_id,
-      admin_email: ctx.profile.email,
-      action: 'audit_isolation',
-      details: report.parentProvidesIsolation
-        ? 'Isolation verified'
-        : `${report.issues.length} issue(s) found`,
-    });
 
     return report;
   }

@@ -17,11 +17,14 @@ export function SupabaseEmployeePage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [startup, setStartup] = useState<{ enabled: boolean; supported: boolean } | null>(null);
+  const [startupBusy, setStartupBusy] = useState(false);
 
   useEffect(() => {
     let live = true;
     const refresh = () => void bridge.state().then(s => { if (live) setState(s); }).catch(() => undefined);
     refresh();
+    void bridge.getStartup().then(s => { if (live) setStartup(s); }).catch(() => undefined);
     const timer = setInterval(refresh, 1000);
     void bridge.getUpdateState().then(u => { if (live) setUpdateState(u); }).catch(() => undefined);
     const unsubscribe = bridge.onUpdateState(u => { if (live) setUpdateState(u); });
@@ -169,6 +172,23 @@ export function SupabaseEmployeePage() {
               </p>
             )}
           </div>
+        )}
+
+        {startup?.supported && (
+          <label className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5">
+            <span>
+              <span className="block text-xs font-semibold text-zinc-200">Start Sky Track at login</span>
+              <span className="mt-0.5 block text-[11px] text-zinc-400">Opens the app when you sign in to your computer.</span>
+            </span>
+            <input type="checkbox" className="accent-indigo-600" checked={startup.enabled} disabled={startupBusy}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                setStartupBusy(true);
+                void bridge.setStartup(enabled).then(setStartup).catch(e => {
+                  setError(e instanceof Error ? e.message : 'Could not update startup setting.');
+                }).finally(() => setStartupBusy(false));
+              }} />
+          </label>
         )}
 
         {updateState && (

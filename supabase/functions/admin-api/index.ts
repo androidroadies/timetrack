@@ -98,14 +98,17 @@ async function handle(req: Request) {
     const hash = await passwordHash(password, user?.password_salt ?? '00000000000000000000000000000000')
     if (!user || !equal(hash, user.password_hash) || user.status !== 'active' || (action === 'login' && user.role !== 'admin'))
       fail(401, 'Invalid email or password')
+    if (action === 'desktop_login' && user.role !== 'employee') fail(403, 'Use the admin website for admin access')
     const token = random(32)
     checked(await db.from('admin_login_limits').delete().eq('key_hash', await digest(email)))
     const expires = new Date(Date.now() + 12 * 3600000).toISOString()
     checked(await db.from('user_sessions').insert({
       user_id: user.user_id, token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
     }))
-    checked(await db.from('approved_users').update({ last_login_at: new Date().toISOString() }).eq('user_id', user.user_id))
-    if (action !== 'login') {
+    if (user.role === 'employee') {
+      checked(await db.from('approved_users').update({ last_login_at: new Date().toISOString() }).eq('user_id', user.user_id))
+    }
+    if (action !== 'login' && user.role === 'employee') {
       const devId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null
       const devName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 100) : null
       await employeeAudit({
@@ -122,13 +125,14 @@ async function handle(req: Request) {
       checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('token_hash', await digest(token)))
       const devId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null
       const devName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 100) : null
-      await employeeAudit({
+      if (user.role === 'employee') await employeeAudit({
         user_id: user.user_id, device_id: devId, device_name: devName,
         action: 'sign_out', details: 'Signed out from desktop app',
       })
       return { ok: true }
     }
     if (action === 'desktop_settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('id', 1).single()) }
+    if (user.role !== 'employee') fail(403, 'Employee monitoring is unavailable for admin accounts')
     const deviceId = stringField(body.deviceId, 'device ID', 64)
     if (!/^[A-Za-z0-9_-]+$/.test(deviceId)) fail(400, 'Invalid device ID')
     const deviceName = stringField(body.deviceName, 'device name', 100)

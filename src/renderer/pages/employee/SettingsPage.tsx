@@ -44,7 +44,7 @@ export function SettingsPage({ settings, onSettingsUpdated }: SettingsPageProps)
   const [workDays, setWorkDays] = useState<Weekday[]>(['mon', 'tue', 'wed', 'thu', 'fri']);
   const [enforceWorkHours, setEnforceWorkHours] = useState(false);
   const [syncIntervalSec, setSyncIntervalSec] = useState(60);
-  const [retentionDays, setRetentionDays] = useState(90);
+  const [retentionDays, setRetentionDays] = useState(7);
   const [localMaxMb, setLocalMaxMb] = useState(500);
   const [localRetentionDays, setLocalRetentionDays] = useState(7);
   const [exclusionsText, setExclusionsText] = useState('');
@@ -356,7 +356,7 @@ export function SettingsPage({ settings, onSettingsUpdated }: SettingsPageProps)
 
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Screenshot Retention Policy (days)
+              Screenshot and Activity Retention (days)
             </label>
             <input
               type="number"
