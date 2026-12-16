@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { DRIVE_FILE_NAMES } from '@shared/constants';
 import { dailyActivityRecordSchema } from '@shared/schemas';
@@ -114,6 +115,56 @@ export class ActivityStore {
 
   private getLocalFilePath(userId: string, dateKey: string): string {
     return path.join(this.baseDir, userId, `${dateKey}_${this.device.device_id}.json`);
+  }
+
+  /** Completed days are kept locally until the server acknowledges their contents. */
+  async pendingHistory(userId: string, today: string, earliestDay: string): Promise<Array<{
+    record: DailyActivityRecord; fingerprint: string;
+  }>> {
+    const dir = path.join(this.baseDir, userId);
+    const files = await fs.promises.readdir(dir).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    });
+    const suffix = `_${this.device.device_id}.json`;
+    const days = files.filter(name => name.endsWith(suffix))
+      .map(name => name.slice(0, -suffix.length))
+      .filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= earliestDay && day < today)
+      .sort();
+    const pending: Array<{ record: DailyActivityRecord; fingerprint: string }> = [];
+    for (const day of days) {
+      const file = this.getLocalFilePath(userId, day);
+      const readRecoverable = async <T>(target: string): Promise<T | null> => {
+        try {
+          return await readJsonFile<T>(target);
+        } catch (err) {
+          if (err instanceof SyntaxError) return null;
+          throw err;
+        }
+      };
+      const raw = await readRecoverable<unknown>(file);
+      const parsed = dailyActivityRecordSchema.safeParse(raw);
+      if (!parsed.success || parsed.data.user_id !== userId ||
+          parsed.data.device_id !== this.device.device_id || parsed.data.date !== day) continue;
+      const fingerprint = crypto.createHash('sha256').update(JSON.stringify(parsed.data)).digest('hex');
+      const marker = await readRecoverable<string>(file + '.synced');
+      if (marker === fingerprint) continue;
+      const record = parsed.data;
+      // Recover an open segment left by a crash using the last persisted timestamp.
+      record.segments = record.segments.map(seg => {
+        if (seg.end_at !== null) return seg;
+        const start = Date.parse(seg.start_at);
+        const end = Math.max(start, Date.parse(record.updated_at) || start);
+        return { ...seg, end_at: new Date(end).toISOString(), duration_seconds: Math.floor((end - start) / 1000) };
+      });
+      Object.assign(record, recalculateActivityTotals(record));
+      pending.push({ record, fingerprint });
+    }
+    return pending;
+  }
+
+  async acknowledgeHistory(userId: string, day: string, fingerprint: string): Promise<void> {
+    await atomicWriteJson(this.getLocalFilePath(userId, day) + '.synced', fingerprint);
   }
 
   async loadOrCreateToday(userId: string, timeZone: string, now = new Date()): Promise<DailyActivityRecord> {
@@ -339,15 +390,15 @@ export class ActivityStore {
     if (!this.currentRecord) return;
     const snap = this.getSnapshot();
     if (!snap) return;
+    snap.updated_at = new Date().toISOString();
     const targetPath = this.getLocalFilePath(snap.user_id, snap.date);
     await this.enqueueWrite(targetPath, snap);
   }
 
   private async enqueueWrite(filePath: string, data: DailyActivityRecord): Promise<void> {
-    this.writeChain = this.writeChain
-      .then(() => atomicWriteJson(filePath, data))
-      .catch(() => undefined);
-    await this.writeChain;
+    const write = this.writeChain.then(() => atomicWriteJson(filePath, data));
+    this.writeChain = write.catch(() => undefined);
+    await write;
   }
 
   async syncToDrive(params: {

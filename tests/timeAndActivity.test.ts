@@ -7,6 +7,7 @@ import {
   formatDurationHms,
   getLocalDateParts,
   isWithinWorkingSchedule,
+  startOfLocalDay,
 } from '../src/shared/time';
 import { DEFAULT_GLOBAL_SETTINGS } from '../src/shared/constants';
 import { ActivityStore, mergeDailyActivities } from '../src/main/storage/activityStore';
@@ -28,6 +29,19 @@ afterEach(async () => {
 });
 
 describe('Time formatting & ActivityStore', () => {
+  it('handles overnight shifts and local day boundaries across daylight saving changes', () => {
+    const settings: GlobalSettingsConfig = {
+      ...DEFAULT_GLOBAL_SETTINGS, timezone: 'America/New_York',
+      working_days: ['fri'], working_hours_start: '22:00', working_hours_end: '06:00',
+    };
+    expect(isWithinWorkingSchedule(new Date('2026-12-19T08:00:00Z'), settings)).toBe(true);
+    expect(isWithinWorkingSchedule(new Date('2026-12-18T08:00:00Z'), settings)).toBe(false);
+    expect(startOfLocalDay(new Date('2026-03-08T20:00:00Z'), settings.timezone).toISOString())
+      .toBe('2026-03-08T05:00:00.000Z');
+    expect(startOfLocalDay(new Date('2026-03-09T20:00:00Z'), settings.timezone).toISOString())
+      .toBe('2026-03-09T04:00:00.000Z');
+  });
+
   it('formats durations and Asia/Kolkata local date parts accurately', () => {
     expect(formatDurationHms(3665)).toBe('1h 01m 05s');
     expect(formatDurationHm(3665)).toBe('1h 01m');

@@ -74,6 +74,19 @@ export function getLocalDateParts(date: Date, timeZone: string): LocalDateParts 
   };
 }
 
+/** Find the first instant of the local day, including days with a DST change. */
+export function startOfLocalDay(date: Date, timeZone: string): Date {
+  const day = getLocalDateParts(date, timeZone).dateKey;
+  let low = date.getTime() - 48 * 60 * 60 * 1000;
+  let high = date.getTime();
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (getLocalDateParts(new Date(mid), timeZone).dateKey < day) low = mid;
+    else high = mid;
+  }
+  return new Date(high);
+}
+
 export function formatDurationHms(totalSeconds: number): string {
   const clamped = Math.max(0, Math.floor(totalSeconds));
   const hours = Math.floor(clamped / 3600);
@@ -122,18 +135,18 @@ export function formatDisplayDateTime(isoUtc: string | null | undefined, timeZon
 
 export function isWithinWorkingSchedule(date: Date, settings: GlobalSettingsConfig): boolean {
   const parts = getLocalDateParts(date, settings.timezone);
-  if (!settings.working_days.includes(parts.weekday)) {
-    return false;
-  }
   const currentMin = parseHhMmToMinutes(parts.hhMm);
   const startMin = parseHhMmToMinutes(settings.working_hours_start);
   const endMin = parseHhMmToMinutes(settings.working_hours_end);
-  if (startMin === null || endMin === null || currentMin === null) return true;
+  if (startMin === null || endMin === null || currentMin === null) return settings.working_days.includes(parts.weekday);
   if (startMin <= endMin) {
-    return currentMin >= startMin && currentMin <= endMin;
+    return settings.working_days.includes(parts.weekday) && currentMin >= startMin && currentMin <= endMin;
   }
-  // Overnight shift support
-  return currentMin >= startMin || currentMin <= endMin;
+  // The portion after midnight belongs to the previous day's shift.
+  const days: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  if (currentMin >= startMin) return settings.working_days.includes(parts.weekday);
+  const previous = days[(days.indexOf(parts.weekday) + 6) % 7]!;
+  return currentMin <= endMin && settings.working_days.includes(previous);
 }
 
 export function parseHhMmToMinutes(hhMm: string): number | null {

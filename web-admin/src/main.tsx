@@ -537,7 +537,7 @@ function App() {
   }, [galleryActivities]);
 
   const totalSegmentSeconds = useMemo(
-    () => segments.reduce((sum, s) => sum + Math.max(60, s.duration_seconds ?? 0), 0),
+    () => segments.reduce((sum, s) => sum + Math.max(0, s.duration_seconds ?? 0), 0),
     [segments],
   );
 
@@ -1453,7 +1453,7 @@ function App() {
                   {segments.length > 0 && totalSegmentSeconds > 0 && (
                     <div className="timeline-bar" aria-label="Visual activity timeline">
                       {segments.map(seg => {
-                        const weight = Math.max(60, seg.duration_seconds ?? 0);
+                        const weight = Math.max(0, seg.duration_seconds ?? 0);
                         const pct = (weight / totalSegmentSeconds) * 100;
                         return (
                           <div

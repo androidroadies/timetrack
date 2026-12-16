@@ -185,7 +185,8 @@ async function handle(req: Request) {
         manual_pause_seconds: count(body.manualPauseSeconds),
         system_pause_seconds: count(body.systemPauseSeconds), screenshots_count: count(body.screenshotsCount),
         updated_at: new Date().toISOString() }
-      const prevDevice = checked(await db.from('device_status').select('status,is_idle,active_input_seconds,last_input_at').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
+      const historical = body.historical === true
+      const prevDevice = historical ? null : checked(await db.from('device_status').select('status,is_idle,active_input_seconds,last_input_at').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
       checked(await db.from('daily_activities').upsert(activity))
       const auditRows: Array<{
         id: string; timestamp: string; user_id: string;
@@ -261,6 +262,8 @@ async function handle(req: Request) {
         }
       }
       if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
+      // Replayed days and earlier segment batches must leave live status untouched.
+      if (historical) return { ok: true }
       if (prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
         await employeeAudit({
           user_id: user.user_id, device_id: deviceId, device_name: deviceName,

@@ -163,4 +163,44 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
 
     await monitor.shutdown();
   });
+
+  it('replays a completed offline day without changing live status', async () => {
+    vi.setSystemTime(new Date('2026-12-16T23:59:30Z'));
+    const dir = await makeTempDir();
+    let online = true;
+    const syncCalls: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      if (!online) throw new Error('Offline');
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (body.action === 'desktop_login') return Response.json({
+        token: 'a'.repeat(64), expires: '2026-12-18T00:00:00Z',
+        user: { user_id: 'emp-1', name: 'Alice', email: 'alice@example.com' },
+      });
+      if (body.action === 'desktop_settings') return Response.json({ settings: {
+        timezone: 'UTC', screenshot_interval_seconds: 3600, sync_interval_seconds: 60,
+        screenshot_quality: 75, screenshot_max_width: 1920, retention_days: 7,
+      } });
+      if (body.action === 'desktop_sync') syncCalls.push(body);
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    const monitor = new SupabaseDesktopMonitor({
+      dir, crypto: new CryptoService(dir, mockSafe),
+      device: { device_id: 'DEV-1', device_name: 'PC', os: 'Windows', platform: 'win32' },
+      capture: { getMacScreenPermissionStatus: () => 'not-applicable', captureAllMonitors: async () => [] } as unknown as ScreenshotCaptureService,
+      guard: { check: async () => ({ excluded: false }) } as unknown as SensitiveAppGuard,
+    });
+    await monitor.login('alice@example.com', 'password');
+    await monitor.control('start');
+    online = false;
+    vi.setSystemTime(new Date('2026-12-17T00:00:10Z'));
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+    online = true;
+    vi.setSystemTime(new Date('2026-12-17T00:00:30Z'));
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+    const historical = syncCalls.find(call => call.historical === true && call.localDate === '2026-12-16');
+    expect(historical?.monitoredSeconds).toBe(30);
+    expect((historical?.segments as Array<{ end_at: string }>)[0]?.end_at).toBe('2026-12-17T00:00:00.000Z');
+    expect(syncCalls.at(-1)).toMatchObject({ localDate: '2026-12-17', status: 'monitoring', historical: false });
+    await monitor.shutdown();
+  });
 });

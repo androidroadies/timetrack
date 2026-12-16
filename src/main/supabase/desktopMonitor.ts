@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
-import { getLocalDateParts, isWithinWorkingSchedule } from '@shared/time';
+import { getLocalDateParts, isWithinWorkingSchedule, startOfLocalDay } from '@shared/time';
 import type { SupabaseDesktopState } from '@shared/supabaseDesktop';
-import type { GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
+import type { DailyActivityRecord, GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
 import { ActivityStore } from '../storage/activityStore';
 import { OfflineQueueService } from '../storage/offlineQueue';
+import { atomicWriteJson, readJsonFile } from '../storage/atomicFs';
 import type { DeviceIdentity } from '../storage/deviceIdentity';
 import type { CryptoService } from '../security/cryptoService';
 import type { ScreenshotCaptureService } from '../screenshot/captureService';
@@ -42,6 +43,8 @@ export class SupabaseDesktopMonitor {
   private lastActiveAuditMinute: string | null = null;
   private lastActiveTransitionMs = 0;
   private pendingActiveEvents: Array<{ minute: string; timestamp: string }> = [];
+  private eventsPath: string | null = null;
+  private retentionDays = 7;
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
@@ -77,6 +80,8 @@ export class SupabaseDesktopMonitor {
     const queue = new OfflineQueueService(userDir, this.deps.crypto);
     await queue.init();
     const activity = new ActivityStore(userDir, this.deps.device);
+    const eventsPath = path.join(userDir, 'pending-active-events.json');
+    const pendingEvents = await readJsonFile<typeof this.pendingActiveEvents>(eventsPath);
     const s = remote.settings;
     this.applySettings(s);
     this.accessRevoked = false;
@@ -85,7 +90,8 @@ export class SupabaseDesktopMonitor {
     this.isIdle = false;
     this.lastActiveAuditMinute = null;
     this.lastActiveTransitionMs = 0;
-    this.pendingActiveEvents = [];
+    this.eventsPath = eventsPath;
+    this.pendingActiveEvents = pendingEvents ?? [];
     this.message = 'Ready to check in.';
     this.startTimer();
     await this.tick();
@@ -94,6 +100,8 @@ export class SupabaseDesktopMonitor {
   private applySettings(s: Record<string, unknown>) {
     const interval = Number(s.screenshot_interval_seconds);
     const idleTimeout = Number(s.idle_timeout_seconds);
+    const retention = Number(s.retention_days);
+    if (Number.isInteger(retention) && retention >= 1 && retention <= 3650) this.retentionDays = retention;
     const weekdays: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
     this.settings = { ...DEFAULT_GLOBAL_SETTINGS,
       updated_at: typeof s.updated_at === 'string' ? s.updated_at : new Date().toISOString(),
@@ -141,11 +149,29 @@ export class SupabaseDesktopMonitor {
     const zone = this.settings.timezone;
     const today = getLocalDateParts(new Date(), zone).dateKey;
     if (activity.getSnapshot()?.date !== today) {
-      await activity.closeCurrentSegment();
+      const previous = activity.getSnapshot();
+      const todayStart = startOfLocalDay(new Date(), zone);
+      const adjacentDay = previous && getLocalDateParts(new Date(todayStart.getTime() - 1), zone).dateKey === previous.date;
+      // A suspended app can wake several days later. Close the old record at
+      // its own day boundary and only open a segment for the current day.
+      let boundary = todayStart.getTime();
+      if (previous && getLocalDateParts(new Date(boundary - 1), zone).dateKey !== previous.date) {
+        let low = Date.parse(previous.segments.at(-1)?.start_at ?? previous.updated_at);
+        let high = boundary;
+        if (Number.isFinite(low) && low < high) {
+          while (high - low > 1) {
+            const mid = Math.floor((low + high) / 2);
+            if (getLocalDateParts(new Date(mid), zone).dateKey <= previous.date) low = mid;
+            else high = mid;
+          }
+          boundary = high;
+        }
+      }
+      await activity.closeCurrentSegment(new Date(boundary));
       await activity.loadOrCreateToday(session.user.user_id, zone);
       if (this.status !== 'idle') {
         const segType = this.status === 'monitoring' && this.isIdle ? 'idle' : this.status;
-        await activity.openSegment(session.user.user_id, zone, segType, 'day_rollover');
+        await activity.openSegment(session.user.user_id, zone, segType, 'day_rollover', adjacentDay ? todayStart : new Date());
       }
     }
     if (this.status === 'monitoring' && this.deps.getIdleSeconds) {
@@ -185,15 +211,13 @@ export class SupabaseDesktopMonitor {
         if (inputMinute !== this.lastActiveAuditMinute && inputAtMs - this.lastActiveTransitionMs >= 2000) {
           this.lastActiveAuditMinute = inputMinute;
           this.pendingActiveEvents.push({ minute: inputMinute, timestamp: inputAtIso });
-          if (this.pendingActiveEvents.length > 120) {
-            this.pendingActiveEvents.splice(0, this.pendingActiveEvents.length - 120);
-          }
+          if (this.eventsPath) await atomicWriteJson(this.eventsPath, this.pendingActiveEvents);
         }
       }
     } else {
       this.lastInputSampleAt = 0;
     }
-    if (this.status === 'monitoring' && Date.now() >= this.nextCapture) {
+    if (this.status === 'monitoring') {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) {
         this.status = 'paused_system';
         await activity.openSegment(session.user.user_id, zone, 'paused_system', 'outside_working_hours');
@@ -223,46 +247,74 @@ export class SupabaseDesktopMonitor {
     }
     if (Date.now() >= this.nextSync) {
       this.nextSync = Date.now() + this.settings.drive_sync_interval_seconds * 1000;
+      // Save progress before any network call so an offline crash can recover it.
+      await activity.persistCurrent();
       const device = this.deps.device;
       const identity = { deviceId: device.device_id, deviceName: device.device_name, os: device.os };
       const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings');
       this.applySettings(remote.settings);
-      await queue.flushTo(async (item, jpeg) => {
-        if (item.user_id !== session.user.user_id) throw new Error('Queue belongs to another user');
-        await this.request('desktop_upload', { ...identity, id: item.id, localDate: item.local_date,
-          capturedAt: item.captured_at, width: item.width, height: item.height, monitor: item.monitor, image: jpeg.toString('base64') });
-        await activity.upsertScreenshotRecord(session.user.user_id, zone, {
-          id: item.id, user_id: item.user_id, device_id: item.device_id, device_name: item.device_name,
-          file_name: item.file_name, google_drive_file_id: item.id, captured_at: item.captured_at,
-          uploaded_at: new Date().toISOString(), monitor: item.monitor, status: 'uploaded',
-        }, item.local_date);
-      });
+      const earliestDay = getLocalDateParts(new Date(Date.now() - this.retentionDays * 86400000), zone).dateKey;
+      let deferredError: unknown;
+      try {
+        const history = await activity.pendingHistory(session.user.user_id, today, earliestDay);
+        for (const { record, fingerprint } of history) {
+          await this.syncRecord(record, identity, true);
+          await activity.acknowledgeHistory(session.user.user_id, record.date, fingerprint);
+        }
+      } catch (err) {
+        deferredError = err;
+      }
+      try {
+        await queue.flushTo(async (item, jpeg) => {
+          if (item.user_id !== session.user.user_id) throw new Error('Queue belongs to another user');
+          await this.request('desktop_upload', { ...identity, id: item.id, localDate: item.local_date,
+            capturedAt: item.captured_at, width: item.width, height: item.height, monitor: item.monitor, image: jpeg.toString('base64') });
+          await activity.upsertScreenshotRecord(session.user.user_id, zone, {
+            id: item.id, user_id: item.user_id, device_id: item.device_id, device_name: item.device_name,
+            file_name: item.file_name, google_drive_file_id: item.id, captured_at: item.captured_at,
+            uploaded_at: new Date().toISOString(), monitor: item.monitor, status: 'uploaded',
+          }, item.local_date);
+        });
+      } catch (err) {
+        deferredError ??= err;
+      }
       const snap = activity.getSnapshot();
       if (snap) {
-        const syncNowMs = Date.now();
-        const segments = snap.segments.slice(-100).map((seg) => ({
-          ...seg,
-          duration_seconds: seg.end_at
-            ? seg.duration_seconds
-            : Math.max(0, Math.floor((syncNowMs - Date.parse(seg.start_at)) / 1000)),
-        }));
         const activeEventsToSend = this.pendingActiveEvents.slice(0, 120);
-        await this.request('desktop_sync', { ...identity, localDate: snap.date, timezone: zone, status: this.status,
-          isIdle: this.status === 'monitoring' && this.isIdle,
-          monitoredSeconds: snap.monitored_seconds, idleSeconds: snap.idle_seconds ?? 0,
-          activeInputSeconds: snap.active_input_seconds ?? 0,
-          lastInputAt: snap.last_input_at ?? null,
-          manualPauseSeconds: snap.manual_pause_seconds,
-          systemPauseSeconds: snap.system_pause_seconds, screenshotsCount: snap.screenshots_count,
-          segments, activeEvents: activeEventsToSend });
+        await this.syncRecord(snap, identity, false, activeEventsToSend);
         if (activeEventsToSend.length > 0) {
           this.pendingActiveEvents.splice(0, activeEventsToSend.length);
+          if (this.eventsPath) await atomicWriteJson(this.eventsPath, this.pendingActiveEvents);
         }
       }
       if (this.status === 'monitoring') {
         this.message = this.isIdle ? 'Idle (no mouse/keyboard activity).' : 'Checked in.';
       }
       await activity.persistCurrent();
+      if (deferredError) throw deferredError;
+    }
+  }
+
+  private async syncRecord(record: DailyActivityRecord, identity: Record<string, unknown>, historical: boolean,
+    activeEvents: Array<{ minute: string; timestamp: string }> = []) {
+    const now = Date.now();
+    const segments = record.segments.map(seg => ({
+      ...seg,
+      duration_seconds: seg.end_at ? seg.duration_seconds : Math.max(0, Math.floor((now - Date.parse(seg.start_at)) / 1000)),
+    }));
+    // Send all segments, including days with more than the API's batch limit.
+    const batches = segments.length ? Array.from({ length: Math.ceil(segments.length / 100) },
+      (_, index) => segments.slice(index * 100, (index + 1) * 100)) : [[]];
+    for (let index = 0; index < batches.length; index++) {
+      const live = !historical && index === batches.length - 1;
+      await this.request('desktop_sync', { ...identity, localDate: record.date, timezone: record.timezone,
+        historical: !live, status: live ? this.status : 'idle', isIdle: live && this.status === 'monitoring' && this.isIdle,
+        monitoredSeconds: record.monitored_seconds, idleSeconds: record.idle_seconds ?? 0,
+        activeInputSeconds: record.active_input_seconds ?? 0, lastInputAt: record.last_input_at ?? null,
+        manualPauseSeconds: record.manual_pause_seconds, systemPauseSeconds: record.system_pause_seconds,
+        screenshotsCount: record.screenshots_count, segments: batches[index],
+        activeEvents: live ? activeEvents : [],
+      });
     }
   }
   state(): SupabaseDesktopState {
@@ -292,7 +344,7 @@ export class SupabaseDesktopMonitor {
       this.lastActiveAuditMinute = startedAt.toISOString().slice(0, 16);
       this.lastActiveTransitionMs = startedAt.getTime();
       await this.activity.openSegment(id, zone, 'monitoring', 'user_started', startedAt);
-    } else if (action === 'resume' && this.status !== 'idle') {
+    } else if (action === 'resume' && (this.status === 'paused_manual' || this.status === 'paused_system')) {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
       const resumedAt = new Date();
       this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
