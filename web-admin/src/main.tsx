@@ -55,7 +55,7 @@ const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Employees', label: 'Employees', icon: Users },
   { id: 'Gallery', label: 'Gallery', icon: Images },
   { id: 'Settings', label: 'Settings', icon: SettingsIcon },
-  { id: 'Audit log', label: 'Audit log', icon: FileText },
+  { id: 'Audit log', label: 'Employee audit', icon: FileText },
 ];
 
 const WEEK_DAYS = [
@@ -174,6 +174,13 @@ function formatActionLabel(action: string) {
     .split('_')
     .map(w => w.charAt(0).toUpperCase() + w.slice(1))
     .join(' ');
+}
+
+function auditActionTone(action: string): BadgeTone {
+  if (action === 'check_in' || action === 'activity_resumed') return 'positive';
+  if (action === 'idle_started') return 'warning';
+  if (action === 'sign_in') return 'accent';
+  return 'neutral';
 }
 
 type BadgeTone = 'positive' | 'warning' | 'danger' | 'accent' | 'neutral';
@@ -449,13 +456,14 @@ function App() {
     const q = logQuery.trim().toLowerCase();
     if (!q) return logs;
     return logs.filter(l => {
-      const targetUser = l.target_user_id ? userMap.get(l.target_user_id) : undefined;
+      const emp = userMap.get(l.user_id);
       return (
-        l.admin_email.toLowerCase().includes(q) ||
+        l.user_id.toLowerCase().includes(q) ||
         l.action.toLowerCase().includes(q) ||
-        (l.target_user_id ?? '').toLowerCase().includes(q) ||
-        (targetUser?.name ?? '').toLowerCase().includes(q) ||
-        (targetUser?.email ?? '').toLowerCase().includes(q)
+        (l.device_name ?? '').toLowerCase().includes(q) ||
+        (l.details ?? '').toLowerCase().includes(q) ||
+        (emp?.name ?? '').toLowerCase().includes(q) ||
+        (emp?.email ?? '').toLowerCase().includes(q)
       );
     });
   }, [logs, logQuery, userMap]);
@@ -1397,8 +1405,8 @@ function App() {
             <section className="panel">
               <div className="panel-header">
                 <div className="panel-title">
-                  <h2>Recent admin activity</h2>
-                  <p>Last {logs.length} administrative actions recorded in the workspace.</p>
+                  <h2>Employee audit</h2>
+                  <p>Last {logs.length} employee sign-ins, check-ins, idle events, and check-outs.</p>
                 </div>
 
                 <div className="toolbar">
@@ -1407,7 +1415,7 @@ function App() {
                     <input
                       className="input"
                       type="search"
-                      placeholder="Filter by admin, action, or target…"
+                      placeholder="Filter by employee, device, action, or details…"
                       value={logQuery}
                       onChange={e => setLogQuery(e.target.value)}
                     />
@@ -1417,8 +1425,8 @@ function App() {
 
               {!filteredLogs.length ? (
                 <div className="empty-state">
-                  <strong>{logs.length ? 'No matching audit entries' : 'No audit entries yet'}</strong>
-                  <p>{logs.length ? 'Try adjusting your search query.' : 'Admin sign-ins, gallery views, and changes will appear here.'}</p>
+                  <strong>{logs.length ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
+                  <p>{logs.length ? 'Try adjusting your search query.' : 'Employee sign-ins, check-ins, idle periods, and check-outs will appear here.'}</p>
                 </div>
               ) : (
                 <div className="table-wrap">
@@ -1426,29 +1434,32 @@ function App() {
                     <thead>
                       <tr>
                         <th>Timestamp</th>
-                        <th>Admin</th>
-                        <th>Action</th>
-                        <th>Target</th>
+                        <th>Employee</th>
+                        <th>Device</th>
+                        <th>Event</th>
+                        <th>Details</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredLogs.map(l => {
-                        const targetUser = l.target_user_id ? userMap.get(l.target_user_id) : undefined;
+                        const emp = userMap.get(l.user_id);
+                        const devName = l.device_name ?? (l.device_id ? deviceNameById.get(l.device_id) : undefined) ?? l.device_id ?? '—';
                         return (
                           <tr key={l.id}>
                             <td className="tabular">{stamp(l.timestamp, zone)}</td>
-                            <td>{l.admin_email}</td>
-                            <td><Badge tone="neutral">{formatActionLabel(l.action)}</Badge></td>
                             <td>
-                              {targetUser ? (
+                              {emp ? (
                                 <div className="user-cell-text">
-                                  <span className="user-cell-name">{targetUser.name}</span>
-                                  <span className="user-cell-sub">{targetUser.email}</span>
+                                  <span className="user-cell-name">{emp.name}</span>
+                                  <span className="user-cell-sub">{emp.email}</span>
                                 </div>
                               ) : (
-                                <span className="mono muted">{l.target_user_id ?? '—'}</span>
+                                <span className="mono muted">{l.user_id}</span>
                               )}
                             </td>
+                            <td>{devName}</td>
+                            <td><Badge tone={auditActionTone(l.action)} dot>{formatActionLabel(l.action)}</Badge></td>
+                            <td>{l.details ?? '—'}</td>
                           </tr>
                         );
                       })}

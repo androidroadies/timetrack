@@ -63,7 +63,12 @@ export class SupabaseDesktopMonitor {
   }
   async login(email: string, password: string) {
     if (this.session) throw new Error('Sign out first.');
-    const session = await this.request<DesktopSession>('desktop_login', { email, password }, undefined);
+    const session = await this.request<DesktopSession>('desktop_login', {
+      email,
+      password,
+      deviceId: this.deps.device.device_id,
+      deviceName: this.deps.device.device_name,
+    }, undefined);
     const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings', {}, session.token);
     const userDir = path.join(this.deps.dir, 'supabase', crypto.createHash('sha256').update(session.user.user_id).digest('hex'));
     const queue = new OfflineQueueService(userDir, this.deps.crypto);
@@ -288,7 +293,10 @@ export class SupabaseDesktopMonitor {
     this.status = 'idle';
     if (this.session) {
       this.nextSync = 0; await this.tick();
-      await this.request('desktop_logout').catch(() => undefined);
+      await this.request('desktop_logout', {
+        deviceId: this.deps.device.device_id,
+        deviceName: this.deps.device.device_name,
+      }).catch(() => undefined);
     }
     this.session = null; this.activity = null; this.queue = null;
     if (this.timer) clearInterval(this.timer);

@@ -132,7 +132,9 @@ export type GalleryResponse = {
 export type Log = {
   id: string;
   timestamp: string;
-  admin_email: string;
+  user_id: string;
+  device_id?: string | null;
+  device_name?: string | null;
   action: string;
-  target_user_id: string | null;
+  details?: string | null;
 };
