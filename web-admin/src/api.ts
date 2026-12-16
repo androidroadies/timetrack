@@ -3,7 +3,8 @@ const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined
 const sessionKey = 'timetrack.admin.session';
 
 export const configured = Boolean(projectUrl && key);
-export type Session = { token: string; expires: string; user: { user_id: string; name: string; email: string } };
+export type Session = { token: string; expires: string; user: { user_id: string; name: string; email: string; role?: string } };
+
 export function readSession(): Session | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(sessionKey) ?? 'null') as Session | null;
@@ -12,13 +13,16 @@ export function readSession(): Session | null {
   sessionStorage.removeItem(sessionKey);
   return null;
 }
+
 export function saveSession(session: Session | null) {
   if (session) sessionStorage.setItem(sessionKey, JSON.stringify(session));
   else sessionStorage.removeItem(sessionKey);
 }
+
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
+
 export async function api<T>(action: string, token?: string, data: Record<string, unknown> = {}): Promise<T> {
   if (!configured) throw new Error('Supabase configuration is missing.');
   const response = await fetch(projectUrl + '/functions/v1/admin-api', {
@@ -31,11 +35,94 @@ export async function api<T>(action: string, token?: string, data: Record<string
   if (!response.ok) throw new ApiError(result.error ?? 'Request failed', response.status);
   return result as T;
 }
-export type User = { user_id: string; name: string; email: string; role: 'admin' | 'employee'; status: 'active' | 'suspended' };
-export type Device = { user_id: string; device_id: string; device_name: string; os: string; status: string; is_idle?: boolean; monitored_seconds?: number; idle_seconds?: number; active_input_seconds?: number; last_input_at?: string | null; last_seen: string };
-export type Activity = { user_id: string; local_date: string; monitored_seconds: number; idle_seconds?: number; active_input_seconds?: number; manual_pause_seconds: number; screenshots_count: number };
-export type Settings = { screenshot_interval_seconds: number; screenshot_quality: number; screenshot_max_width: number; sync_interval_seconds: number; retention_days: number; idle_timeout_seconds?: number; timezone: string; working_hours_start: string; working_hours_end: string; working_days: string[]; enforce_working_hours: boolean };
-export type Segment = { id: string; user_id?: string; type: string; start_at: string; end_at: string | null; duration_seconds?: number; reason?: string | null; device_id: string };
-export type Dashboard = { users: User[]; devices: Device[]; activities: Activity[]; segments?: Segment[]; settings: Settings };
-export type Shot = { id: string; captured_at: string; device_name: string; monitor: number; url: string | null };
-export type Log = { id: string; timestamp: string; admin_email: string; action: string; target_user_id: string | null };
+
+export type User = {
+  user_id: string;
+  name: string;
+  email: string;
+  role: 'admin' | 'employee';
+  status: 'active' | 'suspended';
+  last_login_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type Device = {
+  user_id: string;
+  device_id: string;
+  device_name: string;
+  os: string;
+  status: string;
+  is_idle?: boolean;
+  local_date?: string;
+  monitored_seconds?: number;
+  idle_seconds?: number;
+  screenshots_today?: number;
+  last_seen: string;
+};
+
+export type Activity = {
+  user_id: string;
+  device_id?: string;
+  device_name?: string;
+  local_date: string;
+  monitored_seconds: number;
+  idle_seconds?: number;
+  manual_pause_seconds: number;
+  system_pause_seconds?: number;
+  screenshots_count: number;
+};
+
+export type Settings = {
+  screenshot_interval_seconds: number;
+  screenshot_quality: number;
+  screenshot_max_width: number;
+  sync_interval_seconds: number;
+  retention_days: number;
+  idle_timeout_seconds?: number;
+  timezone: string;
+  working_hours_start: string;
+  working_hours_end: string;
+  working_days: string[];
+  enforce_working_hours: boolean;
+};
+
+export type Dashboard = { users: User[]; devices: Device[]; activities: Activity[]; settings: Settings };
+
+export type Shot = {
+  id: string;
+  device_id?: string;
+  captured_at: string;
+  device_name: string;
+  monitor: number;
+  width?: number;
+  height?: number;
+  size_bytes?: number;
+  url: string | null;
+};
+
+export type Segment = {
+  id: string;
+  type: string;
+  start_at: string;
+  end_at: string | null;
+  duration_seconds?: number;
+  device_id: string;
+  reason?: string | null;
+};
+
+export type GalleryResponse = {
+  items: Shot[];
+  count: number;
+  page: number;
+  activities: Activity[];
+  segments: Segment[];
+};
+
+export type Log = {
+  id: string;
+  timestamp: string;
+  admin_email: string;
+  action: string;
+  target_user_id: string | null;
+};

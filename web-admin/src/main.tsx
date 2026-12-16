@@ -1,37 +1,154 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, ApiError, configured, readSession, saveSession, type Session, type Dashboard, type User, type Shot, type Log, type Segment } from './api';
+import {
+  Activity as ActivityIcon,
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Eye,
+  FileText,
+  Images,
+  LayoutDashboard,
+  LogOut,
+  Monitor,
+  Moon,
+  PauseCircle,
+  Pencil,
+  RefreshCw,
+  Search,
+  Settings as SettingsIcon,
+  Sun,
+  UserPlus,
+  Users,
+  Wifi,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  ApiError,
+  configured,
+  readSession,
+  saveSession,
+  type Activity,
+  type Dashboard,
+  type Device,
+  type GalleryResponse,
+  type Log,
+  type Segment,
+  type Session,
+  type Shot,
+  type User,
+} from './api';
+import skyTrackLogo from './logo.svg';
 import './style.css';
 
 type Tab = 'Overview' | 'Employees' | 'Gallery' | 'Settings' | 'Audit log';
-const tabs: Tab[] = ['Overview', 'Employees', 'Gallery', 'Settings', 'Audit log'];
+type Theme = 'dark' | 'light';
+
+const THEME_KEY = 'skytrack.admin.theme';
+
+const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'Overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'Employees', label: 'Employees', icon: Users },
+  { id: 'Gallery', label: 'Gallery', icon: Images },
+  { id: 'Settings', label: 'Settings', icon: SettingsIcon },
+  { id: 'Audit log', label: 'Audit log', icon: FileText },
+];
+
+const WEEK_DAYS = [
+  { id: 'mon', label: 'Mon' },
+  { id: 'tue', label: 'Tue' },
+  { id: 'wed', label: 'Wed' },
+  { id: 'thu', label: 'Thu' },
+  { id: 'fri', label: 'Fri' },
+  { id: 'sat', label: 'Sat' },
+  { id: 'sun', label: 'Sun' },
+];
+
+function readTheme(): Theme {
+  try {
+    return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
 function dateKey(zone = 'Asia/Kolkata') {
-  const parts = new Intl.DateTimeFormat('en', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const parts = new Intl.DateTimeFormat('en', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
   const part = (type: string) => parts.find(p => p.type === type)?.value;
   return [part('year'), part('month'), part('day')].join('-');
 }
+
+function shiftDate(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return ymd;
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
 function duration(seconds: number) {
-  return Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm';
+  const safe = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  return `${h}h ${String(m).padStart(2, '0')}m`;
 }
-function activityPercent(activeInput: number, monitored: number, idle: number) {
-  const total = monitored + idle;
-  if (total <= 0) return '—';
-  return Math.min(100, Math.round((activeInput / total) * 100)) + '%';
-}
-function stamp(value: string | null, zone: string) {
+
+function stamp(value: string | null | undefined, zone: string) {
   if (!value) return '—';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString(undefined, { timeZone: zone });
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString(undefined, {
+    timeZone: zone,
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
-function Badge({ children }: { children: ReactNode }) {
-  const active = ['monitoring', 'Active', 'active', 'Online', 'checked_in'].includes(String(children));
-  return <span className={'badge ' + (active ? 'positive' : '')}>{children}</span>;
+
+function timeOnly(value: string | null | undefined, zone: string) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleTimeString(undefined, {
+    timeZone: zone,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
-function deviceLabel(device: { status: string; is_idle?: boolean }) {
-  if (device.status === 'monitoring') return device.is_idle ? 'Idle' : 'Active';
-  if (device.status === 'idle') return 'Checked out';
-  return device.status;
+
+function initials(name: string) {
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(part => part.charAt(0).toUpperCase())
+    .join('') || '?';
 }
+
+function deviceStatusInfo(device: Device, onlineWindowMs: number) {
+  const isOnline = Date.now() - Date.parse(device.last_seen) < onlineWindowMs;
+  if (!isOnline) return { label: 'Offline', tone: 'neutral' as const, key: 'offline' };
+  if (device.status === 'monitoring') {
+    return device.is_idle
+      ? { label: 'Idle', tone: 'warning' as const, key: 'idle' }
+      : { label: 'Active', tone: 'positive' as const, key: 'active' };
+  }
+  if (device.status === 'paused_manual') return { label: 'Manual pause', tone: 'neutral' as const, key: 'paused' };
+  if (device.status === 'paused_system') return { label: 'System pause', tone: 'neutral' as const, key: 'paused' };
+  if (device.status === 'idle') return { label: 'Checked out', tone: 'neutral' as const, key: 'checked_out' };
+  return { label: device.status, tone: 'neutral' as const, key: 'other' };
+}
+
 function segmentLabel(type: string) {
   if (type === 'monitoring') return 'Active';
   if (type === 'idle') return 'Idle';
@@ -39,219 +156,1419 @@ function segmentLabel(type: string) {
   if (type === 'paused_system') return 'System pause';
   return type;
 }
+
+function segmentTone(type: string): BadgeTone {
+  if (type === 'monitoring') return 'positive';
+  if (type === 'idle') return 'warning';
+  return 'neutral';
+}
+
+function formatActionLabel(action: string) {
+  return action
+    .split('_')
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+type BadgeTone = 'positive' | 'warning' | 'danger' | 'accent' | 'neutral';
+
+function Badge({ tone = 'neutral', dot = false, children }: { tone?: BadgeTone; dot?: boolean; children: ReactNode }) {
+  return (
+    <span className={`badge ${tone === 'neutral' ? '' : tone}`}>
+      {dot && <span className="badge-dot" aria-hidden="true" />}
+      {children}
+    </span>
+  );
+}
+
 function App() {
+  const [theme, setTheme] = useState<Theme>(readTheme);
   const [session, setSession] = useState<Session | null>(readSession);
   const [tab, setTab] = useState<Tab>('Overview');
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+
+  // Overview & Employee & Audit filters
+  const [deviceQuery, setDeviceQuery] = useState('');
+  const [deviceFilter, setDeviceFilter] = useState('all');
+  const [userQuery, setUserQuery] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState('all');
+  const [userStatusFilter, setUserStatusFilter] = useState('all');
+  const [logQuery, setLogQuery] = useState('');
+
+  // Gallery state
   const [selected, setSelected] = useState('');
   const [date, setDate] = useState(dateKey());
   const [shots, setShots] = useState<Shot[]>([]);
   const [page, setPage] = useState(0);
   const [count, setCount] = useState(0);
   const [segments, setSegments] = useState<Segment[]>([]);
+  const [galleryActivities, setGalleryActivities] = useState<Activity[]>([]);
   const [galleryLoaded, setGalleryLoaded] = useState(false);
+
+  // Audit logs & modals
   const [logs, setLogs] = useState<Log[]>([]);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
-  const [preview, setPreview] = useState<Shot | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+
   const token = session?.token;
   const zone = data?.settings.timezone ?? 'Asia/Kolkata';
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch { /* ignore storage errors */ }
+  }, [theme]);
+
   const call = useCallback(async <T,>(action: string, payload: Record<string, unknown> = {}) => {
-    try { return await api<T>(action, token, payload); }
-    catch (e) {
+    try {
+      return await api<T>(action, token, payload);
+    } catch (e) {
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
-        saveSession(null); setSession(null); setData(null);
+        saveSession(null);
+        setSession(null);
+        setData(null);
       }
       throw e;
     }
   }, [token]);
+
   const run = useCallback(async (fn: () => Promise<void>) => {
-    setBusy(true); setError(''); setNotice('');
-    try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : 'Request failed'); }
-    finally { setBusy(false); }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Request failed');
+    } finally {
+      setBusy(false);
+    }
   }, []);
+
   const refresh = useCallback(async () => {
     const result = await call<Dashboard>('dashboard');
     setData(result);
-    setSelected(prev => prev || result.users.find(u => u.role === 'employee')?.user_id || '');
+    setSelected(prev => prev || result.users.find(u => u.role === 'employee')?.user_id || result.users[0]?.user_id || '');
   }, [call]);
-  useEffect(() => { if (token) void run(refresh); }, [token, refresh, run]);
+
+  useEffect(() => {
+    if (token) void run(refresh);
+  }, [token, refresh, run]);
+
+  useEffect(() => {
+    if (!token || !autoRefresh || tab !== 'Overview') return;
+    const timer = setInterval(() => {
+      void refresh().catch(() => undefined);
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [token, autoRefresh, tab, refresh]);
+
+  // Keyboard shortcuts for Lightbox & Modals
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (previewIndex !== null) setPreviewIndex(null);
+        else if (editing) { setEditing(null); setError(''); }
+        return;
+      }
+      if (previewIndex !== null) {
+        if (e.key === 'ArrowLeft') setPreviewIndex(i => (i !== null && i > 0 ? i - 1 : i));
+        if (e.key === 'ArrowRight') setPreviewIndex(i => (i !== null && i < shots.length - 1 ? i + 1 : i));
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewIndex, editing, shots.length]);
+
   async function login(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     await run(async () => {
-      const next = await api<Session>('login', undefined, { email: form.get('email'), password: form.get('password') });
-      saveSession(next); setSession(next); setTab('Overview');
+      const next = await api<Session>('login', undefined, {
+        email: form.get('email'),
+        password: form.get('password'),
+      });
+      saveSession(next);
+      setSession(next);
+      setTab('Overview');
     });
   }
+
   async function logout() {
     await run(async () => {
-      try { await call('logout'); } finally {
-        saveSession(null); setSession(null); setData(null); setShots([]); setLogs([]); setEditing(null); setPreview(null);
+      try {
+        await call('logout');
+      } finally {
+        saveSession(null);
+        setSession(null);
+        setData(null);
+        setShots([]);
+        setLogs([]);
+        setEditing(null);
+        setPreviewIndex(null);
       }
     });
   }
-  async function loadGallery(nextPage = 0) {
-    if (!selected) { setError('Select an employee first.'); return; }
+
+  const loadGalleryFor = useCallback(async (userId: string, targetDate: string, nextPage = 0) => {
+    if (!userId) {
+      setError('Select an employee first.');
+      return;
+    }
     await run(async () => {
-      const result = await call<{ items: Shot[]; count: number; segments: Segment[] }>('gallery', { userId: selected, date, page: nextPage });
-      setShots(result.items); setCount(result.count); setPage(nextPage);
-      setSegments(result.segments); setGalleryLoaded(true);
+      const result = await call<GalleryResponse>('gallery', {
+        userId,
+        date: targetDate,
+        page: nextPage,
+      });
+      setShots(result.items);
+      setCount(result.count);
+      setPage(nextPage);
+      setSegments(result.segments);
+      setGalleryActivities(result.activities ?? []);
+      setGalleryLoaded(true);
+      setPreviewIndex(null);
     });
-  }
+  }, [call, run]);
+
   function navigate(next: Tab) {
-    setTab(next); setError(''); setNotice(''); setPreview(null);
-    if (next === 'Gallery') { setShots([]); setCount(0); setPage(0); setSegments([]); setGalleryLoaded(false); }
-    if (next === 'Audit log') void run(async () => setLogs((await call<{ logs: Log[] }>('logs')).logs));
+    setTab(next);
+    setError('');
+    setNotice('');
+    setPreviewIndex(null);
+    if (next === 'Audit log') {
+      void run(async () => setLogs((await call<{ logs: Log[] }>('logs')).logs));
+    }
   }
+
+  function openEmployeeGallery(userId: string) {
+    const todayDate = dateKey(zone);
+    setSelected(userId);
+    setDate(todayDate);
+    setTab('Gallery');
+    setError('');
+    setNotice('');
+    setPreviewIndex(null);
+    void loadGalleryFor(userId, todayDate, 0);
+  }
+
   async function saveUser(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     await run(async () => {
-      await call('save_user', { userId: editing && editing !== 'new' ? editing.user_id : undefined,
-        name: f.get('name'), email: f.get('email'), role: f.get('role'), status: f.get('status'), password: f.get('password') });
-      setEditing(null); await refresh(); setNotice('Employee record saved.');
+      await call('save_user', {
+        userId: editing && editing !== 'new' ? editing.user_id : undefined,
+        name: f.get('name'),
+        email: f.get('email'),
+        role: f.get('role'),
+        status: f.get('status'),
+        password: f.get('password'),
+      });
+      setEditing(null);
+      await refresh();
+      setNotice('User account saved.');
     });
   }
+
   async function saveSettings(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const numericKeys = ['screenshot_interval_seconds', 'screenshot_quality', 'screenshot_max_width', 'sync_interval_seconds', 'retention_days', 'idle_timeout_seconds'];
-    const settings = { ...Object.fromEntries(numericKeys.map(k => [k, Number(f.get(k))])),
-      working_hours_start: f.get('working_hours_start'), working_hours_end: f.get('working_hours_end'),
-      working_days: f.getAll('working_days'), enforce_working_hours: f.has('enforce_working_hours') };
-    await run(async () => { await call('save_settings', { settings }); await refresh(); setNotice('Settings saved.'); });
+    const numericKeys = [
+      'screenshot_interval_seconds',
+      'screenshot_quality',
+      'screenshot_max_width',
+      'sync_interval_seconds',
+      'retention_days',
+      'idle_timeout_seconds',
+    ];
+    const settings = {
+      ...Object.fromEntries(numericKeys.map(k => [k, Number(f.get(k))])),
+      working_hours_start: f.get('working_hours_start'),
+      working_hours_end: f.get('working_hours_end'),
+      working_days: f.getAll('working_days'),
+      enforce_working_hours: f.has('enforce_working_hours'),
+    };
+    await run(async () => {
+      await call('save_settings', { settings });
+      await refresh();
+      setNotice('Workspace settings updated.');
+    });
   }
-  if (!session) return <main className="login">
-    <div className="login-card">
-      <div className="mark">T</div><p className="eyebrow">TIMETRACK WORKSPACE</p>
-      <h1>Admin sign in</h1><p className="muted">Access your employee monitoring workspace.</p>
-      {!configured && <p className="alert">Supabase configuration is missing. Set the web build environment variables.</p>}
-      {error && <p className="alert" role="alert">{error}</p>}
-      <form onSubmit={login}>
-        <label>Email<input name="email" type="email" autoComplete="username" required /></label>
-        <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={128} /></label>
-        <button disabled={busy || !configured}>{busy ? 'Signing in…' : 'Sign in'}</button>
-      </form>
-    </div>
-  </main>;
+
   const users = data?.users ?? [];
-  const employees = users.filter(u => u.role === 'employee');
-  const today = dateKey(zone);
-  const activity = (data?.activities ?? []).filter(a => a.local_date === today);
+  const userMap = useMemo(() => new Map(users.map(u => [u.user_id, u])), [users]);
+  const employees = useMemo(() => users.filter(u => u.role === 'employee'), [users]);
   const devices = data?.devices ?? [];
+  const today = dateKey(zone);
+  const activity = useMemo(() => (data?.activities ?? []).filter(a => a.local_date === today), [data?.activities, today]);
   const onlineWindow = Math.max(180, (data?.settings.sync_interval_seconds ?? 60) * 3) * 1000;
-  const online = (id: string) => devices.some(d => d.user_id === id && Date.now() - Date.parse(d.last_seen) < onlineWindow);
-  return <div className="app">
-    <aside>
-      <div className="brand"><div className="mark">T</div><div><strong>TimeTrack</strong><small>Admin workspace</small></div></div>
-      <nav>{tabs.map(t => <button key={t} className={tab === t ? 'selected' : ''} onClick={() => navigate(t)}>{t}</button>)}</nav>
-      <div className="account"><strong>{session.user.name}</strong><small>{session.user.email}</small><button className="secondary" onClick={() => void logout()}>Sign out</button></div>
-    </aside>
-    <main className="content">
-      <header><div><p className="eyebrow">ADMIN WORKSPACE</p><h1>{tab}</h1></div>
-        <button className="secondary" disabled={busy} onClick={() => void run(refresh)}>Refresh data</button></header>
-      {error && <p className="alert" role="alert">{error}</p>}
-      {notice && <p className="success" role="status">{notice}</p>}
-      {!data && <p className="muted">{busy ? 'Loading workspace…' : 'Workspace data unavailable. Try refreshing.'}</p>}
-      {data && tab === 'Overview' && <>
-        <p className="muted">{today} · {zone}</p>
-        <section className="stats">
-          {[
-            ['Employees', employees.length], ['Online', employees.filter(u => online(u.user_id)).length],
-            ['Active today', duration(activity.reduce((n, a) => n + a.monitored_seconds, 0))],
-            ['Idle today', duration(activity.reduce((n, a) => n + (a.idle_seconds ?? 0), 0))],
-            ['Screenshots today', activity.reduce((n, a) => n + a.screenshots_count, 0)],
-          ].map(([label, value]) => <article key={label}><small>{label}</small><strong>{value}</strong></article>)}
-        </section>
-        <section className="panel"><h2>Device status</h2>
-          {!devices.length ? <p className="muted">No device activity has been synced yet.</p> :
-            <div className="scroll"><table><thead><tr><th>Employee</th><th>Device</th><th>Status</th><th>Active</th><th>Idle</th><th>Activity</th><th>Last input</th><th>Last seen</th></tr></thead>
-              <tbody>{devices.map(d => <tr key={d.user_id + d.device_id}><td>{users.find(u => u.user_id === d.user_id)?.name ?? d.user_id}</td>
-                <td>{d.device_name}</td><td><Badge>{deviceLabel(d)}</Badge></td>
-                <td>{duration(d.monitored_seconds ?? 0)}</td><td>{duration(d.idle_seconds ?? 0)}</td>
-                <td>{activityPercent(d.active_input_seconds ?? 0, d.monitored_seconds ?? 0, d.idle_seconds ?? 0)}</td>
-                <td>{stamp(d.last_input_at ?? null, zone)}</td>
-                <td>{stamp(d.last_seen, zone)}</td></tr>)}</tbody></table></div>}
-        </section>
-        <section className="panel"><h2>Today&apos;s activity &amp; idle log</h2>
-          {!(data.segments ?? []).length ? <p className="muted">No activity or idle logs synced today yet.</p> :
-            <div className="scroll"><table><thead><tr><th>Employee</th><th>Device</th><th>Type</th><th>Start</th><th>End</th><th>Duration</th><th>Reason</th></tr></thead>
-              <tbody>{(data.segments ?? []).map(s => {
-                const empName = users.find(u => u.user_id === s.user_id)?.name ?? s.user_id ?? '—';
-                const devName = devices.find(d => d.device_id === s.device_id)?.device_name ?? s.device_id;
-                return <tr key={s.id}><td>{empName}</td><td>{devName}</td><td><Badge>{segmentLabel(s.type)}</Badge></td>
-                  <td>{stamp(s.start_at, zone)}</td><td>{s.end_at ? stamp(s.end_at, zone) : 'Open'}</td>
-                  <td>{s.duration_seconds !== undefined ? duration(s.duration_seconds) : '—'}</td>
-                  <td>{s.reason ?? '—'}</td></tr>;
-              })}</tbody></table></div>}
-        </section>
-      </>}
-      {data && tab === 'Employees' && <section className="panel">
-        <div className="section-head"><h2>Workspace users</h2><button onClick={() => setEditing('new')}>Add user</button></div>
-        <div className="scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead>
-          <tbody>{users.map(u => <tr key={u.user_id}><td>{u.name}</td><td>{u.email}</td><td>{u.role}</td>
-            <td><Badge>{u.status}</Badge></td><td><button className="secondary" onClick={() => setEditing(u)}>Edit</button></td></tr>)}</tbody></table></div>
-      </section>}
-      {data && tab === 'Gallery' && <section className="panel">
-        <form className="filters" onSubmit={e => { e.preventDefault(); void loadGallery(); }}>
-          <label>Employee<select value={selected} onChange={e => { setSelected(e.target.value); setShots([]); setCount(0); setGalleryLoaded(false); }}>
-            <option value="">Select employee</option>{users.map(u => <option key={u.user_id} value={u.user_id}>{u.name}</option>)}</select></label>
-          <label>Date<input type="date" value={date} required onChange={e => { setDate(e.target.value); setShots([]); setCount(0); setGalleryLoaded(false); }} /></label>
-          <button disabled={busy || !selected}>Load gallery</button>
-        </form>
-        <div className="gallery">{shots.map(s => <button className="shot" key={s.id} onClick={() => setPreview(s)} disabled={!s.url}>
-          {s.url ? <img src={s.url} alt={'Screenshot from ' + s.device_name} /> : <span>Image unavailable</span>}
-          <small>{stamp(s.captured_at, zone)} · Display {s.monitor}</small></button>)}</div>
-        {count === 0 && <p className="muted">{galleryLoaded ? 'No screenshots for this date.' : 'Choose an employee and date to view available screenshots.'}</p>}
-        {galleryLoaded && <section className="timeline"><h2>Activity timeline</h2>
-          {!segments.length ? <p className="muted">No activity segments for this date.</p> :
-            segments.map(s => <p key={s.id}>{stamp(s.start_at, zone)} · {segmentLabel(s.type)} · {s.end_at ? stamp(s.end_at, zone) : 'Open'}{s.duration_seconds !== undefined ? ` (${duration(s.duration_seconds)})` : ''} · {s.device_id}</p>)}
-        </section>}
-        {count > 0 && <div className="pagination"><button className="secondary" disabled={busy || page === 0} onClick={() => void loadGallery(page - 1)}>Previous</button>
-          <span>Page {page + 1} · {count} screenshots</span><button className="secondary" disabled={busy || (page + 1) * 24 >= count} onClick={() => void loadGallery(page + 1)}>Next</button></div>}
-      </section>}
-      {data && tab === 'Settings' && <section className="panel"><h2>Monitoring settings</h2>
-        <form className="settings-form" onSubmit={saveSettings}>
-          {([
-            ['screenshot_interval_seconds', 'Screenshot interval (seconds)', 30, 3600],
-            ['idle_timeout_seconds', 'Idle timeout (seconds)', 60, 3600],
-            ['screenshot_quality', 'JPEG quality', 30, 100], ['screenshot_max_width', 'Maximum width', 800, 3840],
-            ['sync_interval_seconds', 'Sync interval (seconds)', 15, 1800], ['retention_days', 'Retention (days)', 1, 3650],
-          ] as const).map(([key, label, min, max]) => <label key={key}>{label}
-            <input type="number" name={key} min={min} max={max} defaultValue={data.settings[key] ?? 300} required /></label>)}
-          <label>Working hours start<input type="time" name="working_hours_start" defaultValue={data.settings.working_hours_start} required /></label>
-          <label>Working hours end<input type="time" name="working_hours_end" defaultValue={data.settings.working_hours_end} required /></label>
-          <fieldset><legend>Working days</legend><div className="days">{['mon','tue','wed','thu','fri','sat','sun'].map(d =>
-            <label key={d}><input type="checkbox" name="working_days" value={d} defaultChecked={data.settings.working_days.includes(d)} />{d}</label>)}</div></fieldset>
-          <label className="check"><input type="checkbox" name="enforce_working_hours" defaultChecked={data.settings.enforce_working_hours} /> Enforce working hours</label>
-          <button disabled={busy}>Save settings</button>
-        </form>
-      </section>}
-      {data && tab === 'Audit log' && <section className="panel"><h2>Recent admin activity</h2>
-        {!logs.length ? <p className="muted">No audit entries.</p> : <div className="scroll"><table>
-          <thead><tr><th>Time</th><th>Admin</th><th>Action</th><th>Target</th></tr></thead>
-          <tbody>{logs.map(l => <tr key={l.id}><td>{stamp(l.timestamp, zone)}</td><td>{l.admin_email}</td><td>{l.action}</td><td>{l.target_user_id ?? '—'}</td></tr>)}</tbody>
-        </table></div>}</section>}
-    </main>
-    {editing && <div className="overlay"><section className="dialog" role="dialog" aria-modal="true" aria-label="Edit user">
-      <h2>{editing === 'new' ? 'Add user' : 'Edit user'}</h2>
-      <form onSubmit={saveUser}>
-        <label>Name<input name="name" required maxLength={100} defaultValue={editing === 'new' ? '' : editing.name} /></label>
-        <label>Email<input name="email" type="email" required defaultValue={editing === 'new' ? '' : editing.email} /></label>
-        <label>Role<select name="role" defaultValue={editing === 'new' ? 'employee' : editing.role}><option value="employee">Employee</option><option value="admin">Admin</option></select></label>
-        <label>Status<select name="status" defaultValue={editing === 'new' ? 'active' : editing.status}><option value="active">Active</option><option value="suspended">Suspended</option></select></label>
-        <label>{editing === 'new' ? 'Password' : 'New password (optional)'}<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required={editing === 'new'} /></label>
-        {error && <p className="alert">{error}</p>}
-        <div className="actions"><button disabled={busy}>Save</button><button type="button" className="secondary" onClick={() => { setEditing(null); setError(''); }}>Cancel</button></div>
-      </form>
-    </section></div>}
-    {preview && <div className="overlay" onClick={() => setPreview(null)}><section className="dialog preview" role="dialog" aria-modal="true" aria-label="Screenshot" onClick={e => e.stopPropagation()}>
-      <div className="section-head"><h2>{stamp(preview.captured_at, zone)}</h2><button className="secondary" onClick={() => setPreview(null)}>Close</button></div>
-      {preview.url && <img src={preview.url} alt="Screenshot preview" />}
-    </section></div>}
-  </div>;
+
+  const isUserOnline = useCallback(
+    (id: string) => devices.some(d => d.user_id === id && Date.now() - Date.parse(d.last_seen) < onlineWindow),
+    [devices, onlineWindow],
+  );
+
+  const filteredDevices = useMemo(() => {
+    const q = deviceQuery.trim().toLowerCase();
+    return devices.filter(d => {
+      const user = userMap.get(d.user_id);
+      const info = deviceStatusInfo(d, onlineWindow);
+      if (deviceFilter !== 'all' && info.key !== deviceFilter) return false;
+      if (!q) return true;
+      return (
+        (user?.name ?? '').toLowerCase().includes(q) ||
+        (user?.email ?? '').toLowerCase().includes(q) ||
+        d.device_name.toLowerCase().includes(q) ||
+        d.os.toLowerCase().includes(q)
+      );
+    });
+  }, [devices, userMap, onlineWindow, deviceQuery, deviceFilter]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userQuery.trim().toLowerCase();
+    return users.filter(u => {
+      if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+      if (userStatusFilter !== 'all' && u.status !== userStatusFilter) return false;
+      if (!q) return true;
+      return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+    });
+  }, [users, userQuery, userRoleFilter, userStatusFilter]);
+
+  const filteredLogs = useMemo(() => {
+    const q = logQuery.trim().toLowerCase();
+    if (!q) return logs;
+    return logs.filter(l => {
+      const targetUser = l.target_user_id ? userMap.get(l.target_user_id) : undefined;
+      return (
+        l.admin_email.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q) ||
+        (l.target_user_id ?? '').toLowerCase().includes(q) ||
+        (targetUser?.name ?? '').toLowerCase().includes(q) ||
+        (targetUser?.email ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [logs, logQuery, userMap]);
+
+  const deviceNameById = useMemo(
+    () => new Map(devices.map(d => [d.device_id, d.device_name])),
+    [devices],
+  );
+
+  const gallerySummary = useMemo(() => {
+    return galleryActivities.reduce(
+      (acc, a) => ({
+        monitored: acc.monitored + (a.monitored_seconds ?? 0),
+        idle: acc.idle + (a.idle_seconds ?? 0),
+        paused: acc.paused + (a.manual_pause_seconds ?? 0),
+        shots: acc.shots + (a.screenshots_count ?? 0),
+      }),
+      { monitored: 0, idle: 0, paused: 0, shots: 0 },
+    );
+  }, [galleryActivities]);
+
+  const totalSegmentSeconds = useMemo(
+    () => segments.reduce((sum, s) => sum + Math.max(60, s.duration_seconds ?? 0), 0),
+    [segments],
+  );
+
+  if (!session) {
+    return (
+      <main className="login-page">
+        <div className="login-card">
+          <div className="login-brand">
+            <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
+            <div>
+              <p className="eyebrow">SKY TRACK</p>
+              <h1>Admin Console</h1>
+            </div>
+          </div>
+          <p className="login-sub">Sign in with your administrator credentials to manage your workspace.</p>
+          {!configured && (
+            <div className="banner banner-error" style={{ marginBottom: 16 }}>
+              <span>Supabase configuration is missing. Set the web build environment variables.</span>
+            </div>
+          )}
+          {error && (
+            <div className="banner banner-error" role="alert" style={{ marginBottom: 16 }}>
+              <span className="banner-content"><AlertCircle size={16} /> {error}</span>
+            </div>
+          )}
+          <form className="login-form" onSubmit={login}>
+            <label className="field">
+              <span className="field-label">Email</span>
+              <input className="input" name="email" type="email" autoComplete="username" placeholder="admin@company.com" required />
+            </label>
+            <label className="field">
+              <span className="field-label">Password</span>
+              <input className="input" name="password" type="password" autoComplete="current-password" required maxLength={128} />
+            </label>
+            <button className="btn btn-primary btn-full" disabled={busy || !configured}>
+              {busy ? 'Signing in…' : 'Sign in'}
+            </button>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
+  const activeEmployeesCount = employees.filter(e => e.status === 'active').length;
+  const onlineCount = employees.filter(e => isUserOnline(e.user_id)).length;
+  const activeSecondsToday = activity.reduce((n, a) => n + a.monitored_seconds, 0);
+  const idleSecondsToday = activity.reduce((n, a) => n + (a.idle_seconds ?? 0), 0);
+  const screenshotsToday = activity.reduce((n, a) => n + a.screenshots_count, 0);
+  const previewShot = previewIndex !== null ? shots[previewIndex] ?? null : null;
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
+          <div>
+            <strong>Sky Track</strong>
+            <small>Admin Console</small>
+          </div>
+        </div>
+
+        <nav className="sidebar-nav" aria-label="Primary navigation">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className={`nav-item ${tab === id ? 'active' : ''}`}
+              onClick={() => navigate(id)}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="theme-switch"
+            onClick={() => setTheme(prev => (prev === 'dark' ? 'light' : 'dark'))}
+            aria-label="Toggle color theme"
+          >
+            <span className="theme-switch-label">
+              {theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
+              <span>{theme === 'dark' ? 'Dark theme' : 'Light theme'}</span>
+            </span>
+            <span className="muted" style={{ fontSize: 11 }}>Switch</span>
+          </button>
+
+          <div className="account-card">
+            <div className="account-meta">
+              <strong>{session.user.name}</strong>
+              <small>{session.user.email}</small>
+            </div>
+            <button type="button" className="signout-btn" onClick={() => void logout()} disabled={busy}>
+              <LogOut size={14} />
+              <span>Sign out</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <div className="page-container">
+          <header className="page-header">
+            <div className="page-title-group">
+              <p className="eyebrow">ADMIN WORKSPACE</p>
+              <h1>{tab}</h1>
+            </div>
+
+            <div className="header-actions">
+              <span className="pill-meta tabular">
+                <Clock size={14} />
+                <span>{today} · {zone}</span>
+              </span>
+              {tab === 'Overview' && (
+                <label className="auto-refresh-toggle">
+                  <input
+                    type="checkbox"
+                    checked={autoRefresh}
+                    onChange={e => setAutoRefresh(e.target.checked)}
+                  />
+                  <span>Auto-refresh (30s)</span>
+                </label>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await refresh();
+                    if (tab === 'Audit log') {
+                      setLogs((await call<{ logs: Log[] }>('logs')).logs);
+                    }
+                  })
+                }
+              >
+                <RefreshCw size={14} className={busy ? 'spin' : ''} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </header>
+
+          {error && (
+            <div className="banner banner-error" role="alert">
+              <span className="banner-content"><AlertCircle size={16} /> {error}</span>
+              <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setError('')} aria-label="Dismiss error">
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {notice && (
+            <div className="banner banner-success" role="status">
+              <span className="banner-content"><CheckCircle2 size={16} /> {notice}</span>
+              <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setNotice('')} aria-label="Dismiss notice">
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {!data && (
+            <div className="empty-state">
+              <strong>{busy ? 'Loading workspace…' : 'Workspace data unavailable'}</strong>
+              <p>{busy ? 'Fetching users, devices, and today’s activity metrics.' : 'Try clicking Refresh to reload workspace data.'}</p>
+            </div>
+          )}
+
+          {data && tab === 'Overview' && (
+            <>
+              <section className="stats-grid" aria-label="Today's summary">
+                <article className="stat-card">
+                  <div className="stat-top">
+                    <span className="stat-label">Employees</span>
+                    <span className="stat-icon"><Users size={15} /></span>
+                  </div>
+                  <strong className="stat-value">{employees.length}</strong>
+                  <span className="stat-sub">{activeEmployeesCount} active accounts</span>
+                </article>
+
+                <article className="stat-card">
+                  <div className="stat-top">
+                    <span className="stat-label">Online now</span>
+                    <span className="stat-icon"><Wifi size={15} /></span>
+                  </div>
+                  <strong className="stat-value">{onlineCount}</strong>
+                  <span className="stat-sub">Synced recently</span>
+                </article>
+
+                <article className="stat-card">
+                  <div className="stat-top">
+                    <span className="stat-label">Active today</span>
+                    <span className="stat-icon"><ActivityIcon size={15} /></span>
+                  </div>
+                  <strong className="stat-value">{duration(activeSecondsToday)}</strong>
+                  <span className="stat-sub">Monitored work time</span>
+                </article>
+
+                <article className="stat-card">
+                  <div className="stat-top">
+                    <span className="stat-label">Idle today</span>
+                    <span className="stat-icon"><PauseCircle size={15} /></span>
+                  </div>
+                  <strong className="stat-value">{duration(idleSecondsToday)}</strong>
+                  <span className="stat-sub">Inactive periods</span>
+                </article>
+
+                <article className="stat-card">
+                  <div className="stat-top">
+                    <span className="stat-label">Screenshots</span>
+                    <span className="stat-icon"><Camera size={15} /></span>
+                  </div>
+                  <strong className="stat-value">{screenshotsToday}</strong>
+                  <span className="stat-sub">Captured today</span>
+                </article>
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div className="panel-title">
+                    <h2>Device status</h2>
+                    <p>Live desktop client heartbeats, active/idle totals, and quick gallery access.</p>
+                  </div>
+
+                  <div className="toolbar">
+                    <div className="input-with-icon toolbar-grow">
+                      <Search size={15} />
+                      <input
+                        className="input"
+                        type="search"
+                        placeholder="Search employee, device, or OS…"
+                        value={deviceQuery}
+                        onChange={e => setDeviceQuery(e.target.value)}
+                      />
+                    </div>
+                    <select
+                      className="select toolbar-select"
+                      aria-label="Filter device status"
+                      value={deviceFilter}
+                      onChange={e => setDeviceFilter(e.target.value)}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="idle">Idle</option>
+                      <option value="paused">Paused</option>
+                      <option value="checked_out">Checked out</option>
+                      <option value="offline">Offline</option>
+                    </select>
+                  </div>
+                </div>
+
+                {!filteredDevices.length ? (
+                  <div className="empty-state">
+                    <strong>{devices.length ? 'No matching devices' : 'No device activity synced yet'}</strong>
+                    <p>
+                      {devices.length
+                        ? 'Try clearing your search or status filter.'
+                        : 'Devices will appear here as employees sign in and check in from the Sky Track desktop app.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Employee</th>
+                          <th>Device</th>
+                          <th>Status</th>
+                          <th className="num">Active</th>
+                          <th className="num">Idle</th>
+                          <th className="num">Shots</th>
+                          <th>Last seen</th>
+                          <th className="actions-col">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredDevices.map(d => {
+                          const user = userMap.get(d.user_id);
+                          const status = deviceStatusInfo(d, onlineWindow);
+                          return (
+                            <tr key={d.user_id + d.device_id}>
+                              <td>
+                                <div className="user-cell">
+                                  <span className="avatar">{initials(user?.name ?? d.user_id)}</span>
+                                  <div className="user-cell-text">
+                                    <span className="user-cell-name">{user?.name ?? d.user_id}</span>
+                                    {user?.email && <span className="user-cell-sub">{user.email}</span>}
+                                  </div>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="user-cell-text">
+                                  <span className="user-cell-name">{d.device_name}</span>
+                                  <span className="user-cell-sub">{d.os}</span>
+                                </div>
+                              </td>
+                              <td>
+                                <Badge tone={status.tone} dot>{status.label}</Badge>
+                              </td>
+                              <td className="num">{duration(d.monitored_seconds ?? 0)}</td>
+                              <td className="num">{duration(d.idle_seconds ?? 0)}</td>
+                              <td className="num">{d.screenshots_today ?? 0}</td>
+                              <td className="tabular">{stamp(d.last_seen, zone)}</td>
+                              <td className="actions-col">
+                                <div className="row-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openEmployeeGallery(d.user_id)}
+                                  >
+                                    <Eye size={13} />
+                                    <span>Gallery</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {data && tab === 'Employees' && (
+            <section className="panel">
+              <div className="panel-header">
+                <div className="panel-title">
+                  <h2>Workspace users</h2>
+                  <p>{users.length} total accounts · {employees.length} employees</p>
+                </div>
+
+                <div className="toolbar">
+                  <div className="input-with-icon toolbar-grow">
+                    <Search size={15} />
+                    <input
+                      className="input"
+                      type="search"
+                      placeholder="Search name or email…"
+                      value={userQuery}
+                      onChange={e => setUserQuery(e.target.value)}
+                    />
+                  </div>
+                  <select
+                    className="select toolbar-select"
+                    aria-label="Filter role"
+                    value={userRoleFilter}
+                    onChange={e => setUserRoleFilter(e.target.value)}
+                  >
+                    <option value="all">All roles</option>
+                    <option value="employee">Employee</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                  <select
+                    className="select toolbar-select"
+                    aria-label="Filter status"
+                    value={userStatusFilter}
+                    onChange={e => setUserStatusFilter(e.target.value)}
+                  >
+                    <option value="all">All statuses</option>
+                    <option value="active">Active</option>
+                    <option value="suspended">Suspended</option>
+                  </select>
+                  <button type="button" className="btn btn-primary" onClick={() => setEditing('new')}>
+                    <UserPlus size={15} />
+                    <span>Add user</span>
+                  </button>
+                </div>
+              </div>
+
+              {!filteredUsers.length ? (
+                <div className="empty-state">
+                  <strong>No users match your filters</strong>
+                  <p>Adjust your search or filter selections, or add a new user account.</p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>User</th>
+                        <th>Role</th>
+                        <th>Status</th>
+                        <th>Last sign in</th>
+                        <th className="actions-col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredUsers.map(u => (
+                        <tr key={u.user_id}>
+                          <td>
+                            <div className="user-cell">
+                              <span className="avatar">{initials(u.name)}</span>
+                              <div className="user-cell-text">
+                                <span className="user-cell-name">{u.name}</span>
+                                <span className="user-cell-sub">{u.email}</span>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <Badge tone={u.role === 'admin' ? 'accent' : 'neutral'}>
+                              {u.role === 'admin' ? 'Admin' : 'Employee'}
+                            </Badge>
+                          </td>
+                          <td>
+                            <Badge tone={u.status === 'active' ? 'positive' : 'danger'} dot>
+                              {u.status === 'active' ? 'Active' : 'Suspended'}
+                            </Badge>
+                          </td>
+                          <td className="tabular">{stamp(u.last_login_at, zone)}</td>
+                          <td className="actions-col">
+                            <div className="row-actions">
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => openEmployeeGallery(u.user_id)}
+                              >
+                                <Images size={13} />
+                                <span>Gallery</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => { setError(''); setEditing(u); }}
+                              >
+                                <Pencil size={13} />
+                                <span>Edit</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {data && tab === 'Gallery' && (
+            <section className="panel">
+              <form
+                className="gallery-filters"
+                onSubmit={e => {
+                  e.preventDefault();
+                  void loadGalleryFor(selected, date, 0);
+                }}
+              >
+                <label className="field">
+                  <span className="field-label">Employee</span>
+                  <select
+                    className="select"
+                    value={selected}
+                    onChange={e => {
+                      const nextId = e.target.value;
+                      setSelected(nextId);
+                      setShots([]);
+                      setCount(0);
+                      setSegments([]);
+                      setGalleryActivities([]);
+                      setGalleryLoaded(false);
+                      if (nextId) void loadGalleryFor(nextId, date, 0);
+                    }}
+                  >
+                    <option value="">Select employee</option>
+                    {users.map(u => (
+                      <option key={u.user_id} value={u.user_id}>
+                        {u.name} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="field">
+                  <span className="field-label">Date</span>
+                  <div className="date-nav">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-icon"
+                      title="Previous day"
+                      aria-label="Previous day"
+                      onClick={() => {
+                        const prevDate = shiftDate(date, -1);
+                        setDate(prevDate);
+                        if (selected) void loadGalleryFor(selected, prevDate, 0);
+                      }}
+                    >
+                      <ChevronLeft size={16} />
+                    </button>
+                    <input
+                      className="input tabular"
+                      type="date"
+                      value={date}
+                      required
+                      onChange={e => {
+                        const nextDate = e.target.value;
+                        setDate(nextDate);
+                        setShots([]);
+                        setCount(0);
+                        setGalleryLoaded(false);
+                        if (selected && nextDate) void loadGalleryFor(selected, nextDate, 0);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-icon"
+                      title="Next day"
+                      aria-label="Next day"
+                      onClick={() => {
+                        const nextDate = shiftDate(date, 1);
+                        setDate(nextDate);
+                        if (selected) void loadGalleryFor(selected, nextDate, 0);
+                      }}
+                    >
+                      <ChevronRight size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const todayDate = dateKey(zone);
+                        setDate(todayDate);
+                        if (selected) void loadGalleryFor(selected, todayDate, 0);
+                      }}
+                    >
+                      Today
+                    </button>
+                  </div>
+                </div>
+
+                <button className="btn btn-primary" disabled={busy || !selected}>
+                  <Images size={15} />
+                  <span>Load gallery</span>
+                </button>
+              </form>
+
+              {galleryLoaded && (
+                <div className="summary-strip">
+                  <div className="summary-tile">
+                    <span>Active time</span>
+                    <strong>{duration(gallerySummary.monitored)}</strong>
+                  </div>
+                  <div className="summary-tile">
+                    <span>Idle time</span>
+                    <strong>{duration(gallerySummary.idle)}</strong>
+                  </div>
+                  <div className="summary-tile">
+                    <span>Manual pause</span>
+                    <strong>{duration(gallerySummary.paused)}</strong>
+                  </div>
+                  <div className="summary-tile">
+                    <span>Screenshots</span>
+                    <strong>{count}</strong>
+                  </div>
+                </div>
+              )}
+
+              {shots.length > 0 ? (
+                <div className="gallery-grid">
+                  {shots.map((s, idx) => (
+                    <button
+                      type="button"
+                      className="shot-card"
+                      key={s.id}
+                      onClick={() => setPreviewIndex(idx)}
+                      disabled={!s.url}
+                    >
+                      <div className="shot-thumb">
+                        {s.url ? (
+                          <img src={s.url} alt={`Screenshot from ${s.device_name}`} loading="lazy" />
+                        ) : (
+                          <span>Image unavailable</span>
+                        )}
+                      </div>
+                      <div className="shot-meta">
+                        <div>
+                          <div className="shot-time">{timeOnly(s.captured_at, zone)}</div>
+                          <div className="shot-sub">{s.device_name}</div>
+                        </div>
+                        <Badge tone="neutral">Display {s.monitor}</Badge>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-state">
+                  <strong>{galleryLoaded ? 'No screenshots for this date' : 'Select an employee and date'}</strong>
+                  <p>
+                    {galleryLoaded
+                      ? 'No uploaded screenshots were found for the selected employee and date.'
+                      : 'Choose an employee above to view their captured screenshots and daily activity timeline.'}
+                  </p>
+                </div>
+              )}
+
+              {count > 0 && (
+                <div className="pagination-bar">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy || page === 0}
+                    onClick={() => void loadGalleryFor(selected, date, page - 1)}
+                  >
+                    <ChevronLeft size={14} />
+                    <span>Previous</span>
+                  </button>
+                  <span className="muted tabular" style={{ fontSize: 13 }}>
+                    Page {page + 1} of {Math.max(1, Math.ceil(count / 24))} · {count} screenshots
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy || (page + 1) * 24 >= count}
+                    onClick={() => void loadGalleryFor(selected, date, page + 1)}
+                  >
+                    <span>Next</span>
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
+
+              {galleryLoaded && (
+                <section className="timeline-section">
+                  <div className="panel-header">
+                    <div className="panel-title">
+                      <h2>Activity timeline</h2>
+                      <p>Recorded check-in, idle, and pause segments for {date}.</p>
+                    </div>
+                    <div className="timeline-legend">
+                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#10b981' }} /> Active</span>
+                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#f59e0b' }} /> Idle</span>
+                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#64748b' }} /> Manual pause</span>
+                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#52525b' }} /> System pause</span>
+                    </div>
+                  </div>
+
+                  {segments.length > 0 && totalSegmentSeconds > 0 && (
+                    <div className="timeline-bar" aria-label="Visual activity timeline">
+                      {segments.map(seg => {
+                        const weight = Math.max(60, seg.duration_seconds ?? 0);
+                        const pct = (weight / totalSegmentSeconds) * 100;
+                        return (
+                          <div
+                            key={seg.id}
+                            className={`timeline-seg ${seg.type}`}
+                            style={{ width: `${pct}%` }}
+                            title={`${segmentLabel(seg.type)} · ${timeOnly(seg.start_at, zone)} → ${seg.end_at ? timeOnly(seg.end_at, zone) : 'Open'} (${duration(seg.duration_seconds ?? 0)})`}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {!segments.length ? (
+                    <p className="muted" style={{ fontSize: 13 }}>No activity segments recorded for this date.</p>
+                  ) : (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>State</th>
+                            <th>Start</th>
+                            <th>End</th>
+                            <th className="num">Duration</th>
+                            <th>Device</th>
+                            <th>Notes</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {segments.map(s => (
+                            <tr key={s.id}>
+                              <td><Badge tone={segmentTone(s.type)} dot>{segmentLabel(s.type)}</Badge></td>
+                              <td className="tabular">{timeOnly(s.start_at, zone)}</td>
+                              <td className="tabular">{s.end_at ? timeOnly(s.end_at, zone) : 'Open'}</td>
+                              <td className="num">{s.duration_seconds !== undefined ? duration(s.duration_seconds) : '—'}</td>
+                              <td>{deviceNameById.get(s.device_id) ?? s.device_id}</td>
+                              <td className="muted">{s.reason || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              )}
+            </section>
+          )}
+
+          {data && tab === 'Settings' && (
+            <form onSubmit={saveSettings} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div className="settings-grid">
+                <section className="settings-card">
+                  <div className="settings-card-head">
+                    <h2>Capture &amp; quality</h2>
+                    <p>Configure how frequently screenshots are captured and compressed.</p>
+                  </div>
+                  <div className="fields-grid">
+                    <label className="field">
+                      <span className="field-label">Screenshot interval (sec)</span>
+                      <input
+                        className="input tabular"
+                        type="number"
+                        name="screenshot_interval_seconds"
+                        min={30}
+                        max={3600}
+                        defaultValue={data.settings.screenshot_interval_seconds}
+                        required
+                      />
+                      <span className="field-hint">30 – 3600 seconds</span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">JPEG quality</span>
+                      <input
+                        className="input tabular"
+                        type="number"
+                        name="screenshot_quality"
+                        min={30}
+                        max={100}
+                        defaultValue={data.settings.screenshot_quality}
+                        required
+                      />
+                      <span className="field-hint">30 – 100</span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Maximum width (px)</span>
+                      <input
+                        className="input tabular"
+                        type="number"
+                        name="screenshot_max_width"
+                        min={800}
+                        max={3840}
+                        defaultValue={data.settings.screenshot_max_width}
+                        required
+                      />
+                      <span className="field-hint">800 – 3840 px</span>
+                    </label>
+                  </div>
+                </section>
+
+                <section className="settings-card">
+                  <div className="settings-card-head">
+                    <h2>Activity, sync &amp; retention</h2>
+                    <p>Control idle detection thresholds, heartbeat interval, and storage retention.</p>
+                  </div>
+                  <div className="fields-grid">
+                    <label className="field">
+                      <span className="field-label">Idle timeout (sec)</span>
+                      <input
+                        className="input tabular"
+                        type="number"
+                        name="idle_timeout_seconds"
+                        min={60}
+                        max={3600}
+                        defaultValue={data.settings.idle_timeout_seconds ?? 300}
+                        required
+                      />
+                      <span className="field-hint">60 – 3600 seconds</span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Sync interval (sec)</span>
+                      <input
+                        className="input tabular"
+                        type="number"
+                        name="sync_interval_seconds"
+                        min={15}
+                        max={1800}
+                        defaultValue={data.settings.sync_interval_seconds}
+                        required
+                      />
+                      <span className="field-hint">15 – 1800 seconds</span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Retention (days)</span>
+                      <input
+                        className="input tabular"
+                        type="number"
+                        name="retention_days"
+                        min={1}
+                        max={3650}
+                        defaultValue={data.settings.retention_days}
+                        required
+                      />
+                      <span className="field-hint">1 – 3650 days</span>
+                    </label>
+                  </div>
+                </section>
+
+                <section className="settings-card full-span">
+                  <div className="settings-card-head">
+                    <h2>Work schedule</h2>
+                    <p>Define active working hours and days for optional schedule enforcement.</p>
+                  </div>
+
+                  <div className="fields-grid three-col">
+                    <label className="field">
+                      <span className="field-label">Working hours start</span>
+                      <input
+                        className="input tabular"
+                        type="time"
+                        name="working_hours_start"
+                        defaultValue={data.settings.working_hours_start}
+                        required
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Working hours end</span>
+                      <input
+                        className="input tabular"
+                        type="time"
+                        name="working_hours_end"
+                        defaultValue={data.settings.working_hours_end}
+                        required
+                      />
+                    </label>
+                    <div className="field">
+                      <span className="field-label">Workspace timezone</span>
+                      <input className="input" type="text" value={zone} disabled readOnly />
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <span className="field-label">Working days</span>
+                    <div className="days-grid">
+                      {WEEK_DAYS.map(d => (
+                        <label key={d.id} className="day-chip">
+                          <input
+                            type="checkbox"
+                            name="working_days"
+                            value={d.id}
+                            defaultChecked={data.settings.working_days.includes(d.id)}
+                          />
+                          <span>{d.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      name="enforce_working_hours"
+                      defaultChecked={data.settings.enforce_working_hours}
+                    />
+                    <span>Enforce working hours (only permit monitoring during scheduled hours and days)</span>
+                  </label>
+                </section>
+              </div>
+
+              <div className="settings-footer">
+                <button className="btn btn-primary" disabled={busy}>
+                  {busy ? 'Saving…' : 'Save settings'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {data && tab === 'Audit log' && (
+            <section className="panel">
+              <div className="panel-header">
+                <div className="panel-title">
+                  <h2>Recent admin activity</h2>
+                  <p>Last {logs.length} administrative actions recorded in the workspace.</p>
+                </div>
+
+                <div className="toolbar">
+                  <div className="input-with-icon toolbar-grow">
+                    <Search size={15} />
+                    <input
+                      className="input"
+                      type="search"
+                      placeholder="Filter by admin, action, or target…"
+                      value={logQuery}
+                      onChange={e => setLogQuery(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {!filteredLogs.length ? (
+                <div className="empty-state">
+                  <strong>{logs.length ? 'No matching audit entries' : 'No audit entries yet'}</strong>
+                  <p>{logs.length ? 'Try adjusting your search query.' : 'Admin sign-ins, gallery views, and changes will appear here.'}</p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Timestamp</th>
+                        <th>Admin</th>
+                        <th>Action</th>
+                        <th>Target</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredLogs.map(l => {
+                        const targetUser = l.target_user_id ? userMap.get(l.target_user_id) : undefined;
+                        return (
+                          <tr key={l.id}>
+                            <td className="tabular">{stamp(l.timestamp, zone)}</td>
+                            <td>{l.admin_email}</td>
+                            <td><Badge tone="neutral">{formatActionLabel(l.action)}</Badge></td>
+                            <td>
+                              {targetUser ? (
+                                <div className="user-cell-text">
+                                  <span className="user-cell-name">{targetUser.name}</span>
+                                  <span className="user-cell-sub">{targetUser.email}</span>
+                                </div>
+                              ) : (
+                                <span className="mono muted">{l.target_user_id ?? '—'}</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </main>
+
+      {editing && (
+        <div className="overlay" onClick={() => { setEditing(null); setError(''); }}>
+          <section
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editing === 'new' ? 'Add user' : 'Edit user'}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="dialog-head">
+              <h2>{editing === 'new' ? 'Add user' : 'Edit user'}</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm"
+                onClick={() => { setEditing(null); setError(''); }}
+                aria-label="Close dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form className="dialog-form" onSubmit={saveUser}>
+              <label className="field">
+                <span className="field-label">Full name</span>
+                <input
+                  className="input"
+                  name="name"
+                  required
+                  maxLength={100}
+                  defaultValue={editing === 'new' ? '' : editing.name}
+                />
+              </label>
+
+              <label className="field">
+                <span className="field-label">Email</span>
+                <input
+                  className="input"
+                  name="email"
+                  type="email"
+                  required
+                  defaultValue={editing === 'new' ? '' : editing.email}
+                />
+              </label>
+
+              <div className="fields-grid">
+                <label className="field">
+                  <span className="field-label">Role</span>
+                  <select className="select" name="role" defaultValue={editing === 'new' ? 'employee' : editing.role}>
+                    <option value="employee">Employee</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </label>
+
+                <label className="field">
+                  <span className="field-label">Status</span>
+                  <select className="select" name="status" defaultValue={editing === 'new' ? 'active' : editing.status}>
+                    <option value="active">Active</option>
+                    <option value="suspended">Suspended</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="field">
+                <span className="field-label">
+                  {editing === 'new' ? 'Password' : 'New password (optional)'}
+                </span>
+                <input
+                  className="input"
+                  name="password"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={128}
+                  required={editing === 'new'}
+                  placeholder={editing === 'new' ? 'Minimum 12 characters' : 'Leave blank to keep current'}
+                />
+                <span className="field-hint">Must be 12–128 characters.</span>
+              </label>
+
+              {error && (
+                <div className="banner banner-error" role="alert">
+                  <span className="banner-content"><AlertCircle size={15} /> {error}</span>
+                </div>
+              )}
+
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => { setEditing(null); setError(''); }}
+                >
+                  Cancel
+                </button>
+                <button className="btn btn-primary" disabled={busy}>
+                  {busy ? 'Saving…' : 'Save user'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {previewShot && previewIndex !== null && (
+        <div className="overlay" onClick={() => setPreviewIndex(null)}>
+          <section
+            className="lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Screenshot preview"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="dialog-head">
+              <div>
+                <h2>{stamp(previewShot.captured_at, zone)}</h2>
+                <p className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>
+                  <Monitor size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                  {previewShot.device_name} · Display {previewShot.monitor}
+                  {previewShot.width && previewShot.height ? ` · ${previewShot.width}×${previewShot.height}` : ''}
+                </p>
+              </div>
+              <div className="header-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={previewIndex <= 0}
+                  onClick={() => setPreviewIndex(i => (i !== null && i > 0 ? i - 1 : i))}
+                >
+                  <ChevronLeft size={14} />
+                  <span>Prev</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={previewIndex >= shots.length - 1}
+                  onClick={() => setPreviewIndex(i => (i !== null && i < shots.length - 1 ? i + 1 : i))}
+                >
+                  <span>Next</span>
+                  <ChevronRight size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setPreviewIndex(null)}
+                >
+                  <X size={14} />
+                  <span>Close</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="lightbox-stage">
+              {previewShot.url ? (
+                <img src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
+              ) : (
+                <span className="muted">Image unavailable</span>
+              )}
+            </div>
+
+            <div className="lightbox-foot">
+              <span className="tabular">
+                Screenshot {previewIndex + 1} of {shots.length} on this page
+              </span>
+              <span className="muted">Use ← / → arrow keys to navigate, Esc to close</span>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
 }
+
 createRoot(document.getElementById('root')!).render(<App />);
