@@ -64,8 +64,11 @@ jobs:
           $manifest = "release\latest.yml"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Sky Track $tag" --notes "Windows installer for Sky Track"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release create $tag --title "Sky Track $tag" --notes "Sky Track desktop installers"
+            if ($LASTEXITCODE -ne 0) {
+              gh release view $tag 2>$null
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           }
           $assets = @($exe, $manifest)
           if (Test-Path $blockmap) { $assets += $blockmap }

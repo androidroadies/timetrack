@@ -109,6 +109,18 @@ export function SupabaseEmployeePage() {
           </form>
         )}
 
+        {state && ['denied', 'restricted', 'not-determined'].includes(state.macPermission) && (
+          <div className="mt-4 rounded-xl border border-amber-800 bg-amber-950/40 p-3.5 text-xs text-amber-200">
+            <p className="font-semibold">macOS Screen Recording permission required</p>
+            <p className="mt-1">Allow Sky Track in System Settings before checking in. macOS may ask you to reopen the app.</p>
+            <button className={`${secondaryBtn} mt-2`} onClick={() => {
+              void bridge.openScreenPermission().catch(e => setError(e instanceof Error ? e.message : 'Could not open screen permissions.'));
+            }}>
+              Enable screen recording
+            </button>
+          </div>
+        )}
+
         {state?.user && (
           <div className="mt-5 grid gap-4">
             <div className="grid grid-cols-3 gap-2.5">

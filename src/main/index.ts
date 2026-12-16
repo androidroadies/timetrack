@@ -32,6 +32,7 @@ import { SupabaseDesktopMonitor, supabaseDesktopConfig } from './supabase/deskto
 import { AppUpdaterService, createElectronUpdaterAdapter } from './updater/appUpdater';
 
 let mainWindow: BrowserWindow | null = null;
+let createWindow: (() => BrowserWindow) | null = null;
 let isQuitting = false;
 let installingUpdate = false;
 let monitoringEngineRef: MonitoringEngine | null = null;
@@ -46,6 +47,9 @@ function resolveAssetsDir(): string {
 }
 
 function showOrFocusWindow(): void {
+  if ((!mainWindow || mainWindow.isDestroyed()) && createWindow) {
+    mainWindow = createWindow();
+  }
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -102,6 +106,10 @@ function createMainWindow(
     }
   });
 
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
   if (devServerUrl) {
     void win.loadURL(devServerUrl);
   } else {
@@ -153,6 +161,13 @@ async function bootstrap(): Promise<void> {
       return monitor.login(email, password);
     });
     ipcMain.handle('supabase:logout', () => monitor.logout());
+    ipcMain.handle('supabase:screen-permission', async () => {
+      if (process.platform !== 'darwin') return;
+      await capture.requestMacScreenPermission();
+      if (capture.getMacScreenPermissionStatus() !== 'granted') {
+        await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+      }
+    });
     ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown) => {
       if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
         throw new Error('Invalid action.');
@@ -191,7 +206,8 @@ async function bootstrap(): Promise<void> {
     ipcMain.handle('supabase:update-state', () => appUpdater?.getState() ?? fallbackUpdateState);
     ipcMain.handle('supabase:update-check', () => appUpdater?.checkForUpdates() ?? fallbackUpdateState);
     ipcMain.handle('supabase:update-apply', () => appUpdater?.applyUpdate() ?? fallbackUpdateState);
-    mainWindow = createMainWindow(assetsDir, settingsStore, true);
+    createWindow = () => createMainWindow(assetsDir, settingsStore, true);
+    mainWindow = createWindow();
     if (app.isPackaged && appUpdater) {
       const updaterRef = appUpdater;
       mainWindow.once('ready-to-show', () => {
@@ -294,7 +310,8 @@ async function bootstrap(): Promise<void> {
     driveClient,
   });
 
-  mainWindow = createMainWindow(assetsDir, settingsStore);
+  createWindow = () => createMainWindow(assetsDir, settingsStore);
+  mainWindow = createWindow();
 
   const trayManager = new TrayManager(assetsDir, {
     onShowWindow: () => showOrFocusWindow(),
@@ -302,10 +319,7 @@ async function bootstrap(): Promise<void> {
     onPause: () => void monitoringEngine.pauseMonitoring().catch(() => undefined),
     onResume: () => void monitoringEngine.resumeMonitoring().catch(() => undefined),
     onStop: () => void monitoringEngine.stopMonitoring().catch(() => undefined),
-    onQuit: () => {
-      isQuitting = true;
-      app.quit();
-    },
+    onQuit: () => app.quit(),
   });
   trayManager.init(monitoringEngine.getRuntimeState());
   trayManagerRef = trayManager;
@@ -367,7 +381,7 @@ app.on('before-quit', async (event) => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && isQuitting) {
+  if (process.platform !== 'darwin') {
     app.quit();
   }
 });

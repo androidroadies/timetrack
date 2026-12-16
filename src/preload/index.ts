@@ -70,6 +70,7 @@ const supabaseDesktop: SupabaseDesktopApi = {
   login: (email, password) => ipcRenderer.invoke('supabase:login', email, password),
   logout: () => ipcRenderer.invoke('supabase:logout'),
   control: (action, consent) => ipcRenderer.invoke('supabase:control', action, consent),
+  openScreenPermission: () => ipcRenderer.invoke('supabase:screen-permission'),
   getUpdateState: () => ipcRenderer.invoke('supabase:update-state'),
   checkForUpdate: () => ipcRenderer.invoke('supabase:update-check'),
   applyUpdate: () => ipcRenderer.invoke('supabase:update-apply'),

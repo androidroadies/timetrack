@@ -1,5 +1,5 @@
 export const APP_NAME = 'Sky Track';
-export const APP_VERSION = '1.0.3';
+export const APP_VERSION = '1.0.4';
 
 export const DEFAULT_ROOT_FOLDER_ID = '18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM';
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata';

@@ -35,6 +35,7 @@ nsis:
 mac:
   category: public.app-category.productivity
   icon: assets/icon.png
+  artifactName: Sky-Track-${version}-${arch}.${ext}
   hardenedRuntime: true
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
@@ -44,15 +45,12 @@ mac:
       arch:
         - x64
         - arm64
+    - target: zip
+      arch:
+        - x64
+        - arm64
   extendInfo:
     NSScreenCaptureUsageDescription: "Employee Monitor requires Screen Recording permission to capture authorized periodic screenshots during active monitoring sessions."
     LSUIElement: false
 dmg:
   title: "${productName} ${version}"
-  contents:
-    - x: 130
-      y: 220
-    - x: 410
-      y: 220
-      type: link
-      path: /Applications

@@ -34,6 +34,7 @@ export type SupabaseDesktopApi = {
   login(email: string, password: string): Promise<SupabaseDesktopState>;
   logout(): Promise<SupabaseDesktopState>;
   control(action: 'start' | 'pause' | 'resume' | 'stop', consent?: boolean): Promise<SupabaseDesktopState>;
+  openScreenPermission(): Promise<void>;
   getUpdateState(): Promise<AppUpdateState>;
   checkForUpdate(): Promise<AppUpdateState>;
   applyUpdate(): Promise<AppUpdateState>;

@@ -17,6 +17,17 @@ export class ScreenshotCaptureService {
     return systemPreferences.getMediaAccessStatus('screen');
   }
 
+  async requestMacScreenPermission(): Promise<void> {
+    if (process.platform !== 'darwin' || this.getMacScreenPermissionStatus() !== 'not-determined') return;
+    // macOS prompts for Screen Recording when an application first requests screen sources.
+    try {
+      await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    } catch (error) {
+      if (this.getMacScreenPermissionStatus() === 'granted') throw error;
+      // The caller can open System Settings if the request was denied.
+    }
+  }
+
   async listVisibleWindowTitles(): Promise<string[]> {
     if (process.platform === 'darwin' && this.getMacScreenPermissionStatus() === 'denied') {
       return [];
