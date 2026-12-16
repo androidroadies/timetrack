@@ -1,0 +1,166 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SupabaseDesktopMonitor } from '../src/main/supabase/desktopMonitor';
+import { CryptoService, type SafeStorageAdapter } from '../src/main/security/cryptoService';
+import type { ScreenshotCaptureService } from '../src/main/screenshot/captureService';
+import type { SensitiveAppGuard } from '../src/main/screenshot/sensitiveAppGuard';
+
+const mockSafe: SafeStorageAdapter = {
+  isEncryptionAvailable: () => true,
+  encryptString: (p) => Buffer.from(p, 'utf8'),
+  decryptString: (b) => b.toString('utf8'),
+};
+
+const tempDirs: string[] = [];
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'em-supa-monitor-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe('SupabaseDesktopMonitor per-minute active audit events', () => {
+  const originalEnv = { ...process.env };
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T10:00:10.000Z'));
+    process.env.SUPABASE_URL = 'https://example.supabase.co';
+    process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test';
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    process.env = { ...originalEnv };
+    globalThis.fetch = originalFetch;
+    while (tempDirs.length > 0) {
+      await fs.promises.rm(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('queues one active event per active minute when mouse/keyboard input occurs and omits idle minutes', async () => {
+    const dir = await makeTempDir();
+    const syncCalls: Array<Record<string, unknown>> = [];
+
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (body.action === 'desktop_login') {
+        return new Response(
+          JSON.stringify({
+            token: 'a'.repeat(64),
+            expires: new Date(Date.now() + 12 * 3600_000).toISOString(),
+            user: { user_id: 'emp-1', name: 'Alice', email: 'alice@example.com' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (body.action === 'desktop_settings') {
+        return new Response(
+          JSON.stringify({
+            settings: {
+              screenshot_interval_seconds: 3600,
+              idle_timeout_seconds: 60,
+              screenshot_quality: 75,
+              screenshot_max_width: 1920,
+              sync_interval_seconds: 60,
+              timezone: 'UTC',
+              enforce_working_hours: false,
+              working_hours_start: '09:00',
+              working_hours_end: '18:00',
+              working_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+              sensitive_app_exclusions: [],
+              local_queue_max_mb: 500,
+              local_queue_retention_days: 7,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (body.action === 'desktop_sync') {
+        syncCalls.push(body);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    let idleSeconds = 0;
+    const monitor = new SupabaseDesktopMonitor({
+      dir,
+      crypto: new CryptoService(dir, mockSafe),
+      device: {
+        device_id: 'DEV-1',
+        device_name: 'Alice-PC',
+        os: 'Windows 11',
+        platform: 'win32',
+      },
+      capture: {
+        getMacScreenPermissionStatus: () => 'not-applicable',
+        captureAllMonitors: async () => [],
+      } as unknown as ScreenshotCaptureService,
+      guard: {
+        check: async () => ({ excluded: false }),
+      } as unknown as SensitiveAppGuard,
+      getIdleSeconds: () => idleSeconds,
+    });
+
+    await monitor.login('alice@example.com', 'supersecret123');
+    syncCalls.length = 0;
+
+    // Check in at 10:00:10 -> no active event for 10:00 (already check_in)
+    await monitor.control('start', true);
+    expect(syncCalls.at(-1)?.activeEvents).toEqual([]);
+
+    // Active mouse movement in 10:01 (multiple ticks in same minute -> single 10:01 event)
+    vi.setSystemTime(new Date('2026-12-16T10:01:05.000Z'));
+    idleSeconds = 0;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+
+    vi.setSystemTime(new Date('2026-12-16T10:01:30.000Z'));
+    idleSeconds = 0;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+
+    // Sync runs at 10:01:30 (because nextSync from 10:00:10 + 60s = 10:01:10 <= 10:01:30)
+    const syncAfterMin1 = syncCalls.at(-1);
+    expect(syncAfterMin1?.activeEvents).toEqual([
+      { minute: '2026-12-16T10:01', timestamp: '2026-12-16T10:01:05.000Z' },
+    ]);
+
+    // Stop moving mouse at 10:01:30 -> by 10:02:30 osIdle reaches 60 -> goes idle without emitting 10:02 activeEvent
+    vi.setSystemTime(new Date('2026-12-16T10:02:00.000Z'));
+    idleSeconds = 30;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+
+    vi.setSystemTime(new Date('2026-12-16T10:02:30.000Z'));
+    idleSeconds = 60;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+
+    const syncAtIdle = syncCalls.at(-1);
+    expect(syncAtIdle?.isIdle).toBe(true);
+    expect(syncAtIdle?.activeEvents).toEqual([]);
+
+    // Resume mouse movement at 10:03:10 -> activity_resumed handles 10:03 without duplicate activeEvent
+    vi.setSystemTime(new Date('2026-12-16T10:03:10.000Z'));
+    idleSeconds = 0;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+    expect(syncCalls.at(-1)?.isIdle).toBe(false);
+    expect(syncCalls.at(-1)?.activeEvents).toEqual([]);
+
+    // Continue active mouse movement at 10:04:15 -> emits 10:04 activeEvent
+    vi.setSystemTime(new Date('2026-12-16T10:04:15.000Z'));
+    idleSeconds = 0;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+    expect(syncCalls.at(-1)?.activeEvents).toEqual([
+      { minute: '2026-12-16T10:04', timestamp: '2026-12-16T10:04:15.000Z' },
+    ]);
+
+    await monitor.shutdown();
+  });
+});

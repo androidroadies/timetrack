@@ -188,11 +188,15 @@ async function handle(req: Request) {
         manual_pause_seconds: count(body.manualPauseSeconds),
         system_pause_seconds: count(body.systemPauseSeconds), screenshots_count: count(body.screenshotsCount),
         updated_at: new Date().toISOString() }
-      const prevDevice = checked(await db.from('device_status').select('status').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
+      const prevDevice = checked(await db.from('device_status').select('status,is_idle,active_input_seconds,last_input_at').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
       checked(await db.from('daily_activities').upsert(activity))
+      const auditRows: Array<{
+        id: string; timestamp: string; user_id: string;
+        device_id: string; device_name: string; action: string; details: string;
+      }> = []
+      const transitionMinutes = new Set<string>()
       if (Array.isArray(body.segments) && body.segments.length <= 100) {
         const segments = []
-        const auditRows = []
         for (const segment of body.segments) {
           if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system','idle'].includes(segment.type) ||
             !Number.isFinite(Date.parse(segment.start_at)) || (segment.end_at && !Number.isFinite(Date.parse(segment.end_at)))) fail(400, 'Invalid segment')
@@ -203,6 +207,9 @@ async function handle(req: Request) {
           segments.push(normalized)
           const mapped = mapSegmentAudit(normalized)
           if (mapped) {
+            if (mapped.action === 'check_in' || mapped.action === 'activity_resumed') {
+              transitionMinutes.add(new Date(normalized.start_at).toISOString().slice(0, 16))
+            }
             auditRows.push({
               id: segmentId + ':start',
               timestamp: normalized.start_at,
@@ -215,8 +222,48 @@ async function handle(req: Request) {
           }
         }
         if (segments.length) checked(await db.from('time_segments').upsert(segments))
-        if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
       }
+      if (Array.isArray(body.activeEvents)) {
+        if (body.activeEvents.length > 120) fail(400, 'Too many active events')
+        for (const ev of body.activeEvents) {
+          if (!ev || typeof ev !== 'object' ||
+            typeof ev.minute !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(ev.minute) ||
+            typeof ev.timestamp !== 'string' || ev.timestamp.length > 40 || !Number.isFinite(Date.parse(ev.timestamp))) {
+            fail(400, 'Invalid active event')
+          }
+          if (transitionMinutes.has(ev.minute)) continue
+          auditRows.push({
+            id: await digest(user.user_id + ':' + deviceId + ':active:' + ev.minute),
+            timestamp: new Date(ev.timestamp).toISOString(),
+            user_id: user.user_id,
+            device_id: deviceId,
+            device_name: deviceName,
+            action: 'employee_active',
+            details: 'Mouse/keyboard activity detected',
+          })
+        }
+      } else if (status === 'monitoring' && body.isIdle !== true && prevDevice?.status === 'monitoring' && prevDevice?.is_idle !== true) {
+        const nowMs = Date.now()
+        const minuteKey = new Date(nowMs).toISOString().slice(0, 16)
+        const lastInputMs = lastInputAt ? Date.parse(lastInputAt) : NaN
+        const prevInputMs = prevDevice.last_input_at ? Date.parse(prevDevice.last_input_at) : NaN
+        const inputDetected =
+          activity.active_input_seconds > (prevDevice.active_input_seconds ?? 0) ||
+          (Number.isFinite(lastInputMs) &&
+            (Number.isFinite(prevInputMs) ? lastInputMs > prevInputMs : nowMs - lastInputMs < 60000))
+        if (inputDetected && !transitionMinutes.has(minuteKey)) {
+          auditRows.push({
+            id: await digest(user.user_id + ':' + deviceId + ':active:' + minuteKey),
+            timestamp: new Date(nowMs).toISOString(),
+            user_id: user.user_id,
+            device_id: deviceId,
+            device_name: deviceName,
+            action: 'employee_active',
+            details: 'Mouse/keyboard activity detected',
+          })
+        }
+      }
+      if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
       if (prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
         await employeeAudit({
           user_id: user.user_id, device_id: deviceId, device_name: deviceName,
@@ -342,7 +389,7 @@ async function handle(req: Request) {
     await audit(admin, 'update_settings')
     return { ok: true }
   }
-  if (action === 'logs') return { logs: checked(await db.from('employee_audit_logs').select('*').order('timestamp', { ascending: false }).limit(200)) }
+  if (action === 'logs') return { logs: checked(await db.from('employee_audit_logs').select('*').order('timestamp', { ascending: false }).limit(500)) }
   fail(400, 'Unknown action')
 }
 

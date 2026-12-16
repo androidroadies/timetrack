@@ -177,7 +177,7 @@ function formatActionLabel(action: string) {
 }
 
 function auditActionTone(action: string): BadgeTone {
-  if (action === 'check_in' || action === 'activity_resumed') return 'positive';
+  if (action === 'check_in' || action === 'activity_resumed' || action === 'employee_active') return 'positive';
   if (action === 'idle_started') return 'warning';
   if (action === 'sign_in') return 'accent';
   return 'neutral';
@@ -211,6 +211,7 @@ function App() {
   const [userRoleFilter, setUserRoleFilter] = useState('all');
   const [userStatusFilter, setUserStatusFilter] = useState('all');
   const [logQuery, setLogQuery] = useState('');
+  const [logActionFilter, setLogActionFilter] = useState('all');
 
   // Gallery state
   const [selected, setSelected] = useState('');
@@ -454,8 +455,9 @@ function App() {
 
   const filteredLogs = useMemo(() => {
     const q = logQuery.trim().toLowerCase();
-    if (!q) return logs;
     return logs.filter(l => {
+      if (logActionFilter !== 'all' && l.action !== logActionFilter) return false;
+      if (!q) return true;
       const emp = userMap.get(l.user_id);
       return (
         l.user_id.toLowerCase().includes(q) ||
@@ -466,7 +468,7 @@ function App() {
         (emp?.email ?? '').toLowerCase().includes(q)
       );
     });
-  }, [logs, logQuery, userMap]);
+  }, [logs, logQuery, logActionFilter, userMap]);
 
   const deviceNameById = useMemo(
     () => new Map(devices.map(d => [d.device_id, d.device_name])),
@@ -1406,7 +1408,7 @@ function App() {
               <div className="panel-header">
                 <div className="panel-title">
                   <h2>Employee audit</h2>
-                  <p>Last {logs.length} employee sign-ins, check-ins, idle events, and check-outs.</p>
+                  <p>Last {logs.length} employee sign-ins, check-ins, active mouse/keyboard checks, idle events, and check-outs.</p>
                 </div>
 
                 <div className="toolbar">
@@ -1420,13 +1422,30 @@ function App() {
                       onChange={e => setLogQuery(e.target.value)}
                     />
                   </div>
+                  <select
+                    className="select toolbar-select"
+                    aria-label="Filter audit event"
+                    value={logActionFilter}
+                    onChange={e => setLogActionFilter(e.target.value)}
+                  >
+                    <option value="all">All events</option>
+                    <option value="employee_active">Employee active</option>
+                    <option value="idle_started">Idle started</option>
+                    <option value="activity_resumed">Activity resumed</option>
+                    <option value="check_in">Check in</option>
+                    <option value="check_out">Check out</option>
+                    <option value="sign_in">Sign in</option>
+                    <option value="sign_out">Sign out</option>
+                    <option value="manual_pause">Manual pause</option>
+                    <option value="system_pause">System pause</option>
+                  </select>
                 </div>
               </div>
 
               {!filteredLogs.length ? (
                 <div className="empty-state">
                   <strong>{logs.length ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
-                  <p>{logs.length ? 'Try adjusting your search query.' : 'Employee sign-ins, check-ins, idle periods, and check-outs will appear here.'}</p>
+                  <p>{logs.length ? 'Try adjusting your search or event filter.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
                 </div>
               ) : (
                 <div className="table-wrap">

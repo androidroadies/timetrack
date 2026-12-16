@@ -39,6 +39,9 @@ export class SupabaseDesktopMonitor {
   private consent = true;
   private isIdle = false;
   private accessRevoked = false;
+  private lastActiveAuditMinute: string | null = null;
+  private lastActiveTransitionMs = 0;
+  private pendingActiveEvents: Array<{ minute: string; timestamp: string }> = [];
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
@@ -80,6 +83,9 @@ export class SupabaseDesktopMonitor {
     this.session = session; this.queue = queue; this.activity = activity;
     await activity.loadOrCreateToday(session.user.user_id, this.settings.timezone);
     this.isIdle = false;
+    this.lastActiveAuditMinute = null;
+    this.lastActiveTransitionMs = 0;
+    this.pendingActiveEvents = [];
     this.message = 'Ready to check in.';
     this.startTimer();
     await this.tick();
@@ -150,19 +156,39 @@ export class SupabaseDesktopMonitor {
         ? Math.min(5, Math.max(0, Math.round((nowMs - this.lastInputSampleAt) / 1000)))
         : 1;
       this.lastInputSampleAt = nowMs;
+      const inputAtMs = nowMs - osIdle * 1000;
+      const inputAtIso = new Date(inputAtMs).toISOString();
       if (osIdle <= 2 && elapsedSec > 0) {
-        activity.recordInputActivity(elapsedSec, new Date(nowMs - osIdle * 1000).toISOString());
+        activity.recordInputActivity(elapsedSec, inputAtIso);
+      } else if (osIdle < threshold) {
+        const prevInputAt = activity.getSnapshot(nowMs)?.last_input_at;
+        const prevInputMs = prevInputAt ? Date.parse(prevInputAt) : 0;
+        if (inputAtMs - prevInputMs >= 2000) {
+          activity.recordInputActivity(1, inputAtIso);
+        }
       }
       if (!this.isIdle && osIdle >= threshold) {
         this.isIdle = true;
         this.message = 'Idle (no mouse/keyboard activity).';
-        await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(nowMs - osIdle * 1000));
+        await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(inputAtMs));
         this.nextSync = 0;
       } else if (this.isIdle && osIdle < threshold) {
         this.isIdle = false;
         this.message = 'Checked in.';
-        await activity.openSegment(session.user.user_id, zone, 'monitoring', 'activity_resumed');
+        const resumedAt = new Date(nowMs);
+        this.lastActiveAuditMinute = resumedAt.toISOString().slice(0, 16);
+        this.lastActiveTransitionMs = nowMs;
+        await activity.openSegment(session.user.user_id, zone, 'monitoring', 'activity_resumed', resumedAt);
         this.nextSync = 0;
+      } else if (!this.isIdle && osIdle < Math.min(60, threshold)) {
+        const inputMinute = inputAtIso.slice(0, 16);
+        if (inputMinute !== this.lastActiveAuditMinute && inputAtMs - this.lastActiveTransitionMs >= 2000) {
+          this.lastActiveAuditMinute = inputMinute;
+          this.pendingActiveEvents.push({ minute: inputMinute, timestamp: inputAtIso });
+          if (this.pendingActiveEvents.length > 120) {
+            this.pendingActiveEvents.splice(0, this.pendingActiveEvents.length - 120);
+          }
+        }
       }
     } else {
       this.lastInputSampleAt = 0;
@@ -220,6 +246,7 @@ export class SupabaseDesktopMonitor {
             ? seg.duration_seconds
             : Math.max(0, Math.floor((syncNowMs - Date.parse(seg.start_at)) / 1000)),
         }));
+        const activeEventsToSend = this.pendingActiveEvents.slice(0, 120);
         await this.request('desktop_sync', { ...identity, localDate: snap.date, timezone: zone, status: this.status,
           isIdle: this.status === 'monitoring' && this.isIdle,
           monitoredSeconds: snap.monitored_seconds, idleSeconds: snap.idle_seconds ?? 0,
@@ -227,7 +254,10 @@ export class SupabaseDesktopMonitor {
           lastInputAt: snap.last_input_at ?? null,
           manualPauseSeconds: snap.manual_pause_seconds,
           systemPauseSeconds: snap.system_pause_seconds, screenshotsCount: snap.screenshots_count,
-          segments });
+          segments, activeEvents: activeEventsToSend });
+        if (activeEventsToSend.length > 0) {
+          this.pendingActiveEvents.splice(0, activeEventsToSend.length);
+        }
       }
       if (this.status === 'monitoring') {
         this.message = this.isIdle ? 'Idle (no mouse/keyboard activity).' : 'Checked in.';
@@ -257,12 +287,18 @@ export class SupabaseDesktopMonitor {
       const permission = this.deps.capture.getMacScreenPermissionStatus();
       if (permission === 'denied' || permission === 'restricted') throw new Error('Enable screen recording permission first.');
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
+      const startedAt = new Date();
       this.consent = true; this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
-      await this.activity.openSegment(id, zone, 'monitoring', 'user_started');
+      this.lastActiveAuditMinute = startedAt.toISOString().slice(0, 16);
+      this.lastActiveTransitionMs = startedAt.getTime();
+      await this.activity.openSegment(id, zone, 'monitoring', 'user_started', startedAt);
     } else if (action === 'resume' && this.status !== 'idle') {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
+      const resumedAt = new Date();
       this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
-      await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed');
+      this.lastActiveAuditMinute = resumedAt.toISOString().slice(0, 16);
+      this.lastActiveTransitionMs = resumedAt.getTime();
+      await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed', resumedAt);
     } else if (action === 'pause' && previous === 'monitoring') {
       this.isIdle = false;
       await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused');
@@ -299,6 +335,7 @@ export class SupabaseDesktopMonitor {
       }).catch(() => undefined);
     }
     this.session = null; this.activity = null; this.queue = null;
+    this.lastActiveAuditMinute = null; this.lastActiveTransitionMs = 0; this.pendingActiveEvents = [];
     if (this.timer) clearInterval(this.timer);
     this.timer = null; this.message = 'Signed out.';
     return this.state();
@@ -315,6 +352,7 @@ export class SupabaseDesktopMonitor {
       await this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
       this.nextSync = 0; await this.tick();
     }
+    this.lastActiveAuditMinute = null; this.lastActiveTransitionMs = 0; this.pendingActiveEvents = [];
   }
   trayState(): MonitorRuntimeState {
     const s = this.state();
