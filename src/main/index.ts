@@ -158,30 +158,44 @@ async function bootstrap(): Promise<void> {
         throw new Error('Invalid action.');
       return monitor.control(action, consent === true);
     });
-    const updaterAdapter = await createElectronUpdaterAdapter();
-    const appUpdater = new AppUpdaterService({
+    let appUpdater: AppUpdaterService | null = null;
+    try {
+      const updaterAdapter = await createElectronUpdaterAdapter();
+      appUpdater = new AppUpdaterService({
+        currentVersion: app.getVersion(),
+        isPackaged: app.isPackaged,
+        adapter: updaterAdapter,
+        beforeInstall: async () => {
+          isQuitting = true;
+          installingUpdate = true;
+          await monitor.shutdown().catch(() => undefined);
+          trayManagerRef?.destroy();
+        },
+        onStateChange: (state) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('supabase:update-changed', state);
+          }
+        },
+      });
+    } catch (err) {
+      console.error('Updater initialization failed:', err);
+    }
+    const fallbackUpdateState = {
       currentVersion: app.getVersion(),
-      isPackaged: app.isPackaged,
-      adapter: updaterAdapter,
-      beforeInstall: async () => {
-        isQuitting = true;
-        installingUpdate = true;
-        await monitor.shutdown().catch(() => undefined);
-        trayManagerRef?.destroy();
-      },
-      onStateChange: (state) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('supabase:update-changed', state);
-        }
-      },
-    });
-    ipcMain.handle('supabase:update-state', () => appUpdater.getState());
-    ipcMain.handle('supabase:update-check', () => appUpdater.checkForUpdates());
-    ipcMain.handle('supabase:update-apply', () => appUpdater.applyUpdate());
+      status: 'error' as const,
+      availableVersion: null,
+      progressPercent: null,
+      message: 'Updater unavailable in this session.',
+      canCheck: false,
+    };
+    ipcMain.handle('supabase:update-state', () => appUpdater?.getState() ?? fallbackUpdateState);
+    ipcMain.handle('supabase:update-check', () => appUpdater?.checkForUpdates() ?? fallbackUpdateState);
+    ipcMain.handle('supabase:update-apply', () => appUpdater?.applyUpdate() ?? fallbackUpdateState);
     mainWindow = createMainWindow(assetsDir, settingsStore, true);
-    if (app.isPackaged) {
+    if (app.isPackaged && appUpdater) {
+      const updaterRef = appUpdater;
       mainWindow.once('ready-to-show', () => {
-        void appUpdater.checkForUpdates();
+        void updaterRef.checkForUpdates();
       });
     }
     const tray = new TrayManager(assetsDir, {

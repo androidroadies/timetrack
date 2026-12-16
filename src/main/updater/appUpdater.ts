@@ -223,8 +223,15 @@ export class AppUpdaterService {
 }
 
 export async function createElectronUpdaterAdapter(): Promise<UpdaterAdapter> {
-  const { autoUpdater } = await import('electron-updater');
-  return autoUpdater as unknown as UpdaterAdapter;
+  const mod = (await import('electron-updater')) as {
+    autoUpdater?: UpdaterAdapter;
+    default?: { autoUpdater?: UpdaterAdapter };
+  };
+  const updater = mod.autoUpdater ?? mod.default?.autoUpdater;
+  if (!updater) {
+    throw new Error('electron-updater autoUpdater export not found.');
+  }
+  return updater;
 }
 
 function sanitizeUpdaterError(error: unknown): string {
