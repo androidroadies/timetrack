@@ -1,4 +1,4 @@
-export const APP_NAME = 'Employee Monitor';
+export const APP_NAME = 'Sky Track';
 export const APP_VERSION = '1.0.0';
 
 export const DEFAULT_ROOT_FOLDER_ID = '18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM';

@@ -52,12 +52,18 @@ function showOrFocusWindow(): void {
   mainWindow.focus();
 }
 
-function createMainWindow(assetsDir: string, settingsStore: SettingsStore): BrowserWindow {
+function createMainWindow(
+  assetsDir: string,
+  settingsStore: SettingsStore,
+  compact = false,
+): BrowserWindow {
   const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 980,
-    minHeight: 680,
+    width: compact ? 440 : 1280,
+    height: compact ? 610 : 820,
+    minWidth: compact ? 380 : 980,
+    minHeight: compact ? 500 : 680,
+    backgroundColor: '#000000',
+    autoHideMenuBar: compact,
     title: APP_NAME,
     icon: path.join(assetsDir, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     show: false,
@@ -71,6 +77,10 @@ function createMainWindow(assetsDir: string, settingsStore: SettingsStore): Brow
       webviewTag: false,
     },
   });
+
+  if (compact) {
+    win.removeMenu();
+  }
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
 
@@ -168,7 +178,7 @@ async function bootstrap(): Promise<void> {
     ipcMain.handle('supabase:update-state', () => appUpdater.getState());
     ipcMain.handle('supabase:update-check', () => appUpdater.checkForUpdates());
     ipcMain.handle('supabase:update-apply', () => appUpdater.applyUpdate());
-    mainWindow = createMainWindow(assetsDir, settingsStore);
+    mainWindow = createMainWindow(assetsDir, settingsStore, true);
     if (app.isPackaged) {
       mainWindow.once('ready-to-show', () => {
         void appUpdater.checkForUpdates();
