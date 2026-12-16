@@ -35,8 +35,11 @@ jobs:
       - name: Verify installer archive
         shell: pwsh
         run: |
-          $exe = "release\Employee Monitor Setup 1.0.0.exe"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $exe = "release\Employee-Monitor-Setup-$version.exe"
+          $manifest = "release\latest.yml"
           if (-not (Test-Path $exe)) { throw "Installer not found: $exe" }
+          if (-not (Test-Path $manifest)) { throw "Update manifest not found: $manifest" }
           $out = & 7z t $exe 2>&1 | Out-String
           Write-Output $out
           if ($LASTEXITCODE -gt 1 -or $out -match "Sub items Errors|CRC Failed|Data Error") {
@@ -45,17 +48,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: employee-monitor-windows-installer
-          path: release/Employee Monitor Setup 1.0.0.exe
+          path: |
+            release/Employee-Monitor-Setup-*.exe
+            release/Employee-Monitor-Setup-*.exe.blockmap
+            release/latest.yml
       - name: Publish GitHub Release asset
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v1.0.0"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          $exe = "release\Employee-Monitor-Setup-$version.exe"
+          $blockmap = "$exe.blockmap"
+          $manifest = "release\latest.yml"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Employee Monitor v1.0.0" --notes "Windows installer for TimeTrack"
+            gh release create $tag --title "Employee Monitor $tag" --notes "Windows installer for TimeTrack"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          gh release upload $tag "release/Employee Monitor Setup 1.0.0.exe" --clobber
+          $assets = @($exe, $manifest)
+          if (Test-Path $blockmap) { $assets += $blockmap }
+          gh release upload $tag @assets --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

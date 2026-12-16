@@ -13,6 +13,10 @@ files:
   - "!**/*.map"
 asar: true
 compression: normal
+publish:
+  provider: github
+  owner: androidroadies
+  repo: timetrack
 win:
   target:
     - target: nsis
@@ -20,6 +24,7 @@ win:
         - x64
   icon: assets/icon.ico
 nsis:
+  artifactName: Employee-Monitor-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

@@ -1,3 +1,21 @@
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'up_to_date'
+  | 'error';
+
+export type AppUpdateState = {
+  currentVersion: string;
+  status: AppUpdateStatus;
+  availableVersion: string | null;
+  progressPercent: number | null;
+  message: string;
+  canCheck: boolean;
+};
+
 export type SupabaseDesktopState = {
   enabled: boolean;
   user: { name: string; email: string } | null;
@@ -16,4 +34,8 @@ export type SupabaseDesktopApi = {
   login(email: string, password: string): Promise<SupabaseDesktopState>;
   logout(): Promise<SupabaseDesktopState>;
   control(action: 'start' | 'pause' | 'resume' | 'stop', consent?: boolean): Promise<SupabaseDesktopState>;
+  getUpdateState(): Promise<AppUpdateState>;
+  checkForUpdate(): Promise<AppUpdateState>;
+  applyUpdate(): Promise<AppUpdateState>;
+  onUpdateState(listener: (state: AppUpdateState) => void): () => void;
 };

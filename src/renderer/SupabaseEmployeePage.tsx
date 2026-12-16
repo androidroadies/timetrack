@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
+import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
 
@@ -12,15 +12,19 @@ function formatDuration(totalSeconds: number) {
 
 export function SupabaseEmployeePage() {
   const [state, setState] = useState<SupabaseDesktopState | null>(null);
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
 
   useEffect(() => {
     let live = true;
     const refresh = () => void bridge.state().then(s => { if (live) setState(s); }).catch(() => undefined);
     refresh();
     const timer = setInterval(refresh, 1000);
-    return () => { live = false; clearInterval(timer); };
+    void bridge.getUpdateState().then(u => { if (live) setUpdateState(u); }).catch(() => undefined);
+    const unsubscribe = bridge.onUpdateState(u => { if (live) setUpdateState(u); });
+    return () => { live = false; clearInterval(timer); unsubscribe(); };
   }, []);
 
   async function run(fn: () => Promise<SupabaseDesktopState>) {
@@ -29,6 +33,13 @@ export function SupabaseEmployeePage() {
     try { setState(await fn()); }
     catch (e) { setError(e instanceof Error ? e.message : 'Request failed'); }
     finally { setBusy(false); }
+  }
+
+  async function runUpdateAction(fn: () => Promise<AppUpdateState>) {
+    setUpdateBusy(true);
+    try { setUpdateState(await fn()); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Update request failed'); }
+    finally { setUpdateBusy(false); }
   }
 
   function login(e: FormEvent<HTMLFormElement>) {
@@ -127,6 +138,66 @@ export function SupabaseEmployeePage() {
                 Logout
               </button>
             </div>
+          </div>
+        )}
+
+        {updateState && (
+          <div className={`mt-6 rounded-xl border p-4 ${
+            updateState.status === 'available' || updateState.status === 'downloaded'
+              ? 'border-emerald-200 bg-emerald-50'
+              : 'border-slate-200 bg-slate-50'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-700">
+                  App version v{updateState.currentVersion}
+                </p>
+                <p className={`mt-0.5 text-xs ${
+                  updateState.status === 'error'
+                    ? 'text-red-700'
+                    : updateState.status === 'available' || updateState.status === 'downloaded'
+                      ? 'font-medium text-emerald-800'
+                      : 'text-slate-500'
+                }`}>
+                  {updateState.message}
+                </p>
+              </div>
+              {updateState.status === 'available' || updateState.status === 'downloaded' ? (
+                <button
+                  type="button"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                  disabled={updateBusy}
+                  onClick={() => void runUpdateAction(() => bridge.applyUpdate())}
+                >
+                  {updateState.status === 'downloaded'
+                    ? 'Restart & Update'
+                    : updateState.availableVersion
+                      ? `Update to v${updateState.availableVersion}`
+                      : 'Update'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  disabled={updateBusy || updateState.status === 'checking' || updateState.status === 'downloading'}
+                  onClick={() => void runUpdateAction(() => bridge.checkForUpdate())}
+                >
+                  {updateState.status === 'downloading'
+                    ? `Updating… ${updateState.progressPercent ?? 0}%`
+                    : updateState.status === 'checking'
+                      ? 'Checking…'
+                      : 'Check for updates'}
+                </button>
+              )}
+            </div>
+            {updateState.status === 'downloading' && updateState.progressPercent !== null && (
+              <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className="h-full bg-indigo-600 transition-all"
+                  style={{ width: `${updateState.progressPercent}%` }}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

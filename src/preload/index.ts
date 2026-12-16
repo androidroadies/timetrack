@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from '@shared/constants';
 import type { ElectronDesktopAPI } from '@shared/ipcApi';
-import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
+import type { AppUpdateState, SupabaseDesktopApi } from '@shared/supabaseDesktop';
 import type {
   MonitorRuntimeState,
 } from '@shared/types';
@@ -70,5 +70,17 @@ const supabaseDesktop: SupabaseDesktopApi = {
   login: (email, password) => ipcRenderer.invoke('supabase:login', email, password),
   logout: () => ipcRenderer.invoke('supabase:logout'),
   control: (action, consent) => ipcRenderer.invoke('supabase:control', action, consent),
+  getUpdateState: () => ipcRenderer.invoke('supabase:update-state'),
+  checkForUpdate: () => ipcRenderer.invoke('supabase:update-check'),
+  applyUpdate: () => ipcRenderer.invoke('supabase:update-apply'),
+  onUpdateState: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: AppUpdateState) => {
+      listener(state);
+    };
+    ipcRenderer.on('supabase:update-changed', handler);
+    return () => {
+      ipcRenderer.removeListener('supabase:update-changed', handler);
+    };
+  },
 };
 contextBridge.exposeInMainWorld('supabaseDesktop', supabaseDesktop);

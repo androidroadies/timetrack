@@ -29,9 +29,11 @@ import { OfflineQueueService } from './storage/offlineQueue';
 import { SettingsStore } from './storage/settingsStore';
 import { TrayManager } from './tray/trayManager';
 import { SupabaseDesktopMonitor, supabaseDesktopConfig } from './supabase/desktopMonitor';
+import { AppUpdaterService, createElectronUpdaterAdapter } from './updater/appUpdater';
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
+let installingUpdate = false;
 let monitoringEngineRef: MonitoringEngine | null = null;
 let trayManagerRef: TrayManager | null = null;
 let supabaseMonitorRef: SupabaseDesktopMonitor | null = null;
@@ -146,7 +148,32 @@ async function bootstrap(): Promise<void> {
         throw new Error('Invalid action.');
       return monitor.control(action, consent === true);
     });
+    const updaterAdapter = await createElectronUpdaterAdapter();
+    const appUpdater = new AppUpdaterService({
+      currentVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      adapter: updaterAdapter,
+      beforeInstall: async () => {
+        isQuitting = true;
+        installingUpdate = true;
+        await monitor.shutdown().catch(() => undefined);
+        trayManagerRef?.destroy();
+      },
+      onStateChange: (state) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('supabase:update-changed', state);
+        }
+      },
+    });
+    ipcMain.handle('supabase:update-state', () => appUpdater.getState());
+    ipcMain.handle('supabase:update-check', () => appUpdater.checkForUpdates());
+    ipcMain.handle('supabase:update-apply', () => appUpdater.applyUpdate());
     mainWindow = createMainWindow(assetsDir, settingsStore);
+    if (app.isPackaged) {
+      mainWindow.once('ready-to-show', () => {
+        void appUpdater.checkForUpdates();
+      });
+    }
     const tray = new TrayManager(assetsDir, {
       onShowWindow: showOrFocusWindow,
       onStart: () => void monitor.control('start').catch(() => undefined),
@@ -294,6 +321,9 @@ async function bootstrap(): Promise<void> {
 }
 
 app.on('before-quit', async (event) => {
+  if (installingUpdate) {
+    return;
+  }
   if (!isQuitting) {
     isQuitting = true;
     if (supabaseMonitorRef) {
