@@ -1,5 +1,5 @@
 export const APP_NAME = 'Sky Track';
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
 
 export const DEFAULT_ROOT_FOLDER_ID = '18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM';
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
@@ -61,7 +61,7 @@ export const DEFAULT_GLOBAL_SETTINGS = {
   local_queue_retention_days: 7,
   sensitive_app_exclusions: DEFAULT_SENSITIVE_APPS,
   timezone: DEFAULT_TIMEZONE,
-  idle_timeout_seconds: 300,
+  idle_timeout_seconds: 60,
 };
 
 export const DEFAULT_LOCAL_PREFERENCES = {

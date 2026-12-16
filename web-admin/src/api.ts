@@ -57,6 +57,8 @@ export type Device = {
   local_date?: string;
   monitored_seconds?: number;
   idle_seconds?: number;
+  active_input_seconds?: number;
+  last_input_at?: string | null;
   screenshots_today?: number;
   last_seen: string;
 };
@@ -68,6 +70,7 @@ export type Activity = {
   local_date: string;
   monitored_seconds: number;
   idle_seconds?: number;
+  active_input_seconds?: number;
   manual_pause_seconds: number;
   system_pause_seconds?: number;
   screenshots_count: number;
@@ -87,7 +90,13 @@ export type Settings = {
   enforce_working_hours: boolean;
 };
 
-export type Dashboard = { users: User[]; devices: Device[]; activities: Activity[]; settings: Settings };
+export type Dashboard = {
+  users: User[];
+  devices: Device[];
+  activities: Activity[];
+  segments?: Segment[];
+  settings: Settings;
+};
 
 export type Shot = {
   id: string;
@@ -103,6 +112,7 @@ export type Shot = {
 
 export type Segment = {
   id: string;
+  user_id?: string;
   type: string;
   start_at: string;
   end_at: string | null;

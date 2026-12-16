@@ -150,10 +150,12 @@ export class SupabaseDesktopMonitor {
       }
       if (!this.isIdle && osIdle >= threshold) {
         this.isIdle = true;
+        this.message = 'Idle (no mouse/keyboard activity).';
         await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(nowMs - osIdle * 1000));
         this.nextSync = 0;
       } else if (this.isIdle && osIdle < threshold) {
         this.isIdle = false;
+        this.message = 'Checked in.';
         await activity.openSegment(session.user.user_id, zone, 'monitoring', 'activity_resumed');
         this.nextSync = 0;
       }
@@ -221,6 +223,9 @@ export class SupabaseDesktopMonitor {
           manualPauseSeconds: snap.manual_pause_seconds,
           systemPauseSeconds: snap.system_pause_seconds, screenshotsCount: snap.screenshots_count,
           segments });
+      }
+      if (this.status === 'monitoring') {
+        this.message = this.isIdle ? 'Idle (no mouse/keyboard activity).' : 'Checked in.';
       }
       await activity.persistCurrent();
     }

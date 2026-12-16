@@ -101,6 +101,12 @@ function duration(seconds: number) {
   return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
+function activityPercent(activeInput: number, monitored: number, idle: number) {
+  const total = monitored + idle;
+  if (total <= 0) return '—';
+  return `${Math.min(100, Math.round((activeInput / total) * 100))}%`;
+}
+
 function stamp(value: string | null | undefined, zone: string) {
   if (!value) return '—';
   const date = new Date(value);
@@ -744,6 +750,8 @@ function App() {
                           <th>Status</th>
                           <th className="num">Active</th>
                           <th className="num">Idle</th>
+                          <th className="num">Activity</th>
+                          <th>Last input</th>
                           <th className="num">Shots</th>
                           <th>Last seen</th>
                           <th className="actions-col">Actions</th>
@@ -775,6 +783,8 @@ function App() {
                               </td>
                               <td className="num">{duration(d.monitored_seconds ?? 0)}</td>
                               <td className="num">{duration(d.idle_seconds ?? 0)}</td>
+                              <td className="num">{activityPercent(d.active_input_seconds ?? 0, d.monitored_seconds ?? 0, d.idle_seconds ?? 0)}</td>
+                              <td className="tabular">{stamp(d.last_input_at ?? null, zone)}</td>
                               <td className="num">{d.screenshots_today ?? 0}</td>
                               <td className="tabular">{stamp(d.last_seen, zone)}</td>
                               <td className="actions-col">
@@ -789,6 +799,57 @@ function App() {
                                   </button>
                                 </div>
                               </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div className="panel-title">
+                    <h2>Today&apos;s activity &amp; idle log</h2>
+                    <p>Mouse/keyboard inactivity periods (1 min+ default) and active sessions synced today.</p>
+                  </div>
+                </div>
+
+                {!(data.segments ?? []).length ? (
+                  <div className="empty-state">
+                    <strong>No activity or idle logs synced today yet</strong>
+                    <p>Active and idle segments will appear here automatically every minute while employees are checked in.</p>
+                  </div>
+                ) : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Employee</th>
+                          <th>Device</th>
+                          <th>Type</th>
+                          <th>Start</th>
+                          <th>End</th>
+                          <th className="num">Duration</th>
+                          <th>Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(data.segments ?? []).map(s => {
+                          const empName = (s.user_id ? userMap.get(s.user_id)?.name : undefined) ?? s.user_id ?? '—';
+                          const devName = devices.find(d => d.device_id === s.device_id)?.device_name ?? s.device_id;
+                          return (
+                            <tr key={s.id}>
+                              <td>{empName}</td>
+                              <td>{devName}</td>
+                              <td>
+                                <Badge tone={segmentTone(s.type)} dot>{segmentLabel(s.type)}</Badge>
+                              </td>
+                              <td className="tabular">{timeOnly(s.start_at, zone)}</td>
+                              <td className="tabular">{s.end_at ? timeOnly(s.end_at, zone) : 'Open'}</td>
+                              <td className="num">{s.duration_seconds !== undefined ? duration(s.duration_seconds) : '—'}</td>
+                              <td>{s.reason ?? '—'}</td>
                             </tr>
                           );
                         })}
@@ -1229,7 +1290,7 @@ function App() {
                         name="idle_timeout_seconds"
                         min={60}
                         max={3600}
-                        defaultValue={data.settings.idle_timeout_seconds ?? 300}
+                        defaultValue={data.settings.idle_timeout_seconds ?? 60}
                         required
                       />
                       <span className="field-hint">60 – 3600 seconds</span>

@@ -68,7 +68,7 @@ export const globalSettingsSchema = z.object({
   local_queue_retention_days: z.number().int().min(1).max(90),
   sensitive_app_exclusions: z.array(z.string().trim().min(1).max(120)).max(100),
   timezone: z.string().trim().refine(isValidTimeZone, 'Invalid IANA timezone'),
-  idle_timeout_seconds: z.number().int().min(60).max(3600).default(300),
+  idle_timeout_seconds: z.number().int().min(60).max(3600).default(60),
 });
 
 export const globalSettingsPatchSchema = globalSettingsSchema
