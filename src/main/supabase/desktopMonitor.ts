@@ -11,6 +11,7 @@ import type { DeviceIdentity } from '../storage/deviceIdentity';
 import type { CryptoService } from '../security/cryptoService';
 import type { ScreenshotCaptureService } from '../screenshot/captureService';
 import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
+import { WindowsMouseAudit, type MouseAuditEvent } from '../input/windowsMouseAudit';
 
 type DesktopSession = { token: string; expires: string | null; user: { user_id: string; name: string; email: string } };
 const sessionFile = 'supabase-session.enc';
@@ -46,10 +47,12 @@ export class SupabaseDesktopMonitor {
   private pendingActiveEvents: Array<{ minute: string; timestamp: string }> = [];
   private eventsPath: string | null = null;
   private retentionDays = 7;
+  private readonly mouseAudit = new WindowsMouseAudit();
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
     getIdleSeconds?: () => number;
+    windowsMouseScript?: string;
   }) {}
 
   private async request<T>(action: string, payload: Record<string, unknown> = {}, token = this.session?.token): Promise<T> {
@@ -87,6 +90,7 @@ export class SupabaseDesktopMonitor {
   private async openSession(session: DesktopSession, remember: boolean) {
     const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings', {}, session.token);
     const userDir = path.join(this.deps.dir, 'supabase', crypto.createHash('sha256').update(session.user.user_id).digest('hex'));
+    await this.mouseAudit.load(userDir);
     const queue = new OfflineQueueService(userDir, this.deps.crypto);
     await queue.init();
     const activity = new ActivityStore(userDir, this.deps.device);
@@ -142,6 +146,7 @@ export class SupabaseDesktopMonitor {
       this.message = err instanceof Error ? err.message : 'Sync failed';
       this.nextSync = Date.now() + 15000;
       if (this.accessRevoked && this.status !== 'idle' && this.session && this.activity) {
+        this.mouseAudit.stop();
         this.status = 'paused_system';
         this.consent = false;
         void this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
@@ -154,6 +159,8 @@ export class SupabaseDesktopMonitor {
     const session = this.session, queue = this.queue, activity = this.activity;
     if (!session || !queue || !activity) return;
     if (this.accessRevoked) return;
+    if (this.status === 'monitoring' && this.deps.windowsMouseScript) this.mouseAudit.start(this.deps.windowsMouseScript);
+    else this.mouseAudit.stop();
     if (session.expires !== null && Date.parse(session.expires) <= Date.now()) {
       if (this.status !== 'idle') await activity.closeActiveSegment(session.user.user_id, this.settings.timezone);
       this.status = 'idle'; this.consent = false;
@@ -234,6 +241,7 @@ export class SupabaseDesktopMonitor {
     if (this.status === 'monitoring') {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) {
         this.status = 'paused_system';
+        this.mouseAudit.stop();
         await activity.openSegment(session.user.user_id, zone, 'paused_system', 'outside_working_hours');
         this.message = 'Paused outside configured working hours.';
       }
@@ -295,7 +303,9 @@ export class SupabaseDesktopMonitor {
       const snap = activity.getSnapshot();
       if (snap) {
         const activeEventsToSend = this.pendingActiveEvents.slice(0, 120);
-        await this.syncRecord(snap, identity, false, activeEventsToSend);
+        const mouseEvents = this.mouseAudit.snapshot();
+        await this.syncRecord(snap, identity, false, activeEventsToSend, mouseEvents);
+        if (mouseEvents.length) await this.mouseAudit.acknowledge(mouseEvents);
         if (activeEventsToSend.length > 0) {
           this.pendingActiveEvents.splice(0, activeEventsToSend.length);
           if (this.eventsPath) await atomicWriteJson(this.eventsPath, this.pendingActiveEvents);
@@ -310,7 +320,7 @@ export class SupabaseDesktopMonitor {
   }
 
   private async syncRecord(record: DailyActivityRecord, identity: Record<string, unknown>, historical: boolean,
-    activeEvents: Array<{ minute: string; timestamp: string }> = []) {
+    activeEvents: Array<{ minute: string; timestamp: string }> = [], mouseEvents: MouseAuditEvent[] = []) {
     const now = Date.now();
     const segments = record.segments.map(seg => ({
       ...seg,
@@ -328,6 +338,7 @@ export class SupabaseDesktopMonitor {
         manualPauseSeconds: record.manual_pause_seconds, systemPauseSeconds: record.system_pause_seconds,
         screenshotsCount: record.screenshots_count, segments: batches[index],
         activeEvents: live ? activeEvents : [],
+        ...(live ? { injectedMouseEvents: mouseEvents } : {}),
       });
     }
   }
@@ -347,6 +358,7 @@ export class SupabaseDesktopMonitor {
     const previous = this.status;
     if (action === 'pause' && previous === 'monitoring') this.status = 'paused_manual';
     if (action === 'stop') this.status = 'idle';
+    if (this.status !== 'monitoring') this.mouseAudit.stop();
     if (this.work) await this.work;
     const id = this.session.user.user_id, zone = this.settings.timezone;
     if (action === 'start' && previous === 'idle') {
@@ -380,6 +392,7 @@ export class SupabaseDesktopMonitor {
   async systemPause() {
     if (this.status !== 'monitoring' || !this.session || !this.activity) return;
     this.isIdle = false;
+    this.mouseAudit.stop();
     this.lastInputSampleAt = 0;
     this.status = 'paused_system';
     await this.activity.openSegment(this.session.user.user_id, this.settings.timezone, 'paused_system', 'system_lock_or_sleep');
@@ -387,6 +400,7 @@ export class SupabaseDesktopMonitor {
     this.nextSync = 0;
   }
   async logout() {
+    this.mouseAudit.stop();
     await this.deps.crypto.deleteSecretFile(sessionFile);
     this.isIdle = false;
     this.lastInputSampleAt = 0;
@@ -408,6 +422,7 @@ export class SupabaseDesktopMonitor {
     return this.state();
   }
   async shutdown() {
+    this.mouseAudit.stop();
     this.isIdle = false;
     this.lastInputSampleAt = 0;
     this.status = 'idle';

@@ -177,6 +177,10 @@ async function bootstrap(): Promise<void> {
     const monitor = new SupabaseDesktopMonitor({
       dir: userDataDir, crypto: cryptoService, device, capture, guard,
       getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+      windowsMouseScript: process.platform === 'win32'
+        ? path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), ...(app.isPackaged
+          ? ['input', 'windowsMouseMonitor.ps1'] : ['src', 'main', 'input', 'windowsMouseMonitor.ps1']))
+        : undefined,
     });
     supabaseMonitorRef = monitor;
     // Offline or invalid credentials should still allow a fresh login.

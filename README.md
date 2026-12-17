@@ -110,3 +110,11 @@ On first check in, allow Sky Track under **System Settings → Privacy & Securit
 
 - **Sensitive Application Exclusion**: Works by inspecting visible/foreground window titles and process names via `desktopCapturer` (and Win32 foreground window lookup on Windows) and skipping screenshot capture when an excluded rule matches; Electron's cross-platform screen capture API captures the full display framebuffer and cannot selectively mask a single overlapping window within a display without OS-private capture APIs.
 - **macOS Installer Packaging**: Building a `.dmg` requires macOS (`hdiutil` and Apple packaging tools) and cannot be compiled natively from a Windows host.
+# Windows mouse input audit
+
+During a monitoring session, Windows reports mouse movements marked as injected through a low level mouse hook. Sky Track saves at most one audit entry per UTC minute under **Employee audit → Injected mouse movement**. Entries include the employee, device, timestamp and detection reason. Pending entries are stored locally and sent on the next successful sync.
+
+The Windows helper uses Windows PowerShell and the Windows input API. The packaged app includes the helper as a resource. PowerShell execution policy is set to `Bypass` for that helper process only. Organization policies can still prevent it from running. If the helper cannot start, the desktop process logs a warning and retries after one minute.
+
+Windows can mark input from accessibility tools and other legitimate software as injected. USB devices that present as a mouse and physical jigglers may look like ordinary mouse input. The audit does not establish which program or person generated the movement. Deploy the updated `admin-api` Edge Function and admin web app alongside the Windows desktop release to display these entries.
+

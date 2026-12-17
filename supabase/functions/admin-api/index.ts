@@ -263,6 +263,22 @@ async function handle(req: Request) {
           })
         }
       }
+      if (Array.isArray(body.injectedMouseEvents)) {
+        if (body.injectedMouseEvents.length > 120) fail(400, 'Too many mouse events')
+        for (const ev of body.injectedMouseEvents) {
+          if (!ev || typeof ev !== 'object' || typeof ev.timestamp !== 'string' ||
+            ev.timestamp.length > 40 || !Number.isFinite(Date.parse(ev.timestamp)) ||
+            typeof ev.minute !== 'string' || new Date(ev.timestamp).toISOString().slice(0, 16) !== ev.minute) {
+            fail(400, 'Invalid mouse event')
+          }
+          auditRows.push({
+            id: await digest(user.user_id + ':' + deviceId + ':injected_mouse:' + ev.minute),
+            timestamp: new Date(ev.timestamp).toISOString(), user_id: user.user_id,
+            device_id: deviceId, device_name: deviceName, action: 'injected_mouse_detected',
+            details: 'Windows flagged software injected mouse movement. Input source is unverified.',
+          })
+        }
+      }
       if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
       // Replayed days and earlier segment batches must leave live status untouched.
       if (historical) return { ok: true }

@@ -36,7 +36,7 @@ export function SupabaseEmployeePage() {
     setBusy(true);
     setError('');
     try { setState(await fn()); }
-    catch (e) { setError(e instanceof Error ? e.message : 'Request failed'); }
+    catch (e) { setError(loginErrorMessage(e instanceof Error ? e.message : 'Request failed')); }
     finally { setBusy(false); }
   }
 
@@ -54,12 +54,11 @@ export function SupabaseEmployeePage() {
   }
 
   const checkedIn = state?.status === 'monitoring';
-  const statusLabel = !checkedIn
-    ? 'Checked out'
-    : state?.isIdle
-      ? 'Idle'
-      : 'Checked in';
-  const statusBadgeClass = !checkedIn
+  const paused = state?.status === 'paused_manual' || state?.status === 'paused_system';
+  const statusLabel = paused ? 'Paused' : !checkedIn ? 'Checked out' : state?.isIdle ? 'Idle' : 'Checked in';
+  const statusBadgeClass = paused
+    ? 'border border-amber-700/60 bg-amber-950/60 text-amber-300'
+    : !checkedIn
     ? 'border border-zinc-700 bg-zinc-900 text-zinc-300'
     : state?.isIdle
       ? 'border border-amber-700/60 bg-amber-950/60 text-amber-300'
@@ -150,7 +149,7 @@ export function SupabaseEmployeePage() {
               )}
               {state.status.startsWith('paused') && (
                 <button className={primaryBtn} disabled={busy} onClick={() => void run(() => bridge.control('resume', true))}>
-                  Check in
+                  Resume
                 </button>
               )}
               {state.status !== 'idle' && (

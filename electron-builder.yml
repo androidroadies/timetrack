@@ -12,6 +12,9 @@ files:
   - "!src/**"
   - "!**/*.map"
 asar: true
+extraResources:
+  - from: src/main/input/windowsMouseMonitor.ps1
+    to: input/windowsMouseMonitor.ps1
 afterPack: ./scripts/sign-macos.cjs
 compression: normal
 publish:

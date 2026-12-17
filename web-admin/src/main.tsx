@@ -192,7 +192,7 @@ function segmentTone(type: string): BadgeTone {
 
 function auditActionTone(action: string): BadgeTone {
   if (action === 'check_in' || action === 'activity_resumed' || action === 'employee_active') return 'positive';
-  if (action === 'idle_started') return 'warning';
+  if (action === 'idle_started' || action === 'injected_mouse_detected') return 'warning';
   if (action === 'sign_in') return 'accent';
   return 'neutral';
 }
@@ -1716,6 +1716,7 @@ function App() {
                   >
                     <option value="all">All events</option>
                     <option value="employee_active">Employee active</option>
+                    <option value="injected_mouse_detected">Injected mouse movement</option>
                     <option value="idle_started">Idle started</option>
                     <option value="activity_resumed">Activity resumed</option>
                     <option value="check_in">Check in</option>
