@@ -1,3 +1,4 @@
+import { auditDevice, filterAuditLogs, formatActionLabel } from './audit';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
@@ -189,13 +190,6 @@ function segmentTone(type: string): BadgeTone {
   return 'neutral';
 }
 
-function formatActionLabel(action: string) {
-  return action
-    .split('_')
-    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
-}
-
 function auditActionTone(action: string): BadgeTone {
   if (action === 'check_in' || action === 'activity_resumed' || action === 'employee_active') return 'positive';
   if (action === 'idle_started') return 'warning';
@@ -319,17 +313,35 @@ function App() {
     if (token) void run(refresh);
   }, [token, refresh, run]);
 
+  const [logRefresh, setLogRefresh] = useState(0);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+
+  useEffect(() => {
+    if (!token || tab !== 'Audit log') return;
+    let active = true;
+    setLoadingLogs(true);
+    setError('');
+    void call<{ logs: Log[] }>('logs', { eventAction: logActionFilter })
+      .then(result => {
+        if (active) setLogs(result.logs);
+      })
+      .catch(e => {
+        if (active) setError(e instanceof Error ? e.message : 'Request failed');
+      })
+      .finally(() => {
+        if (active) setLoadingLogs(false);
+      });
+    return () => { active = false; };
+  }, [token, tab, call, logActionFilter, logRefresh]);
+
   useEffect(() => {
     if (!token || !autoRefresh || (tab !== 'Overview' && tab !== 'Audit log')) return;
     const timer = setInterval(() => {
-      if (tab === 'Overview') {
-        void refresh().catch(() => undefined);
-      } else {
-        void call<{ logs: Log[] }>('logs').then(res => setLogs(res.logs)).catch(() => undefined);
-      }
+      if (tab === 'Overview') void refresh().catch(() => undefined);
+      else if (!loadingLogs) setLogRefresh(value => value + 1);
     }, 30_000);
     return () => clearInterval(timer);
-  }, [token, autoRefresh, tab, refresh, call]);
+  }, [token, autoRefresh, tab, refresh, loadingLogs]);
 
   // Keyboard shortcuts for Lightbox & Modals
   useEffect(() => {
@@ -404,9 +416,6 @@ function App() {
     setError('');
     setNotice('');
     setPreviewIndex(null);
-    if (next === 'Audit log') {
-      void run(async () => setLogs((await call<{ logs: Log[] }>('logs')).logs));
-    }
   }
 
   function openEmployeeGallery(userId: string) {
@@ -504,33 +513,21 @@ function App() {
 
   const employeeLogs = useMemo(() => logs.filter(l => Boolean(l.user_id)), [logs]);
 
-  const filteredLogs = useMemo(() => {
-    const q = logQuery.trim().toLowerCase();
-    return employeeLogs.filter(l => {
-      if (logActionFilter !== 'all' && l.action !== logActionFilter) return false;
-      if (!q) return true;
-      const emp = userMap.get(l.user_id);
-      return (
-        l.user_id.toLowerCase().includes(q) ||
-        l.action.toLowerCase().includes(q) ||
-        (l.device_name ?? '').toLowerCase().includes(q) ||
-        (l.details ?? '').toLowerCase().includes(q) ||
-        (emp?.name ?? '').toLowerCase().includes(q) ||
-        (emp?.email ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [employeeLogs, logQuery, logActionFilter, userMap]);
+  const deviceNameById = useMemo(
+    () => new Map(devices.map(d => [d.device_id, d.device_name])),
+    [devices],
+  );
+
+  const filteredLogs = useMemo(
+    () => filterAuditLogs(employeeLogs, logActionFilter, logQuery, userMap, deviceNameById),
+    [employeeLogs, logActionFilter, logQuery, userMap, deviceNameById],
+  );
 
   const devicePage = useTablePage(filteredDevices, deviceQuery, deviceFilter);
   const activityPage = useTablePage(data?.segments ?? []);
   const userPage = useTablePage(filteredUsers, userQuery, userRoleFilter, userStatusFilter);
   const segmentPage = useTablePage(segments, selected, date);
   const logPage = useTablePage(filteredLogs, logQuery, logActionFilter);
-
-  const deviceNameById = useMemo(
-    () => new Map(devices.map(d => [d.device_id, d.device_name])),
-    [devices],
-  );
 
   const gallerySummary = useMemo(() => {
     return galleryActivities.reduce(
@@ -897,7 +894,7 @@ function App() {
                   void run(async () => {
                     await refresh();
                     if (tab === 'Audit log') {
-                      setLogs((await call<{ logs: Log[] }>('logs')).logs);
+                      setLogRefresh(value => value + 1);
                     }
                   })
                 }
@@ -1693,7 +1690,7 @@ function App() {
               <div className="panel-header">
                 <div className="panel-title">
                   <h2>Employee audit</h2>
-                  <p>Last {employeeLogs.length} employee sign-ins, check-ins, active mouse/keyboard checks, idle events, and check-outs.</p>
+                  <p>Search covers the latest 500 entries for the selected event. {filteredLogs.length} matches across all pages.</p>
                 </div>
 
                 <div className="toolbar">
@@ -1711,7 +1708,11 @@ function App() {
                     className="select toolbar-select"
                     aria-label="Filter audit event"
                     value={logActionFilter}
-                    onChange={e => setLogActionFilter(e.target.value)}
+                    onChange={e => {
+                      setLogs([]);
+                      setLoadingLogs(true);
+                      setLogActionFilter(e.target.value);
+                    }}
                   >
                     <option value="all">All events</option>
                     <option value="employee_active">Employee active</option>
@@ -1727,10 +1728,12 @@ function App() {
                 </div>
               </div>
 
-              {!filteredLogs.length ? (
+              {loadingLogs && !filteredLogs.length ? (
+                <div className="empty-state" role="status">Loading audit entries…</div>
+              ) : !filteredLogs.length ? (
                 <div className="empty-state">
-                  <strong>{employeeLogs.length ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
-                  <p>{employeeLogs.length ? 'Try adjusting your search or event filter.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
+                  <strong>{employeeLogs.length || logActionFilter !== 'all' ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
+                  <p>{employeeLogs.length || logActionFilter !== 'all' ? 'Try adjusting your search or event filter.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
                 </div>
               ) : (
                 <TableFrame label="Audit logs" pagination={logPage}>
@@ -1747,7 +1750,7 @@ function App() {
                     <tbody>
                       {logPage.items.map(l => {
                         const emp = userMap.get(l.user_id);
-                        const devName = l.device_name ?? (l.device_id ? deviceNameById.get(l.device_id) : undefined) ?? l.device_id ?? '—';
+                        const devName = auditDevice(l, deviceNameById) ?? '—';
                         return (
                           <tr key={l.id}>
                             <td className="tabular">{stamp(l.timestamp, zone)}</td>

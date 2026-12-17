@@ -387,7 +387,13 @@ async function handle(req: Request) {
     checked(await db.from('workspace_settings').update(update).eq('id', 1))
     return { ok: true }
   }
-  if (action === 'logs') return { logs: checked(await db.from('employee_audit_logs').select('*').order('timestamp', { ascending: false }).limit(500)) }
+  if (action === 'logs') {
+    let query = db.from('employee_audit_logs').select('*')
+    if (body.eventAction != null && body.eventAction !== 'all') {
+      query = query.eq('action', stringField(body.eventAction, 'event action', 64))
+    }
+    return { logs: checked(await query.order('timestamp', { ascending: false }).limit(500)) }
+  }
   fail(400, 'Unknown action')
 }
 
