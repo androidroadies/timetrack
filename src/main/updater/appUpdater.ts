@@ -18,6 +18,10 @@ export interface AppUpdaterDeps {
   currentVersion: string;
   isPackaged: boolean;
   adapter: UpdaterAdapter;
+  manualMacUpdate?: {
+    check: () => Promise<string | null>;
+    open: (version: string) => Promise<void>;
+  };
   beforeInstall?: () => Promise<void>;
   onStateChange?: (state: AppUpdateState) => void;
 }
@@ -40,6 +44,7 @@ export class AppUpdaterService {
         ? `Version ${deps.currentVersion}`
         : `Version ${deps.currentVersion} (dev mode)`,
       canCheck: deps.isPackaged,
+      manualUpdate: Boolean(deps.manualMacUpdate),
     };
 
     deps.adapter.autoDownload = false;
@@ -143,7 +148,18 @@ export class AppUpdaterService {
     });
 
     try {
-      await this.deps.adapter.checkForUpdates();
+      if (this.deps.manualMacUpdate) {
+        const version = await this.deps.manualMacUpdate.check();
+        this.setState(version ? {
+          status: 'available', availableVersion: version,
+          message: `Update v${version} is available. Download the Mac installer from GitHub.`,
+        } : {
+          status: 'up_to_date', availableVersion: null,
+          message: `You are on the latest version (v${this.deps.currentVersion}).`,
+        });
+      } else {
+        await this.deps.adapter.checkForUpdates();
+      }
     } catch (error) {
       this.setState({
         status: 'error',
@@ -173,6 +189,15 @@ export class AppUpdaterService {
       if (checked.status !== 'available') {
         return checked;
       }
+    }
+
+    if (this.deps.manualMacUpdate && this.currentState.availableVersion) {
+      try {
+        await this.deps.manualMacUpdate.open(this.currentState.availableVersion);
+      } catch (error) {
+        this.setState({ status: 'error', message: sanitizeUpdaterError(error) });
+      }
+      return this.getState();
     }
 
     this.installAfterDownload = true;

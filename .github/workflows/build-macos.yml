@@ -63,6 +63,18 @@ jobs:
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             SKYTRACK_ADHOC_SIGN=1 npx electron-builder --mac --x64 --arm64 --publish never
           fi
+      - name: Verify installers for both Mac architectures
+        env:
+          SIGNED_BUILD: ${{ steps.signing.outputs.enabled }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          for arch in x64 arm64; do
+            test -f "release/Sky-Track-$version-$arch.dmg"
+            test -f "release/Sky-Track-$version-$arch.zip"
+            if [[ "$SIGNED_BUILD" == 'true' ]]; then
+              grep -F "Sky-Track-$version-$arch.zip" release/latest-mac.yml
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: sky-track-macos-installers

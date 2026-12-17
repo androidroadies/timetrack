@@ -14,6 +14,7 @@ export type AppUpdateState = {
   progressPercent: number | null;
   message: string;
   canCheck: boolean;
+  manualUpdate?: boolean;
 };
 
 export type SupabaseDesktopState = {

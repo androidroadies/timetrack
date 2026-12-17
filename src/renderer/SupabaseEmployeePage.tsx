@@ -152,6 +152,11 @@ export function SupabaseEmployeePage() {
                   Resume
                 </button>
               )}
+              {state.status === 'monitoring' && (
+                <button className={secondaryBtn} disabled={busy} onClick={() => void run(() => bridge.control('pause'))}>
+                  Pause
+                </button>
+              )}
               {state.status !== 'idle' && (
                 <button className={checkoutBtn} disabled={busy} onClick={() => void run(() => bridge.control('stop'))}>
                   Check out
@@ -219,7 +224,9 @@ export function SupabaseEmployeePage() {
                   disabled={updateBusy}
                   onClick={() => void runUpdateAction(() => bridge.applyUpdate())}
                 >
-                  {updateState.status === 'downloaded'
+                  {updateState.manualUpdate && updateState.status === 'available'
+                    ? 'Download Mac installer'
+                    : updateState.status === 'downloaded'
                     ? 'Restart & Update'
                     : updateState.availableVersion
                       ? `Update to v${updateState.availableVersion}`

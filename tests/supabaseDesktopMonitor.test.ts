@@ -161,6 +161,11 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
       { minute: '2026-12-16T10:04', timestamp: '2026-12-16T10:04:15.000Z' },
     ]);
 
+    expect((await monitor.control('pause')).status).toBe('paused_manual');
+    expect(syncCalls.at(-1)?.status).toBe('paused_manual');
+    expect((await monitor.control('resume')).status).toBe('monitoring');
+    expect((await monitor.control('stop')).status).toBe('idle');
+
     await monitor.shutdown();
   });
 

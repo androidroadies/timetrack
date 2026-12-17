@@ -94,6 +94,16 @@ export class TrayManager {
         click: () => this.actions.onStart(),
       },
       {
+        label: 'Pause',
+        enabled: state.status === 'monitoring',
+        click: () => this.actions.onPause(),
+      },
+      {
+        label: 'Resume',
+        enabled: state.status === 'paused_manual' || state.status === 'paused_system',
+        click: () => this.actions.onResume(),
+      },
+      {
         label: 'Check Out',
         enabled: state.status !== 'idle',
         click: () => this.actions.onStop(),

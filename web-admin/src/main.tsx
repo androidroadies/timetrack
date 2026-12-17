@@ -1,7 +1,7 @@
 import { auditDevice, filterAuditLogs, formatActionLabel } from './audit';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity as ActivityIcon,
@@ -236,6 +236,7 @@ function App() {
   const [segments, setSegments] = useState<Segment[]>([]);
   const [galleryActivities, setGalleryActivities] = useState<Activity[]>([]);
   const [galleryLoaded, setGalleryLoaded] = useState(false);
+  const galleryRequest = useRef(0);
 
   // Audit logs & modals
   const [logs, setLogs] = useState<Log[]>([]);
@@ -379,6 +380,7 @@ function App() {
       try {
         await call('logout');
       } finally {
+        galleryRequest.current++;
         saveSession(null);
         setSession(null);
         setData(null);
@@ -390,7 +392,18 @@ function App() {
     });
   }
 
+  const resetGallery = useCallback(() => {
+    galleryRequest.current++;
+    setShots([]);
+    setCount(0);
+    setSegments([]);
+    setGalleryActivities([]);
+    setGalleryLoaded(false);
+    setPreviewIndex(null);
+  }, []);
+
   const loadGalleryFor = useCallback(async (userId: string, targetDate: string, nextPage = 0) => {
+    const request = ++galleryRequest.current;
     if (!userId) {
       setError('Select an employee first.');
       return;
@@ -401,6 +414,7 @@ function App() {
         date: targetDate,
         page: nextPage,
       });
+      if (request !== galleryRequest.current) return;
       setShots(result.items);
       setCount(result.count);
       setPage(nextPage);
@@ -1275,11 +1289,7 @@ function App() {
                     onChange={e => {
                       const nextId = e.target.value;
                       setSelected(nextId);
-                      setShots([]);
-                      setCount(0);
-                      setSegments([]);
-                      setGalleryActivities([]);
-                      setGalleryLoaded(false);
+                      resetGallery();
                       if (nextId) void loadGalleryFor(nextId, date, 0);
                     }}
                   >
@@ -1303,6 +1313,7 @@ function App() {
                       onClick={() => {
                         const prevDate = shiftDate(date, -1);
                         setDate(prevDate);
+                        resetGallery();
                         if (selected) void loadGalleryFor(selected, prevDate, 0);
                       }}
                     >
@@ -1316,9 +1327,7 @@ function App() {
                       onChange={e => {
                         const nextDate = e.target.value;
                         setDate(nextDate);
-                        setShots([]);
-                        setCount(0);
-                        setGalleryLoaded(false);
+                        resetGallery();
                         if (selected && nextDate) void loadGalleryFor(selected, nextDate, 0);
                       }}
                     />
@@ -1330,6 +1339,7 @@ function App() {
                       onClick={() => {
                         const nextDate = shiftDate(date, 1);
                         setDate(nextDate);
+                        resetGallery();
                         if (selected) void loadGalleryFor(selected, nextDate, 0);
                       }}
                     >
@@ -1341,6 +1351,7 @@ function App() {
                       onClick={() => {
                         const todayDate = dateKey(zone);
                         setDate(todayDate);
+                        resetGallery();
                         if (selected) void loadGalleryFor(selected, todayDate, 0);
                       }}
                     >

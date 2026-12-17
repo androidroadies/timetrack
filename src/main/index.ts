@@ -29,6 +29,7 @@ import { SettingsStore } from './storage/settingsStore';
 import { TrayManager } from './tray/trayManager';
 import { SupabaseDesktopMonitor, supabaseDesktopConfig } from './supabase/desktopMonitor';
 import { AppUpdaterService, createElectronUpdaterAdapter } from './updater/appUpdater';
+import { createMacReleaseUpdate, getMacArchitecture, hasDeveloperIdSignature } from './updater/macReleaseUpdate';
 
 let mainWindow: BrowserWindow | null = null;
 let createWindow: (() => BrowserWindow) | null = null;
@@ -207,10 +208,15 @@ async function bootstrap(): Promise<void> {
     let appUpdater: AppUpdaterService | null = null;
     try {
       const updaterAdapter = await createElectronUpdaterAdapter();
+      const useManualMacUpdate = process.platform === 'darwin' && app.isPackaged &&
+        !(await hasDeveloperIdSignature(path.resolve(process.execPath, '../../..')));
       appUpdater = new AppUpdaterService({
         currentVersion: app.getVersion(),
         isPackaged: app.isPackaged,
         adapter: updaterAdapter,
+        manualMacUpdate: useManualMacUpdate
+          ? createMacReleaseUpdate(app.getVersion(), await getMacArchitecture(), url => shell.openExternal(url))
+          : undefined,
         beforeInstall: async () => {
           isQuitting = true;
           installingUpdate = true;
