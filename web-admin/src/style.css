@@ -1723,3 +1723,120 @@ td.actions-col {
     padding: 14px;
   }
 }
+
+/* Public landing page */
+.landing-page {
+  background:
+    radial-gradient(ellipse at 12% 0%, var(--accent-soft), transparent 42%),
+    radial-gradient(ellipse at 100% 28%, rgba(28, 180, 150, .07), transparent 35%),
+    var(--bg);
+}
+.landing-nav-inner, .landing-container, .landing-footer-inner { max-width: 1320px; }
+.landing-nav-inner { padding: 16px clamp(20px, 4.5vw, 64px); }
+.landing-brand .brand-logo { height: 40px; }
+.landing-brand-text strong { font-size: 19px; letter-spacing: -.045em; }
+.landing-brand-text small { font-size: 11px; }
+.landing-links { gap: clamp(16px, 2.5vw, 36px); }
+.landing-container { padding: clamp(36px, 5vw, 76px) clamp(20px, 4.5vw, 64px) 80px; gap: clamp(56px, 7vw, 100px); }
+.landing-hero { grid-template-columns: minmax(0, 1.5fr) minmax(320px, .82fr); gap: clamp(32px, 6vw, 92px); align-items: start; }
+.hero-copy { gap: 18px; min-width: 0; }
+.hero-pill { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent-text) 25%, transparent); color: var(--accent-text); padding: 7px 12px; }
+.hero-pill-dot { box-shadow: 0 0 0 4px var(--positive-bg); margin-right: 3px; }
+.hero-title { font-size: clamp(42px, 5.2vw, 76px); line-height: 1.04; letter-spacing: -.065em; font-weight: 750; max-width: 720px; }
+.hero-title span { display: block; color: var(--accent-text); }
+.hero-desc { font-size: clamp(16px, 1.45vw, 19px); line-height: 1.6; max-width: 570px; }
+.hero-actions { gap: 9px; margin-top: 2px; }
+.hero-actions .btn { border-radius: 10px; }
+.release-link { display: inline-flex; gap: 6px; align-items: center; color: var(--text-secondary); font-size: 13px; padding: 8px 4px; text-decoration: none; }
+.release-link:hover, .login-download a:hover { color: var(--accent-text); }
+.hero-meta { gap: 8px; color: var(--text-secondary); margin: 0; }
+.hero-meta svg { color: var(--positive-text); }
+.workspace-preview {
+  width: 100%; margin-top: 8px; overflow: hidden; border-radius: 17px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 28%, var(--border));
+  background: var(--bg-elevated);
+  box-shadow: 0 20px 60px -30px rgba(99, 102, 241, .5);
+}
+.preview-topbar { display: flex; align-items: center; gap: 13px; padding: 11px 17px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.preview-dots { display: flex; gap: 5px; }
+.preview-dots i { width: 7px; height: 7px; background: var(--border-strong); border-radius: 50%; }
+.preview-dots i:first-child { background: #8180fa; }
+.preview-label, .preview-period { margin-left: auto; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 10px; color: var(--text-secondary); }
+.preview-body { padding: clamp(14px, 2vw, 24px); display: grid; gap: 15px; }
+.preview-heading, .preview-chart > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.preview-heading > div { display: grid; gap: 2px; }
+.preview-kicker { font-size: 9px; font-weight: 700; letter-spacing: .13em; color: var(--accent-text); }
+.preview-heading strong { font-size: 19px; letter-spacing: -.035em; }
+.preview-period { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+.preview-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.preview-metrics > div { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: grid; gap: 3px; }
+.preview-metrics span, .preview-chart > div:first-child span { display: flex; align-items: center; gap: 5px; color: var(--text-secondary); font-size: 11px; }
+.preview-metrics svg { color: var(--accent-text); flex-shrink: 0; }
+.preview-metrics strong { font-size: clamp(17px, 2vw, 25px); letter-spacing: -.05em; }
+.preview-chart { border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px 8px; }
+.preview-chart > div:first-child strong { font-size: 12px; }
+.preview-chart > div:first-child i { width: 7px; height: 7px; background: #8783ff; border-radius: 50%; }
+.preview-chart svg { display: block; width: 100%; height: 70px; margin-top: 8px; }
+.preview-gridline { fill: none; stroke: var(--border); stroke-dasharray: 3 4; }
+.preview-axis { display: flex; justify-content: space-between; color: var(--text-muted); font-size: 9px; }
+.landing-page .login-card {
+  max-width: none; margin-top: clamp(12px, 3vw, 42px); padding: clamp(22px, 2.7vw, 36px);
+  border-radius: 20px; border-color: color-mix(in srgb, var(--border-strong) 75%, transparent);
+  background: linear-gradient(155deg, var(--bg-surface), var(--bg-elevated));
+  box-shadow: var(--shadow-lg); position: relative;
+}
+.landing-page .login-card::before { content: ''; position: absolute; top: 0; left: 24px; right: 24px; height: 2px; background: linear-gradient(90deg, transparent, #7975ff, #37c9ab, transparent); }
+.login-icon { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 13px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 20%, transparent); }
+.login-brand { margin-bottom: 16px; }
+.login-card h1 { font-size: 27px; letter-spacing: -.045em; }
+.login-sub { color: var(--text-secondary); font-size: 14px; line-height: 1.6; margin-bottom: 24px; }
+.login-form { gap: 17px; }
+.login-form .input { height: 44px; }
+.login-form .btn { height: 44px; }
+.password-field { position: relative; display: block; }
+.password-field .input { width: 100%; padding-right: 42px; }
+.password-toggle { position: absolute; right: 4px; top: 4px; width: 36px; height: 36px; display: grid; place-items: center; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; border-radius: 8px; }
+.password-toggle:hover { color: var(--text); background: var(--accent-soft); }
+.login-download { flex-direction: row; align-items: flex-start; gap: 9px; color: var(--text-secondary); font-size: 13px; line-height: 1.5; margin-top: 22px; }
+.login-download svg { flex-shrink: 0; color: var(--accent-text); margin-top: 2px; }
+.login-download a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.landing-section-head h2 { font-size: clamp(26px, 3vw, 40px); letter-spacing: -.045em; line-height: 1.15; }
+.landing-section-head .eyebrow { color: var(--accent-text); }
+.feature-card, .step-card { padding: 23px; background: var(--bg-elevated); }
+.feature-card h3, .step-card h3 { font-size: 17px; }
+.download-banner { background: linear-gradient(120deg, var(--accent-soft), var(--bg-elevated)); }
+.landing-page :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
+@media (max-width: 900px) {
+  .landing-hero { grid-template-columns: 1fr; gap: 30px; }
+  .landing-page .login-card { margin-top: 0; }
+  .hero-title { font-size: clamp(42px, 8vw, 65px); }
+}
+@media (max-width: 600px) {
+  .landing-brand-text small { display: none; }
+  .landing-nav-inner { gap: 8px; padding: 12px 16px; }
+  .landing-nav-actions { gap: 5px; }
+  .landing-nav-actions .btn { padding: 0 9px; }
+  .landing-container { padding: 28px 16px 48px; gap: 46px; }
+  .hero-title { font-size: clamp(39px, 10vw, 56px); }
+  .preview-metrics { gap: 5px; }
+  .preview-metrics > div { padding: 8px 6px; }
+  .preview-metrics span { font-size: 10px; }
+}
+
+.overview-date-bar, .report-result-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+}
+.overview-date-bar { padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-surface); margin-bottom: 16px; }
+.overview-date-bar p, .report-result-head p { color: var(--text-secondary); font-size: 13px; }
+.overview-date-bar .input { width: auto; }
+.report-filters { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; margin: 18px 0; }
+.report-filters .field { flex: 1 1 150px; }
+.report-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 20px 0; }
+.report-summary > div { display: grid; gap: 4px; padding: 15px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elevated); }
+.report-summary span { color: var(--text-secondary); font-size: 12px; }
+.report-summary strong { font-size: clamp(17px, 2vw, 24px); }
+.report-result-head { margin: 16px 0; }
+@media (max-width: 600px) {
+  .report-summary { grid-template-columns: 1fr; }
+  .report-filters .btn { flex: 1; }
+}

@@ -77,6 +77,13 @@ function passwordField(value: unknown) {
   if (typeof value !== 'string' || value.length < 12 || value.length > 128) fail(400, 'Password must contain 12–128 characters')
   return value
 }
+function dateField(value: unknown) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+    !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
+    fail(400, 'Invalid date')
+  }
+  return value
+}
 async function handle(req: Request) {
   if (req.method !== 'POST') fail(405, 'Use POST')
   if (Number(req.headers.get('content-length') || 0) > 14 * 1024 * 1024) fail(413, 'Request too large')
@@ -311,7 +318,7 @@ async function handle(req: Request) {
     const settings = checked(await db.from('workspace_settings').select('*').eq('id', 1).single())
     const parts = new Intl.DateTimeFormat('en', { timeZone: settings.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
     const part = (type: string) => parts.find(p => p.type === type)?.value
-    const today = [part('year'), part('month'), part('day')].join('-')
+    const today = body.date == null ? [part('year'), part('month'), part('day')].join('-') : dateField(body.date)
     const [users, devices, activities, segments] = await Promise.all([
       db.from('approved_users').select(userFields).order('name').limit(1000),
       db.from('device_status').select('*').order('last_seen', { ascending: false }).limit(2000),
@@ -319,6 +326,23 @@ async function handle(req: Request) {
       db.from('time_segments').select('*').eq('local_date', today).order('start_at', { ascending: false }).limit(500),
     ])
     return { settings, users: checked(users), devices: checked(devices), activities: checked(activities), segments: checked(segments) }
+  }
+  if (action === 'report') {
+    const start = dateField(body.startDate), end = dateField(body.endDate)
+    if (end < start || Date.parse(end) - Date.parse(start) > 89 * 86400000) fail(400, 'Choose a range of up to 90 days')
+    const rows = []
+    // Supabase limits each response. Read every page and reject oversized exports.
+    for (let offset = 0; ; offset += 1000) {
+      const result = await db.from('daily_activities').select('*', { count: 'exact' })
+        .gte('local_date', start).lte('local_date', end)
+        .order('local_date').order('user_id').order('device_id').range(offset, offset + 999)
+      const page = checked(result) ?? []
+      if ((result.count ?? 0) > 10000) fail(400, 'Report exceeds 10,000 rows. Choose a shorter range.')
+      rows.push(...page)
+      if (page.length < 1000) break
+      if (rows.length >= 10000) break
+    }
+    return { rows, startDate: start, endDate: end }
   }
   if (action === 'gallery') {
     const userId = stringField(body.userId, 'user', 128)

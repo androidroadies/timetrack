@@ -1,4 +1,5 @@
 import { auditDevice, filterAuditLogs, formatActionLabel } from './audit';
+import { ReportPage } from './ReportPage';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -6,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import {
   Activity as ActivityIcon,
   AlertCircle,
+  ArrowRight,
   Camera,
   CheckCircle2,
   ChevronLeft,
@@ -17,6 +19,7 @@ import {
   FileText,
   Images,
   LayoutDashboard,
+  LockKeyhole,
   LogOut,
   Monitor,
   Moon,
@@ -51,7 +54,7 @@ import {
 import skyTrackLogo from './logo.svg';
 import './style.css';
 
-type Tab = 'Overview' | 'Employees' | 'Gallery' | 'Settings' | 'Audit log';
+type Tab = 'Overview' | 'Employees' | 'Gallery' | 'Reports' | 'Settings' | 'Audit log';
 type Theme = 'dark' | 'light';
 
 const THEME_KEY = 'skytrack.admin.theme';
@@ -62,11 +65,11 @@ function MacDownloadLinks({ armUrl, intelUrl }: { armUrl: string | null; intelUr
   return <>
     <a className="btn btn-secondary btn-lg" href={armUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
       <Download size={16} />
-      <span>{armUrl ? 'Download for Mac (Apple Silicon)' : 'Find Mac Apple Silicon installer'}</span>
+      <span>Mac · Apple silicon</span>
     </a>
     <a className="btn btn-secondary btn-lg" href={intelUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
       <Download size={16} />
-      <span>{intelUrl ? 'Download for Mac (Intel)' : 'Find Mac Intel installer'}</span>
+      <span>Mac · Intel</span>
     </a>
   </>;
 }
@@ -75,6 +78,7 @@ const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'Employees', label: 'Employees', icon: Users },
   { id: 'Gallery', label: 'Gallery', icon: Images },
+  { id: 'Reports', label: 'Reports', icon: FileText },
   { id: 'Settings', label: 'Settings', icon: SettingsIcon },
   { id: 'Audit log', label: 'Employee audit', icon: FileText },
 ];
@@ -88,6 +92,39 @@ const WEEK_DAYS = [
   { id: 'sat', label: 'Sat' },
   { id: 'sun', label: 'Sun' },
 ];
+
+function LandingPreview() {
+  return (
+    <div className="workspace-preview" aria-label="Illustrative workspace preview">
+      <div className="preview-topbar">
+        <span className="preview-dots" aria-hidden="true"><i /><i /><i /></span>
+        <span>Workspace overview</span>
+        <span className="preview-label">Preview</span>
+      </div>
+      <div className="preview-body">
+        <div className="preview-heading">
+          <div><span className="preview-kicker">TEAM DASHBOARD</span><strong>Activity overview</strong></div>
+          <span className="preview-period"><Clock size={13} /> Today</span>
+        </div>
+        <div className="preview-metrics">
+          <div><span><Users size={14} /> Online</span><strong>12</strong></div>
+          <div><span><ActivityIcon size={14} /> Active time</span><strong>86h 24m</strong></div>
+          <div><span><Camera size={14} /> Captures</span><strong>148</strong></div>
+        </div>
+        <div className="preview-chart">
+          <div><strong>Team activity</strong><span><i /> Active</span></div>
+          <svg viewBox="0 0 500 90" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="preview-fill" x1="0" x2="0" y1="0" y2="1"><stop stopColor="#7773ff" stopOpacity=".38" /><stop offset="1" stopColor="#7773ff" stopOpacity="0" /></linearGradient></defs>
+            <path className="preview-gridline" d="M0 18H500 M0 48H500 M0 78H500" />
+            <path fill="url(#preview-fill)" d="M0 74 C20 74 28 56 48 60 S78 67 100 48 S130 31 150 42 S180 58 200 43 S232 24 250 34 S277 43 300 31 S330 19 350 27 S381 43 400 25 S427 14 450 19 S480 11 500 5 L500 90 L0 90Z" />
+            <path fill="none" stroke="#8783ff" strokeWidth="2.5" vectorEffect="non-scaling-stroke" d="M0 74 C20 74 28 56 48 60 S78 67 100 48 S130 31 150 42 S180 58 200 43 S232 24 250 34 S277 43 300 31 S330 19 350 27 S381 43 400 25 S427 14 450 19 S480 11 500 5" />
+          </svg>
+          <div className="preview-axis"><span>9 AM</span><span>11 AM</span><span>1 PM</span><span>3 PM</span><span>5 PM</span></div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function readTheme(): Theme {
   try {
@@ -210,9 +247,12 @@ function Badge({ tone = 'neutral', dot = false, children }: { tone?: BadgeTone; 
 
 function App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
+  const [showPassword, setShowPassword] = useState(false);
   const [session, setSession] = useState<Session | null>(readSession);
   const [tab, setTab] = useState<Tab>('Overview');
   const [data, setData] = useState<Dashboard | null>(null);
+  const [overviewDate, setOverviewDate] = useState('');
+  const dashboardRequest = useRef(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -305,10 +345,12 @@ function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const result = await call<Dashboard>('dashboard');
+    const request = ++dashboardRequest.current;
+    const result = await call<Dashboard>('dashboard', overviewDate ? { date: overviewDate } : {});
+    if (request !== dashboardRequest.current) return;
     setData(result);
     setSelected(prev => prev || result.users.find(u => u.role === 'employee')?.user_id || result.users[0]?.user_id || '');
-  }, [call]);
+  }, [call, overviewDate]);
 
   useEffect(() => {
     if (token) void run(refresh);
@@ -381,6 +423,8 @@ function App() {
         await call('logout');
       } finally {
         galleryRequest.current++;
+        dashboardRequest.current++;
+        setOverviewDate('');
         saveSession(null);
         setSession(null);
         setData(null);
@@ -491,7 +535,8 @@ function App() {
   const employees = useMemo(() => users.filter(u => u.role === 'employee'), [users]);
   const devices = data?.devices ?? [];
   const today = dateKey(zone);
-  const activity = useMemo(() => (data?.activities ?? []).filter(a => a.local_date === today), [data?.activities, today]);
+  const selectedOverviewDate = overviewDate || today;
+  const activity = useMemo(() => (data?.activities ?? []).filter(a => a.local_date === selectedOverviewDate), [data?.activities, selectedOverviewDate]);
   const onlineWindow = Math.max(180, (data?.settings.sync_interval_seconds ?? 60) * 3) * 1000;
 
   const isUserOnline = useCallback(
@@ -592,12 +637,10 @@ function App() {
               </button>
               <a
                 className="btn btn-primary"
-                href={appDownload.url}
-                target="_blank"
-                rel="noreferrer"
+                href="#download"
               >
                 <Download size={14} />
-                <span>Download Windows App</span>
+                <span>Get desktop app</span>
               </a>
             </div>
           </div>
@@ -612,13 +655,12 @@ function App() {
               </span>
 
               <h1 className="hero-title">
-                Track active work, idle time, and team activity in real time.
+                A clearer view of <span>your team’s work.</span>
               </h1>
 
               <p className="hero-desc">
-                Sky Track gives remote and in-office teams a lightweight desktop check-in client with
-                1-minute mouse &amp; keyboard activity verification, configurable screenshots, and a
-                live web Admin Console.
+                Bring check-ins, active and idle time, and scheduled screenshots together in one
+                workspace. Built for teams working across locations.
               </p>
 
               <div className="hero-actions" id="download">
@@ -630,14 +672,12 @@ function App() {
                 >
                   <Download size={16} />
                   <span>
-                    {appDownload.version
-                      ? `Download for Windows (${appDownload.version})`
-                      : 'Download for Windows'}
+                    Download for Windows
                   </span>
                 </a>
                 <MacDownloadLinks armUrl={appDownload.armUrl} intelUrl={appDownload.intelUrl} />
                 <a
-                  className="btn btn-secondary btn-lg"
+                  className="release-link"
                   href={LATEST_RELEASE_PAGE}
                   target="_blank"
                   rel="noreferrer"
@@ -647,31 +687,15 @@ function App() {
                 </a>
               </div>
 
-              <div className="hero-meta">
-                <span className="hero-meta-item">
-                  <CheckCircle2 size={14} />
-                  <span>Windows 10 / 11 (64-bit)</span>
-                </span>
-                <span className="hero-meta-item">
-                  <CheckCircle2 size={14} />
-                  <span>macOS 13 Ventura or later</span>
-                </span>
-                <span className="hero-meta-item">
-                  <CheckCircle2 size={14} />
-                  <span>Automatic in-app updates</span>
-                </span>
-                <span className="hero-meta-item">
-                  <CheckCircle2 size={14} />
-                  <span>Privacy-safe input activity</span>
-                </span>
-              </div>
+              <div className="hero-meta"><CheckCircle2 size={14} /> Windows &amp; macOS · Automatic updates</div>
+              <LandingPreview />
             </div>
 
             <div className="login-card" id="admin-login">
               <div className="login-brand">
-                <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
+                <span className="login-icon"><ShieldCheck size={23} /></span>
                 <div>
-                  <p className="eyebrow">SKY TRACK</p>
+                  <p className="eyebrow">WORKSPACE ACCESS</p>
                   <h1>Admin Console</h1>
                 </div>
               </div>
@@ -693,23 +717,18 @@ function App() {
                 </label>
                 <label className="field">
                   <span className="field-label">Password</span>
-                  <input className="input" name="password" type="password" autoComplete="current-password" required maxLength={128} />
+                  <span className="password-field">
+                    <input className="input" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" required maxLength={128} />
+                    <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
+                  </span>
                 </label>
                 <button className="btn btn-primary btn-full" disabled={busy || !configured}>
-                  {busy ? 'Signing in…' : 'Sign in'}
+                  {busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} />
                 </button>
               </form>
               <div className="login-download">
-                <a
-                  className="btn btn-secondary btn-full"
-                  href={appDownload.url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Download size={15} />
-                  <span>{appDownload.version ? `Download Desktop App (${appDownload.version})` : 'Download Desktop App'}</span>
-                </a>
-                <span className="login-download-hint">Employees sign in and check in from the desktop app.</span>
+                <LockKeyhole size={16} />
+                <span>Employee access is available in the <a href="#download">desktop app</a>.</span>
               </div>
             </div>
           </section>
@@ -946,7 +965,15 @@ function App() {
 
           {data && tab === 'Overview' && (
             <>
-              <section className="stats-grid" aria-label="Today's summary">
+              <div className="overview-date-bar">
+                <div><strong>Activity date</strong><p>Choose a day to review activity. Device connectivity remains live.</p></div>
+                <div className="date-nav">
+                  <button type="button" className="btn btn-secondary btn-icon" aria-label="Previous activity day" onClick={() => setOverviewDate(shiftDate(selectedOverviewDate, -1))}><ChevronLeft size={16} /></button>
+                  <input className="input" type="date" aria-label="Activity date" value={selectedOverviewDate} max={today} onChange={e => setOverviewDate(e.target.value)} />
+                  <button type="button" className="btn btn-secondary" onClick={() => setOverviewDate('')}>Today</button>
+                </div>
+              </div>
+              <section className="stats-grid" aria-label="Selected day summary">
                 <article className="stat-card">
                   <div className="stat-top">
                     <span className="stat-label">Employees</span>
@@ -967,7 +994,7 @@ function App() {
 
                 <article className="stat-card">
                   <div className="stat-top">
-                    <span className="stat-label">Active today</span>
+                    <span className="stat-label">Active time</span>
                     <span className="stat-icon"><ActivityIcon size={15} /></span>
                   </div>
                   <strong className="stat-value">{duration(activeSecondsToday)}</strong>
@@ -976,7 +1003,7 @@ function App() {
 
                 <article className="stat-card">
                   <div className="stat-top">
-                    <span className="stat-label">Idle today</span>
+                    <span className="stat-label">Idle time</span>
                     <span className="stat-icon"><PauseCircle size={15} /></span>
                   </div>
                   <strong className="stat-value">{duration(idleSecondsToday)}</strong>
@@ -989,7 +1016,7 @@ function App() {
                     <span className="stat-icon"><Camera size={15} /></span>
                   </div>
                   <strong className="stat-value">{screenshotsToday}</strong>
-                  <span className="stat-sub">Captured today</span>
+                  <span className="stat-sub">Selected day</span>
                 </article>
               </section>
 
@@ -1107,14 +1134,14 @@ function App() {
               <section className="panel">
                 <div className="panel-header">
                   <div className="panel-title">
-                    <h2>Today&apos;s activity &amp; idle log</h2>
-                    <p>Mouse/keyboard inactivity periods (1 min+ default) and active sessions synced today.</p>
+                    <h2>Activity &amp; idle log</h2>
+                    <p>Active sessions and inactivity periods synced for {selectedOverviewDate}.</p>
                   </div>
                 </div>
 
                 {!(data.segments ?? []).length ? (
                   <div className="empty-state">
-                    <strong>No activity or idle logs synced today yet</strong>
+                    <strong>No activity or idle logs for this date</strong>
                     <p>Active and idle segments will appear here automatically every minute while employees are checked in.</p>
                   </div>
                 ) : (
@@ -1156,6 +1183,9 @@ function App() {
               </section>
             </>
           )}
+
+          {data && tab === 'Reports' && <ReportPage today={today} users={users}
+            load={async (startDate, endDate) => (await call<{ rows: Activity[] }>('report', { startDate, endDate })).rows} />}
 
           {data && tab === 'Employees' && (
             <section className="panel">
