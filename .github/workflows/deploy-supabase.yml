@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - uses: supabase/setup-cli@v2
         with:
-          version: latest
+          version: 2.122.1
       - name: Check deployment credentials
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -47,19 +47,19 @@ jobs:
       - name: Link Supabase project
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --yes
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF"
       - name: Apply database migrations
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase db push --remote --yes
+        run: supabase db push --linked --yes
       - name: Deploy admin API
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy admin-api --remote="$SUPABASE_PROJECT_REF" --no-verify-jwt --use-api --yes
+        run: supabase functions deploy admin-api --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt --use-api --yes
       - name: Deploy retention cleanup
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy retention-cleanup --remote="$SUPABASE_PROJECT_REF" --no-verify-jwt --use-api --yes
+        run: supabase functions deploy retention-cleanup --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt --use-api --yes
       - uses: actions/setup-node@v4
         with:
           node-version: 24
