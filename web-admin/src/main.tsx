@@ -1,3 +1,4 @@
+import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -519,6 +520,12 @@ function App() {
     });
   }, [employeeLogs, logQuery, logActionFilter, userMap]);
 
+  const devicePage = useTablePage(filteredDevices, deviceQuery, deviceFilter);
+  const activityPage = useTablePage(data?.segments ?? []);
+  const userPage = useTablePage(filteredUsers, userQuery, userRoleFilter, userStatusFilter);
+  const segmentPage = useTablePage(segments, selected, date);
+  const logPage = useTablePage(filteredLogs, logQuery, logActionFilter);
+
   const deviceNameById = useMemo(
     () => new Map(devices.map(d => [d.device_id, d.device_name])),
     [devices],
@@ -1018,7 +1025,7 @@ function App() {
                     </p>
                   </div>
                 ) : (
-                  <div className="table-wrap">
+                  <TableFrame label="Devices" pagination={devicePage}>
                     <table>
                       <thead>
                         <tr>
@@ -1035,7 +1042,7 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredDevices.map(d => {
+                        {devicePage.items.map(d => {
                           const user = userMap.get(d.user_id);
                           const status = deviceStatusInfo(d, onlineWindow);
                           return (
@@ -1081,7 +1088,7 @@ function App() {
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </TableFrame>
                 )}
               </section>
 
@@ -1099,7 +1106,7 @@ function App() {
                     <p>Active and idle segments will appear here automatically every minute while employees are checked in.</p>
                   </div>
                 ) : (
-                  <div className="table-wrap">
+                  <TableFrame label="Daily activity" pagination={activityPage}>
                     <table>
                       <thead>
                         <tr>
@@ -1113,7 +1120,7 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {(data.segments ?? []).map(s => {
+                        {activityPage.items.map(s => {
                           const empName = (s.user_id ? userMap.get(s.user_id)?.name : undefined) ?? s.user_id ?? '—';
                           const devName = devices.find(d => d.device_id === s.device_id)?.device_name ?? s.device_id;
                           return (
@@ -1132,7 +1139,7 @@ function App() {
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </TableFrame>
                 )}
               </section>
             </>
@@ -1190,7 +1197,7 @@ function App() {
                   <p>Adjust your search or filter selections, or add a new user account.</p>
                 </div>
               ) : (
-                <div className="table-wrap">
+                <TableFrame label="Users" pagination={userPage}>
                   <table>
                     <thead>
                       <tr>
@@ -1202,7 +1209,7 @@ function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredUsers.map(u => (
+                      {userPage.items.map(u => (
                         <tr key={u.user_id}>
                           <td>
                             <div className="user-cell">
@@ -1248,7 +1255,7 @@ function App() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableFrame>
               )}
             </section>
           )}
@@ -1470,7 +1477,7 @@ function App() {
                   {!segments.length ? (
                     <p className="muted" style={{ fontSize: 13 }}>No activity segments recorded for this date.</p>
                   ) : (
-                    <div className="table-wrap">
+                    <TableFrame label="Employee activity" pagination={segmentPage}>
                       <table>
                         <thead>
                           <tr>
@@ -1483,7 +1490,7 @@ function App() {
                           </tr>
                         </thead>
                         <tbody>
-                          {segments.map(s => (
+                          {segmentPage.items.map(s => (
                             <tr key={s.id}>
                               <td><Badge tone={segmentTone(s.type)} dot>{segmentLabel(s.type)}</Badge></td>
                               <td className="tabular">{timeOnly(s.start_at, zone)}</td>
@@ -1495,7 +1502,7 @@ function App() {
                           ))}
                         </tbody>
                       </table>
-                    </div>
+                    </TableFrame>
                   )}
                 </section>
               )}
@@ -1725,7 +1732,7 @@ function App() {
                   <p>{employeeLogs.length ? 'Try adjusting your search or event filter.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
                 </div>
               ) : (
-                <div className="table-wrap">
+                <TableFrame label="Audit logs" pagination={logPage}>
                   <table>
                     <thead>
                       <tr>
@@ -1737,7 +1744,7 @@ function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredLogs.map(l => {
+                      {logPage.items.map(l => {
                         const emp = userMap.get(l.user_id);
                         const devName = l.device_name ?? (l.device_id ? deviceNameById.get(l.device_id) : undefined) ?? l.device_id ?? '—';
                         return (
@@ -1761,7 +1768,7 @@ function App() {
                       })}
                     </tbody>
                   </table>
-                </div>
+                </TableFrame>
               )}
             </section>
           )}

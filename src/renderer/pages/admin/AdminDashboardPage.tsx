@@ -1,3 +1,4 @@
+import { TableFrame, useTablePage } from '@shared/TableFrame';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
@@ -74,6 +75,8 @@ export function AdminDashboardPage({
         emp.device_name.toLowerCase().includes(q)
       );
     }) ?? [];
+
+  const employeePage = useTablePage(filteredEmployees, search);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
@@ -205,7 +208,7 @@ export function AdminDashboardPage({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <TableFrame desktop label="Employees" pagination={employeePage}>
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
@@ -228,7 +231,7 @@ export function AdminDashboardPage({
                   </td>
                 </tr>
               ) : (
-                filteredEmployees.map((emp) => (
+                employeePage.items.map((emp) => (
                   <tr
                     key={emp.user_id}
                     className="transition hover:bg-slate-50 dark:hover:bg-slate-800/40"
@@ -287,7 +290,7 @@ export function AdminDashboardPage({
               )}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       </div>
     </div>
   );

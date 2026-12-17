@@ -1,3 +1,4 @@
+import { TableFrame, useTablePage } from '@shared/TableFrame';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
@@ -16,6 +17,8 @@ import { getDesktopApi } from '../../services/desktopApi';
 
 export function AdminManagementPage() {
   const [usersConfig, setUsersConfig] = useState<ApprovedUsersConfig | null>(null);
+  const userPage = useTablePage(usersConfig?.users ?? []);
+
   const [auditReport, setAuditReport] = useState<DrivePermissionAuditReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -244,7 +247,7 @@ export function AdminManagementPage() {
         <div className="border-b border-slate-200 px-5 py-3.5 text-sm font-bold dark:border-slate-800">
           Approved Accounts ({usersConfig?.users.length ?? 0})
         </div>
-        <div className="overflow-x-auto">
+        <TableFrame desktop label="Approved accounts" pagination={userPage}>
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
@@ -257,7 +260,7 @@ export function AdminManagementPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {usersConfig?.users.map((u) => (
+              {userPage.items.map((u) => (
                 <tr key={u.user_id}>
                   <td className="px-5 py-3 font-mono font-semibold">{u.user_id}</td>
                   <td className="px-5 py-3">
@@ -305,7 +308,7 @@ export function AdminManagementPage() {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       </div>
 
     </div>
