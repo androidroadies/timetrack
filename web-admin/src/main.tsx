@@ -1,4 +1,5 @@
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
+import { loginErrorMessage } from '../../src/shared/loginError';
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -671,7 +672,7 @@ function App() {
               )}
               {error && (
                 <div className="banner banner-error" role="alert" style={{ marginBottom: 16 }}>
-                  <span className="banner-content"><AlertCircle size={16} /> {error}</span>
+                  <span className="banner-content"><AlertCircle size={16} /> {loginErrorMessage(error)}</span>
                 </div>
               )}
               <form className="login-form" onSubmit={login}>

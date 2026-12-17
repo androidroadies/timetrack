@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import skyTrackLogo from '../Group.svg';
+import { loginErrorMessage } from '@shared/loginError';
 import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
@@ -91,7 +92,7 @@ export function SupabaseEmployeePage() {
 
         {error && (
           <p role="alert" className="mt-4 rounded-xl border border-red-900/70 bg-red-950/60 px-3.5 py-2.5 text-xs text-red-200">
-            {error}
+            {state?.user ? error : loginErrorMessage(error)}
           </p>
         )}
         {!state && <p className="mt-5 text-sm text-zinc-400">Loading…</p>}
