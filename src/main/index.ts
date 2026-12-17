@@ -179,6 +179,8 @@ async function bootstrap(): Promise<void> {
       getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
     });
     supabaseMonitorRef = monitor;
+    // Offline or invalid credentials should still allow a fresh login.
+    await monitor.restoreSession().catch(() => undefined);
     ipcMain.handle('supabase:state', () => monitor.state());
     ipcMain.handle('supabase:login', (_event, email: unknown, password: unknown) => {
       if (typeof email !== 'string' || email.length > 254 || typeof password !== 'string' || password.length > 128)

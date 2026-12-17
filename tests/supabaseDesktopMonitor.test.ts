@@ -164,6 +164,49 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
     await monitor.shutdown();
   });
 
+  it('restores employee access after several days but forgets signed-out and revoked tokens', async () => {
+    const dir = await makeTempDir();
+    const createMonitor = () => new SupabaseDesktopMonitor({
+      dir, crypto: new CryptoService(dir, mockSafe),
+      device: { device_id: 'DEV-1', device_name: 'PC', os: 'Windows', platform: 'win32' },
+      capture: { getMacScreenPermissionStatus: () => 'not-applicable' } as unknown as ScreenshotCaptureService,
+      guard: {} as SensitiveAppGuard,
+    });
+    let revoked = false;
+    let logins = 0;
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      const { action } = JSON.parse(String(init?.body));
+      if (action === 'desktop_login') {
+        logins++;
+        return Response.json({ token: 'a'.repeat(64), expires: null,
+          user: { user_id: 'emp-1', name: 'Alice', email: 'alice@example.com' } });
+      }
+      if (revoked) return Response.json({ error: 'Access denied' }, { status: 403 });
+      return Response.json({ settings: { timezone: 'UTC', sync_interval_seconds: 60, retention_days: 7 } });
+    }) as typeof fetch;
+    const first = createMonitor();
+    await first.login('alice@example.com', 'password');
+    vi.setSystemTime(new Date('2026-12-19T10:00:10Z'));
+    await first.control('start');
+    await first.shutdown();
+    const next = createMonitor();
+    await next.restoreSession();
+    expect(next.state()).toMatchObject({ user: { user_id: 'emp-1' }, status: 'idle' });
+    expect(logins).toBe(1);
+    await next.logout();
+    const fresh = createMonitor();
+    await fresh.restoreSession();
+    expect(fresh.state().user).toBeNull();
+    await fresh.login('alice@example.com', 'password');
+    await fresh.shutdown();
+    revoked = true;
+    await expect(createMonitor().restoreSession()).rejects.toThrow('Access denied');
+    revoked = false;
+    const last = createMonitor();
+    await last.restoreSession();
+    expect(last.state().user).toBeNull();
+  });
+
   it('replays a completed offline day without changing live status', async () => {
     vi.setSystemTime(new Date('2026-12-16T23:59:30Z'));
     const dir = await makeTempDir();

@@ -131,8 +131,12 @@ when both values are set. Sign in with an employee account created in the
 admin website, acknowledge the monitoring notice and start monitoring.
 The dashboard receives device status, daily totals, time segments and
 screenshots. Offline screenshots are encrypted locally and retried while
-the employee session remains available. Sign in again after the 12-hour
-session expires to resume pending uploads.
+the employee session remains available. After deploying the migration and
+admin-api, sign in once in the updated desktop app. New employee sessions
+have no time limit. The app stores the token using OS encryption and verifies
+it online at startup. Monitoring still requires a manual start. Sign out on
+shared computers. Password resets, suspension and role changes revoke access.
+Web admin sessions retain their 12-hour limit.
 
 For a packaged desktop build, set the same variables in the build environment
 or local `.env` before running `npm run dist:win` or `npm run dist:mac`.

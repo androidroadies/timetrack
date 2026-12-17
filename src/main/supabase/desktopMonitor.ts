@@ -12,7 +12,8 @@ import type { CryptoService } from '../security/cryptoService';
 import type { ScreenshotCaptureService } from '../screenshot/captureService';
 import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
 
-type DesktopSession = { token: string; expires: string; user: { user_id: string; name: string; email: string } };
+type DesktopSession = { token: string; expires: string | null; user: { user_id: string; name: string; email: string } };
+const sessionFile = 'supabase-session.enc';
 
 declare const __BUILD_SUPABASE_URL__: string | undefined;
 declare const __BUILD_SUPABASE_KEY__: string | undefined;
@@ -56,12 +57,13 @@ export class SupabaseDesktopMonitor {
     const response = await fetch(url + '/functions/v1/admin-api', {
       method: 'POST', headers: { 'Content-Type': 'application/json', apikey: key,
         ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-      body: JSON.stringify({ ...payload, action }), signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ ...payload, action }), signal: AbortSignal.timeout(action === 'desktop_settings' ? 10000 : 60000),
     });
     const result = await response.json() as T & { error?: string };
     if (!response.ok) {
       if (token && (response.status === 401 || response.status === 403)) {
         this.accessRevoked = true;
+        await this.deps.crypto.deleteSecretFile(sessionFile);
       }
       throw new Error(result.error || 'Supabase request failed');
     }
@@ -75,6 +77,14 @@ export class SupabaseDesktopMonitor {
       deviceId: this.deps.device.device_id,
       deviceName: this.deps.device.device_name,
     }, undefined);
+    return this.openSession(session, true);
+  }
+  async restoreSession() {
+    const saved = await this.deps.crypto.decryptSecretJson<{ url: string; session: DesktopSession }>(sessionFile);
+    if (!saved || saved.url !== supabaseDesktopConfig().url || saved.session.expires !== null) return;
+    await this.openSession(saved.session, false);
+  }
+  private async openSession(session: DesktopSession, remember: boolean) {
     const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings', {}, session.token);
     const userDir = path.join(this.deps.dir, 'supabase', crypto.createHash('sha256').update(session.user.user_id).digest('hex'));
     const queue = new OfflineQueueService(userDir, this.deps.crypto);
@@ -84,9 +94,12 @@ export class SupabaseDesktopMonitor {
     const pendingEvents = await readJsonFile<typeof this.pendingActiveEvents>(eventsPath);
     const s = remote.settings;
     this.applySettings(s);
+    await activity.loadOrCreateToday(session.user.user_id, this.settings.timezone);
+    if (remember && session.expires === null) {
+      await this.deps.crypto.encryptSecretJson(sessionFile, { url: supabaseDesktopConfig().url, session });
+    }
     this.accessRevoked = false;
     this.session = session; this.queue = queue; this.activity = activity;
-    await activity.loadOrCreateToday(session.user.user_id, this.settings.timezone);
     this.isIdle = false;
     this.lastActiveAuditMinute = null;
     this.lastActiveTransitionMs = 0;
@@ -94,7 +107,8 @@ export class SupabaseDesktopMonitor {
     this.pendingActiveEvents = pendingEvents ?? [];
     this.message = 'Ready to check in.';
     this.startTimer();
-    await this.tick();
+    // On startup the timer will flush queued uploads after the window opens.
+    if (remember) await this.tick();
     return this.state();
   }
   private applySettings(s: Record<string, unknown>) {
@@ -140,7 +154,7 @@ export class SupabaseDesktopMonitor {
     const session = this.session, queue = this.queue, activity = this.activity;
     if (!session || !queue || !activity) return;
     if (this.accessRevoked) return;
-    if (Date.parse(session.expires) <= Date.now()) {
+    if (session.expires !== null && Date.parse(session.expires) <= Date.now()) {
       if (this.status !== 'idle') await activity.closeActiveSegment(session.user.user_id, this.settings.timezone);
       this.status = 'idle'; this.consent = false;
       this.message = 'Session expired. Sign out and sign in again.';
@@ -328,7 +342,7 @@ export class SupabaseDesktopMonitor {
   async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true) {
     if (!this.session || !this.activity) throw new Error('Sign in first.');
     if (this.accessRevoked && action !== 'stop' && action !== 'pause') throw new Error('Access revoked. Sign out and sign in again.');
-    if (Date.parse(this.session.expires) <= Date.now() && action !== 'stop' && action !== 'pause')
+    if (this.session.expires !== null && Date.parse(this.session.expires) <= Date.now() && action !== 'stop' && action !== 'pause')
       throw new Error('Session expired. Sign out and sign in again.');
     const previous = this.status;
     if (action === 'pause' && previous === 'monitoring') this.status = 'paused_manual';
@@ -373,6 +387,7 @@ export class SupabaseDesktopMonitor {
     this.nextSync = 0;
   }
   async logout() {
+    await this.deps.crypto.deleteSecretFile(sessionFile);
     this.isIdle = false;
     this.lastInputSampleAt = 0;
     this.status = 'idle';

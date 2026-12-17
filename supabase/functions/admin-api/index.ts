@@ -34,12 +34,14 @@ type Admin = { user_id: string; email: string; role: string; status: string }
 async function authenticate(req: Request, adminOnly = true): Promise<Admin> {
   const token = req.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
   if (!token) fail(401, 'Please sign in')
-  const session = checked(await db.from('user_sessions').select('id,user_id,expires_at,revoked_at')
+  const session = checked(await db.from('user_sessions').select('id,user_id,client_type,expires_at,revoked_at')
     .eq('token_hash', await digest(token)).maybeSingle())
-  if (!session || session.revoked_at || Date.parse(session.expires_at) <= Date.now()) fail(401, 'Session expired')
+  if (!session || session.revoked_at ||
+    (session.expires_at !== null && !(Date.parse(session.expires_at) > Date.now()))) fail(401, 'Session expired')
+  if (session.client_type !== (adminOnly ? 'web' : 'desktop')) fail(403, 'Access denied')
   const user = checked(await db.from('approved_users').select('user_id,email,role,status')
     .eq('user_id', session.user_id).maybeSingle())
-  if (!user || user.status !== 'active' || (adminOnly && user.role !== 'admin')) fail(403, 'Access denied')
+  if (!user || user.status !== 'active' || user.role !== (adminOnly ? 'admin' : 'employee')) fail(403, 'Access denied')
   return user
 }
 function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }) {
@@ -101,7 +103,7 @@ async function handle(req: Request) {
     if (action === 'desktop_login' && user.role !== 'employee') fail(403, 'Use the admin website for admin access')
     const token = random(32)
     checked(await db.from('admin_login_limits').delete().eq('key_hash', await digest(email)))
-    const expires = new Date(Date.now() + 12 * 3600000).toISOString()
+    const expires = action === 'desktop_login' ? null : new Date(Date.now() + 12 * 3600000).toISOString()
     checked(await db.from('user_sessions').insert({
       user_id: user.user_id, token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
     }))
@@ -338,10 +340,10 @@ async function handle(req: Request) {
       values.password_hash = await passwordHash(passwordField(body.password), salt)
     }
     if (body.userId) {
-      const existing = checked(await db.from('approved_users').select('user_id').eq('user_id', id).maybeSingle())
+      const existing = checked(await db.from('approved_users').select('user_id,role').eq('user_id', id).maybeSingle())
       if (!existing) fail(404, 'User not found')
       checked(await db.from('approved_users').update(values).eq('user_id', id))
-      if (body.password || body.status === 'suspended')
+      if (body.password || body.status === 'suspended' || existing.role !== body.role)
         checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('user_id', id))
     } else {
       if (!values.password_hash) fail(400, 'A password is required for a new user')
