@@ -57,9 +57,16 @@ for (const version of applied) {
   if (!localVersions.has(version)) throw new Error(`Remote migration ${version} is missing locally. Reconcile migration history before deploying.`)
 }
 const latestApplied = [...applied].sort().at(-1)
+// These two migrations were added after the desktop session migration was applied.
+const outOfOrderAllowed = new Set(['202612160004', '202612160005'])
 for (const migration of files) {
   if (applied.has(migration.version)) continue
-  if (latestApplied && migration.version < latestApplied) throw new Error(`Migration ${migration.version} precedes the latest applied migration.`)
+  if (latestApplied && migration.version < latestApplied && !outOfOrderAllowed.has(migration.version)) {
+    throw new Error(`Migration ${migration.version} precedes the latest applied migration.`)
+  }
+}
+for (const migration of files) {
+  if (applied.has(migration.version)) continue
   console.log(`Applying ${migration.file}`)
   psql(['--single-transaction', '-c', 'SET ROLE postgres', '-f', join(directory, migration.file),
     '-c', `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('${migration.version}', '${migration.name}')`])
