@@ -18,7 +18,7 @@ export function reportCsv(rows: Activity[], users: User[]): string {
     ['Date', 'Employee', 'Email', 'Device', 'Active seconds', 'Idle seconds', 'Manual pause seconds', 'System pause seconds', 'Screenshots'],
     ...rows.map(row => {
       const user = names.get(row.user_id);
-      return [row.local_date, user?.name ?? row.user_id, user?.email ?? '', row.device_name ?? row.device_id ?? '',
+      return [row.local_date, row.employee_name ?? user?.name ?? row.user_id, row.employee_email ?? user?.email ?? '', row.device_name ?? row.device_id ?? '',
         row.monitored_seconds, row.idle_seconds ?? 0, row.manual_pause_seconds, row.system_pause_seconds ?? 0, row.screenshots_count];
     }),
   ];

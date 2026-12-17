@@ -1840,3 +1840,81 @@ td.actions-col {
   .report-summary { grid-template-columns: 1fr; }
   .report-filters .btn { flex: 1; }
 }
+
+/* Phone layouts and typography */
+@media (max-width: 600px) {
+  html, body {
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  :root { --control-h: 44px; }
+
+  .input, .select, .login-form .input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .btn, .btn-sm, .nav-item, .theme-switch, .signout-btn, .day-chip {
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .btn-icon, .btn-icon.btn-sm { min-width: 44px; }
+  .password-toggle { top: 0; right: 0; width: 44px; height: 44px; }
+  .password-field .input { padding-right: 48px; }
+
+  .sidebar { padding: 12px 14px; }
+  .sidebar-nav {
+    gap: 6px;
+    margin-inline: -14px;
+    padding: 0 14px 6px;
+    scroll-padding-inline: 14px;
+  }
+  .nav-item { flex-shrink: 0; }
+  .sidebar-footer { gap: 8px; }
+  .account-card { min-width: 0; padding: 8px; }
+  .main-area { width: 100%; padding: 16px 12px 32px; }
+  .page-container { gap: 14px; }
+  .page-header { gap: 12px; padding-bottom: 14px; }
+  .page-header h1 { font-size: 24px; }
+  .header-actions { width: 100%; gap: 8px; }
+  .pill-meta, .auto-refresh-toggle { min-height: 44px; }
+  .panel, .settings-card { padding: 14px; min-width: 0; }
+  .panel-title h2, .settings-card-head h2 { font-size: 18px; }
+  .panel-title p, .settings-card-head p, .field-label, .field-hint,
+  .stat-sub, .stat-label, .user-cell-sub, .shot-sub, .summary-tile span,
+  .report-summary span, .overview-date-bar p, .report-result-head p {
+    font-size: 14px;
+  }
+  .stat-card { padding: 12px; }
+  .stat-top { flex-wrap: wrap; }
+  .stat-label { white-space: normal; }
+  .stat-value { font-size: 21px; }
+  .stats-grid, .summary-strip { gap: 8px; }
+  .toolbar, .report-filters { align-items: stretch; gap: 8px; }
+  .toolbar-grow, .toolbar-select, .report-filters .field {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+  .overview-date-bar, .date-nav { width: 100%; }
+  .date-nav .input { min-width: 0; width: 0; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { font-size: 14px; }
+  th { font-size: 12px; }
+  th, td { padding: 10px; }
+  .pagination-bar { flex-wrap: wrap; }
+  .gallery-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: 10px; }
+  .overlay { padding: 12px; }
+  .dialog, .lightbox { padding: 16px; max-height: 90dvh; overflow: auto; }
+  .lightbox-stage { min-height: 160px; }
+  .landing-nav-inner { flex-wrap: wrap; }
+  .landing-page .login-card { padding: 20px; }
+}
+
+@media (max-width: 360px) {
+  .stats-grid, .summary-strip { grid-template-columns: 1fr; }
+  .sidebar-footer .account-card { flex-wrap: wrap; }
+}

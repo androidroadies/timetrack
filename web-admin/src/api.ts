@@ -65,6 +65,8 @@ export type Device = {
 
 export type Activity = {
   user_id: string;
+  employee_name?: string | null;
+  employee_email?: string | null;
   device_id?: string;
   device_name?: string;
   local_date: string;

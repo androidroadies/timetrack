@@ -20,7 +20,10 @@ export function ReportPage({ today, users, load }: {
     active: sum.active + row.monitored_seconds, idle: sum.idle + (row.idle_seconds ?? 0),
     shots: sum.shots + row.screenshots_count,
   }), { active: 0, idle: 0, shots: 0 });
-  const hours = (seconds: number) => `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds % 3600 / 60)).padStart(2, '0')}m`;
+  const hours = (seconds: number) => {
+    const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = Math.floor(seconds % 60);
+    return `${h}h ${String(m).padStart(2, '0')}m${s ? ` ${String(s).padStart(2, '0')}s` : ''}`;
+  };
 
   async function generate(event: FormEvent) {
     event.preventDefault();
@@ -80,7 +83,7 @@ export function ReportPage({ today, users, load }: {
       {rows.length ? <TableFrame label="Activity report" pagination={page}><table>
         <thead><tr><th>Date</th><th>Employee</th><th>Device</th><th>Active</th><th>Idle</th><th>Paused</th><th>Captures</th></tr></thead>
         <tbody>{page.items.map((row, i) => <tr key={`${row.local_date}-${row.user_id}-${row.device_id}-${i}`}>
-          <td>{row.local_date}</td><td>{names.get(row.user_id)?.name ?? row.user_id}</td><td>{row.device_name ?? row.device_id ?? '—'}</td>
+          <td>{row.local_date}</td><td>{row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id}</td><td>{row.device_name ?? row.device_id ?? '—'}</td>
           <td>{hours(row.monitored_seconds)}</td><td>{hours(row.idle_seconds ?? 0)}</td>
           <td>{hours(row.manual_pause_seconds + (row.system_pause_seconds ?? 0))}</td><td>{row.screenshots_count}</td>
         </tr>)}</tbody>

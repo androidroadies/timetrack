@@ -332,15 +332,15 @@ async function handle(req: Request) {
     if (end < start || Date.parse(end) - Date.parse(start) > 89 * 86400000) fail(400, 'Choose a range of up to 90 days')
     const rows = []
     // Supabase limits each response. Read every page and reject oversized exports.
-    for (let offset = 0; ; offset += 1000) {
-      const result = await db.from('daily_activities').select('*', { count: 'exact' })
+    for (let offset = 0; ;) {
+      const result = await db.from('daily_activities').select('*, employee:approved_users!daily_activities_user_id_fkey(name,email)', { count: 'exact' })
         .gte('local_date', start).lte('local_date', end)
         .order('local_date').order('user_id').order('device_id').range(offset, offset + 999)
       const page = checked(result) ?? []
       if ((result.count ?? 0) > 10000) fail(400, 'Report exceeds 10,000 rows. Choose a shorter range.')
-      rows.push(...page)
-      if (page.length < 1000) break
-      if (rows.length >= 10000) break
+      rows.push(...page.map(({ employee, ...row }) => ({ ...row, employee_name: employee?.name, employee_email: employee?.email })))
+      offset += page.length
+      if (!page.length || offset >= (result.count ?? offset)) break
     }
     return { rows, startDate: start, endDate: end }
   }
