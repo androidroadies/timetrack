@@ -539,6 +539,36 @@ async function handle(req: Request) {
     })
     return { ok: true, userId }
   }
+  if (action === 'delete_organization') {
+    if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
+    const orgId = stringField(body.organizationId, 'organization ID', 64)
+    if (orgId === 'org_001') fail(400, 'Cannot delete the default organization')
+    const org = checked(await db.from('organizations').select('id,name,slug').eq('id', orgId).maybeSingle())
+    if (!org) fail(404, 'Organization not found')
+
+    let deletedImages = 0
+    for (let offset = 0; ; ) {
+      const shots = checked(await db.from('screenshots').select('id,storage_bucket,storage_path')
+        .eq('organization_id', orgId).range(offset, offset + 99))
+      if (!shots || !shots.length) break
+      const paths = shots.filter(s => s.storage_bucket === 'screenshots' && s.storage_path).map(s => s.storage_path)
+      if (paths.length) {
+        const removed = await db.storage.from('screenshots').remove(paths)
+        if (removed.error) throw new Error('Failed to delete organization screenshot images')
+        deletedImages += paths.length
+      }
+      if (shots.length < 100) break
+      offset += 100
+    }
+
+    checked(await db.from('organizations').delete().eq('id', orgId))
+    await adminAudit({
+      actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+      organization_id: null, action: 'org_deleted', target_id: orgId,
+      details: `Deleted organization "${org.name}" (${org.slug}) and ${deletedImages} screenshot image(s)`,
+    })
+    return { ok: true, deletedImages }
+  }
   if (action === 'super_audit_logs') {
     if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
     let query = db.from('admin_audit_logs').select('*')

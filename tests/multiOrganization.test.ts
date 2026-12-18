@@ -32,6 +32,9 @@ describe('Multi-Organization & Super Admin Implementation', () => {
     expect(apiCode).toContain("action === 'super_dashboard'");
     expect(apiCode).toContain("action === 'create_organization'");
     expect(apiCode).toContain("action === 'toggle_organization_status'");
+    expect(apiCode).toContain("action === 'delete_organization'");
+    expect(apiCode).toContain("if (orgId === 'org_001') fail(400, 'Cannot delete the default organization')");
+    expect(apiCode).toContain("db.storage.from('screenshots').remove(paths)");
   });
 
   it('scopes retention-cleanup per organization', () => {

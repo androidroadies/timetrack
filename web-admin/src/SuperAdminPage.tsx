@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2, CheckCircle2, Edit3, Eye, History, LogOut, Plus, Power,
-  RefreshCw, Search, Shield, UserPlus, Users, XCircle,
+  RefreshCw, Search, Shield, Trash2, UserPlus, Users, XCircle,
 } from 'lucide-react';
 import { AdminAuditLog, ApiError, Organization, Session, SuperDashboard, api } from './api';
 import skyTrackLogo from './logo.svg';
@@ -33,6 +33,7 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
   const [adminOrg, setAdminOrg] = useState<Organization | null>(null);
   const [confirmToggle, setConfirmToggle] = useState<Organization | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Organization | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   // Create form state
@@ -189,6 +190,25 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update organization status');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDeleteOrg() {
+    if (!confirmDelete) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await api<{ ok: boolean; deletedImages: number }>('delete_organization', session.token, {
+        organizationId: confirmDelete.id,
+      });
+      const orgName = confirmDelete.name;
+      setConfirmDelete(null);
+      setNotice(`Deleted organization "${orgName}" and ${res.deletedImages} screenshot image(s).`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete organization');
     } finally {
       setSubmitting(false);
     }
@@ -371,6 +391,17 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                           >
                             {org.status === 'active' ? 'Deactivate' : 'Activate'}
                           </button>
+                          {org.id !== 'org_001' && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(org)}
+                              className="btn btn-secondary btn-icon btn-sm"
+                              title="Delete Organization & Images"
+                              style={{ color: 'var(--danger-text)' }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -538,6 +569,32 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
               <button type="button" onClick={() => setConfirmToggle(null)} className="btn btn-secondary">Cancel</button>
               <button disabled={submitting} type="button" onClick={() => void handleToggleStatus()} className="btn btn-primary">
                 {submitting ? 'Updating...' : 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmDelete && (
+        <div className="sa-modal-backdrop">
+          <div className="sa-modal sa-modal-sm">
+            <h2>Delete Organization</h2>
+            <p className="secondary-text" style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>
+              Are you sure you want to permanently delete{' '}
+              <strong style={{ color: 'var(--text)' }}>{confirmDelete.name}</strong> ({confirmDelete.slug})?
+              This will permanently remove all employees, activity logs, and{' '}
+              <strong style={{ color: 'var(--danger-text)' }}>all screenshot images</strong> for this organization.
+            </p>
+            <div className="sa-modal-footer">
+              <button type="button" onClick={() => setConfirmDelete(null)} className="btn btn-secondary">Cancel</button>
+              <button
+                disabled={submitting}
+                type="button"
+                onClick={() => void handleDeleteOrg()}
+                className="btn btn-primary"
+                style={{ background: '#dc2626', borderColor: '#dc2626' }}
+              >
+                {submitting ? 'Deleting...' : 'Delete Organization'}
               </button>
             </div>
           </div>
