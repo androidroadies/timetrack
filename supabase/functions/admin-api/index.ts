@@ -44,10 +44,10 @@ async function authenticate(req: Request, adminOnly = true): Promise<Admin> {
   if (!user || user.status !== 'active' || user.role !== (adminOnly ? 'admin' : 'employee')) fail(403, 'Access denied')
   return user
 }
-function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }) {
+function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }, pauseReason: string | null) {
   if (segment.reason === 'day_rollover') return null
   if (segment.type === 'idle') return { action: 'idle_started', details: 'No mouse/keyboard activity' }
-  if (segment.type === 'paused_manual') return { action: 'manual_pause', details: segment.reason || 'Manual pause' }
+  if (segment.type === 'paused_manual') return { action: 'manual_pause', details: pauseReason || segment.reason || 'Manual pause' }
   if (segment.type === 'paused_system') return { action: 'system_pause', details: segment.reason || 'Screen lock or sleep' }
   if (segment.reason === 'activity_resumed') return { action: 'activity_resumed', details: 'Mouse/keyboard activity resumed' }
   if (segment.reason === 'user_resumed') return { action: 'check_in', details: 'Resumed work' }
@@ -211,6 +211,8 @@ async function handle(req: Request) {
           const normalized = { id: segmentId, user_id: user.user_id, device_id: deviceId, local_date: date,
             type: segment.type, start_at: segment.start_at, end_at: segment.end_at || null,
             duration_seconds: count(segment.duration_seconds), reason: typeof segment.reason === 'string' ? segment.reason.slice(0, 100) : null }
+          const pauseReason = segment.pause_reason === undefined ? null : stringField(segment.pause_reason, 'pause reason', 500)
+          if (pauseReason && (normalized.type !== 'paused_manual' || normalized.reason !== 'user_paused')) fail(400, 'Invalid manual pause')
           if (normalized.reason === 'user_checked_out') {
             if (normalized.type !== 'idle' || normalized.start_at !== normalized.end_at || normalized.duration_seconds !== 0) {
               fail(400, 'Invalid checkout event')
@@ -226,7 +228,7 @@ async function handle(req: Request) {
             continue
           }
           segments.push(normalized)
-          const mapped = mapSegmentAudit(normalized)
+          const mapped = mapSegmentAudit(normalized, pauseReason)
           if (mapped) {
             if (mapped.action === 'check_in' || mapped.action === 'activity_resumed') {
               transitionMinutes.add(new Date(normalized.start_at).toISOString().slice(0, 16))
