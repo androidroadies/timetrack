@@ -335,14 +335,14 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                 <thead>
                   <tr>
                     <th>Logo</th>
-                    <th>Organization Name</th>
+                    <th>Organization</th>
                     <th>Code</th>
                     <th>Administrator</th>
-                    <th>Total Employees</th>
-                    <th>Active Employees</th>
+                    <th>Total</th>
+                    <th>Active</th>
                     <th>Storage</th>
                     <th>Status</th>
-                    <th>Created Date</th>
+                    <th>Created</th>
                     <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
@@ -421,6 +421,85 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            <div className="sa-mobile-cards">
+              {loading && !data ? (
+                <div className="sa-mobile-card muted" style={{ textAlign: 'center' }}>Loading organizations...</div>
+              ) : filteredOrgs.length === 0 ? (
+                <div className="sa-mobile-card muted" style={{ textAlign: 'center' }}>No organizations match your filter.</div>
+              ) : filteredOrgs.map(org => (
+                <div key={org.id} className="sa-mobile-card">
+                  <div className="sa-mobile-card-head">
+                    <div className="sa-mobile-card-title">
+                      <img src={skyTrackLogo} alt={org.name} className="sa-logo-badge" />
+                      <div>
+                        <strong>{org.name}</strong>
+                        <span className="mono">{org.slug}</span>
+                      </div>
+                    </div>
+                    <span className={`sa-pill ${org.status === 'active' ? 'sa-pill-active' : 'sa-pill-inactive'}`}>
+                      {org.status}
+                    </span>
+                  </div>
+                  <div className="sa-mobile-grid">
+                    <div className="sa-mobile-kv">
+                      <span>Administrator</span>
+                      <strong>{org.admins.length ? org.admins.map(a => a.email).join(', ') : 'None'}</strong>
+                    </div>
+                    <div className="sa-mobile-kv">
+                      <span>Employees (Active / Total)</span>
+                      <strong>{org.active_employees} / {org.total_employees}</strong>
+                    </div>
+                    <div className="sa-mobile-kv">
+                      <span>Storage</span>
+                      <strong>{formatBytes(org.storage_bytes)}</strong>
+                    </div>
+                    <div className="sa-mobile-kv">
+                      <span>Created</span>
+                      <strong>{new Date(org.created_at).toLocaleDateString()}</strong>
+                    </div>
+                  </div>
+                  <div className="sa-mobile-actions">
+                    <button type="button" onClick={() => onSelectOrg(org)} className="btn btn-primary btn-sm">
+                      <Eye size={13} /> View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingOrg(org);
+                        setEName(org.name);
+                        setESlug(org.slug);
+                        setEStorage(org.storage_provider);
+                        setEFolderId(String((org.storage_config as Record<string, unknown>)?.root_folder_id ?? ''));
+                      }}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      <Edit3 size={13} /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setAdminOrg(org); setAName(''); setAEmail(''); setAPassword(''); }}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      <UserPlus size={13} /> Admin
+                    </button>
+                    <button type="button" onClick={() => setConfirmToggle(org)} className="btn btn-secondary btn-sm">
+                      {org.status === 'active' ? 'Deactivate' : 'Activate'}
+                    </button>
+                    {org.id !== 'org_001' && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(org)}
+                        className="btn btn-secondary btn-sm"
+                        style={{ color: 'var(--danger-text)' }}
+                      >
+                        <Trash2 size={13} /> Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           </>
         )}
