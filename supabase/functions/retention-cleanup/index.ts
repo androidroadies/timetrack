@@ -28,39 +28,54 @@ Deno.serve(async req => {
     if (!config?.secret_value || !await equalSecret(req.headers.get('x-cron-secret') ?? '', config.secret_value)) {
       return new Response('Unauthorized', { status: 401 })
     }
-    const settings = checked(await db.from('workspace_settings').select('retention_days').eq('id', 1).single())
-    const days = settings.retention_days
-    if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('Invalid retention setting')
-    const cutoff = new Date(Date.now() - days * 86400000).toISOString()
-    let storageCount = 0
-    let dbCount = 0
+    const allSettings = checked(await db.from('workspace_settings').select('organization_id,retention_days'))
+    let totalStorageCount = 0
+    let totalDbCount = 0
     let errorMessage: string | null = null
-    try {
-      // Bound each invocation. Remaining expired images are handled on the next run.
-      for (let batch = 0; batch < 10; batch++) {
-        const rows = checked(await db.from('screenshots').select('id,storage_bucket,storage_path')
-          .lt('captured_at', cutoff).order('captured_at').limit(100))
-        if (!rows.length) break
-        if (rows.some(row => row.storage_bucket !== 'screenshots')) throw new Error('Unexpected screenshot bucket')
-        const removed = await db.storage.from('screenshots').remove(rows.map(row => row.storage_path))
-        if (removed.error) throw new Error('Screenshot storage deletion failed')
-        storageCount += rows.length
-        checked(await db.from('screenshots').delete().in('id', rows.map(row => row.id)))
-        dbCount += rows.length
+
+    for (const settings of (allSettings ?? [])) {
+      const orgId = settings.organization_id
+      const days = settings.retention_days
+      if (!orgId || !Number.isInteger(days) || days < 1 || days > 3650) continue
+      const cutoff = new Date(Date.now() - days * 86400000).toISOString()
+      let storageCount = 0
+      let dbCount = 0
+      let orgError: string | null = null
+      try {
+        for (let batch = 0; batch < 10; batch++) {
+          const rows = checked(await db.from('screenshots').select('id,storage_bucket,storage_path')
+            .eq('organization_id', orgId)
+            .lt('captured_at', cutoff).order('captured_at').limit(100))
+          if (!rows.length) break
+          if (rows.some(row => row.storage_bucket !== 'screenshots')) throw new Error('Unexpected screenshot bucket')
+          const removed = await db.storage.from('screenshots').remove(rows.map(row => row.storage_path))
+          if (removed.error) throw new Error('Screenshot storage deletion failed')
+          storageCount += rows.length
+          checked(await db.from('screenshots').delete().in('id', rows.map(row => row.id)))
+          dbCount += rows.length
+        }
+      } catch (err) {
+        orgError = err instanceof Error ? err.message : 'Screenshot cleanup failed'
       }
-    } catch (err) {
-      errorMessage = err instanceof Error ? err.message : 'Screenshot cleanup failed'
+      checked(await db.from('retention_cleanup_logs').insert({
+        organization_id: orgId, triggered_by: 'cron', retention_days: days, cutoff_at: cutoff,
+        deleted_storage_count: storageCount, deleted_db_count: dbCount, error_message: orgError,
+      }))
+      totalStorageCount += storageCount
+      totalDbCount += dbCount
+      if (orgError) errorMessage = errorMessage ? `${errorMessage}; ${orgId}: ${orgError}` : `${orgId}: ${orgError}`
     }
+
+    // Global history cleanup using minimum retention_days across orgs
+    const minDays = Math.min(...(allSettings ?? []).map(s => s.retention_days).filter(d => Number.isInteger(d) && d >= 1), 90)
+    const globalCutoff = new Date(Date.now() - minDays * 86400000).toISOString()
     try {
-      dbCount += checked(await db.rpc('cleanup_employee_history', { p_cutoff: cutoff }))
+      totalDbCount += checked(await db.rpc('cleanup_employee_history', { p_cutoff: globalCutoff }))
     } catch {
       errorMessage = errorMessage ? errorMessage + '; Activity cleanup failed' : 'Activity cleanup failed'
     }
-    checked(await db.from('retention_cleanup_logs').insert({
-      triggered_by: 'cron', retention_days: days, cutoff_at: cutoff,
-      deleted_storage_count: storageCount, deleted_db_count: dbCount, error_message: errorMessage,
-    }))
-    return Response.json({ deleted_storage_count: storageCount, deleted_db_count: dbCount, error: errorMessage },
+
+    return Response.json({ deleted_storage_count: totalStorageCount, deleted_db_count: totalDbCount, error: errorMessage },
       { status: errorMessage ? 500 : 200 })
   } catch {
     console.error('Retention cleanup failed')

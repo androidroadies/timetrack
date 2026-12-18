@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '..');
+
+describe('Multi-Organization & Super Admin Implementation', () => {
+  it('defines an idempotent migration that preserves org_001', () => {
+    const sql = fs.readFileSync(
+      path.join(root, 'supabase/migrations/202612180001_multi_organization.sql'),
+      'utf8',
+    );
+    expect(sql).toContain("create table if not exists public.organizations");
+    expect(sql).toContain("values ('org_001', 'Default Organization', 'default', 'active', 'supabase')");
+    expect(sql).toContain('on conflict (id) do nothing');
+    expect(sql).toContain("check (role in ('super_admin', 'admin', 'employee'))");
+    expect(sql).toContain('create table if not exists public.admin_audit_logs');
+    expect(sql).toContain('revoke all on public.organizations from anon, authenticated');
+    expect(sql).toContain('revoke all on public.admin_audit_logs from anon, authenticated');
+  });
+
+  it('enforces organization isolation and super_admin RBAC in admin-api', () => {
+    const apiCode = fs.readFileSync(
+      path.join(root, 'supabase/functions/admin-api/index.ts'),
+      'utf8',
+    );
+    expect(apiCode).toContain('function resolveOrgId(actor: AuthUser, requestedOrgId: unknown): string');
+    expect(apiCode).toContain("if (!org || org.status !== 'active') fail(403, 'Organization is inactive')");
+    expect(apiCode).toContain("if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')");
+    expect(apiCode).toContain('if (!targetUser || targetUser.organization_id !== orgId) fail(403, \'Access denied\')');
+    expect(apiCode).toContain('organizations/${encodeURIComponent(orgId)}/employees/${encodeURIComponent(user.user_id)}/${date}/${ownedId}.jpg');
+    expect(apiCode).toContain("action === 'super_dashboard'");
+    expect(apiCode).toContain("action === 'create_organization'");
+    expect(apiCode).toContain("action === 'toggle_organization_status'");
+  });
+
+  it('scopes retention-cleanup per organization', () => {
+    const cleanupCode = fs.readFileSync(
+      path.join(root, 'supabase/functions/retention-cleanup/index.ts'),
+      'utf8',
+    );
+    expect(cleanupCode).toContain("select('organization_id,retention_days')");
+    expect(cleanupCode).toContain(".eq('organization_id', orgId)");
+  });
+});

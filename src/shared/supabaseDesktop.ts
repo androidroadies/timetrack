@@ -25,7 +25,12 @@ export type AppUpdateState = {
 
 export type SupabaseDesktopState = {
   enabled: boolean;
-  user: { name: string; email: string } | null;
+  user: {
+    name: string;
+    email: string;
+    organization_id?: string | null;
+    organization_name?: string | null;
+  } | null;
   status: 'idle' | 'monitoring' | 'paused_manual' | 'paused_system';
   seconds: number;
   idleSeconds: number;

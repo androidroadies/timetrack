@@ -30,19 +30,52 @@ function checked<T>(result: { data: T; error: unknown }): T {
   if (result.error) throw new Error('Database operation failed')
   return result.data
 }
-type Admin = { user_id: string; email: string; role: string; status: string }
-async function authenticate(req: Request, adminOnly = true): Promise<Admin> {
+type AuthUser = { user_id: string; email: string; role: string; status: string; organization_id: string | null }
+async function authenticate(req: Request, allowedRoles: string[] = ['admin', 'super_admin']): Promise<AuthUser> {
   const token = req.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
   if (!token) fail(401, 'Please sign in')
   const session = checked(await db.from('user_sessions').select('id,user_id,client_type,expires_at,revoked_at')
     .eq('token_hash', await digest(token)).maybeSingle())
   if (!session || session.revoked_at ||
     (session.expires_at !== null && !(Date.parse(session.expires_at) > Date.now()))) fail(401, 'Session expired')
-  if (session.client_type !== (adminOnly ? 'web' : 'desktop')) fail(403, 'Access denied')
-  const user = checked(await db.from('approved_users').select('user_id,email,role,status')
+  const expectedClient = allowedRoles.includes('employee') ? 'desktop' : 'web'
+  if (session.client_type !== expectedClient) fail(403, 'Access denied')
+  const user = checked(await db.from('approved_users').select('user_id,email,role,status,organization_id')
     .eq('user_id', session.user_id).maybeSingle())
-  if (!user || user.status !== 'active' || user.role !== (adminOnly ? 'admin' : 'employee')) fail(403, 'Access denied')
+  if (!user || user.status !== 'active' || !allowedRoles.includes(user.role)) fail(403, 'Access denied')
+  if (user.role !== 'super_admin') {
+    if (!user.organization_id) fail(403, 'No organization assigned')
+    const org = checked(await db.from('organizations').select('status').eq('id', user.organization_id).maybeSingle())
+    if (!org || org.status !== 'active') fail(403, 'Organization is inactive')
+  }
   return user
+}
+async function adminAudit(entry: {
+  actor_user_id: string; actor_email: string; actor_role: string;
+  organization_id?: string | null; action: string; target_id?: string | null;
+  details?: string | null; metadata?: Record<string, unknown>;
+}) {
+  await db.from('admin_audit_logs').insert({
+    actor_user_id: entry.actor_user_id,
+    actor_email: entry.actor_email,
+    actor_role: entry.actor_role,
+    organization_id: entry.organization_id ?? null,
+    action: entry.action,
+    target_id: entry.target_id ?? null,
+    details: entry.details ?? null,
+    metadata: entry.metadata ?? {},
+  })
+}
+function resolveOrgId(actor: AuthUser, requestedOrgId: unknown): string {
+  if (actor.role === 'super_admin') {
+    if (typeof requestedOrgId === 'string' && requestedOrgId.trim()) return requestedOrgId.trim()
+    return actor.organization_id || 'org_001'
+  }
+  if (!actor.organization_id) fail(403, 'No organization assigned')
+  if (typeof requestedOrgId === 'string' && requestedOrgId.trim() && requestedOrgId.trim() !== actor.organization_id) {
+    fail(403, 'Access denied')
+  }
+  return actor.organization_id
 }
 function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }, pauseReason: string | null) {
   if (segment.reason === 'day_rollover') return null
@@ -54,7 +87,7 @@ function mapSegmentAudit(segment: { id: string; type: string; start_at: string; 
   return { action: 'check_in', details: 'Checked in' }
 }
 async function employeeAudit(entry: {
-  id?: string; timestamp?: string; user_id: string;
+  id?: string; timestamp?: string; user_id: string; organization_id: string;
   device_id?: string | null; device_name?: string | null;
   action: string; details?: string | null;
 }) {
@@ -62,13 +95,14 @@ async function employeeAudit(entry: {
     id: entry.id ?? crypto.randomUUID(),
     timestamp: entry.timestamp ?? new Date().toISOString(),
     user_id: entry.user_id,
+    organization_id: entry.organization_id,
     device_id: entry.device_id ?? null,
     device_name: entry.device_name ?? null,
     action: entry.action,
     details: entry.details ?? null,
   }, { onConflict: 'id', ignoreDuplicates: true }))
 }
-const userFields = 'user_id,name,email,role,status,last_login_at,created_at,updated_at'
+const userFields = 'user_id,name,email,role,status,organization_id,last_login_at,created_at,updated_at'
 function stringField(value: unknown, label: string, max: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(400, 'Invalid ' + label)
   return value.trim()
@@ -105,43 +139,58 @@ async function handle(req: Request) {
     if (!allowed) fail(429, 'Too many attempts. Try again in 15 minutes.')
     const user = checked(await db.from('approved_users').select('*').eq('email', email).maybeSingle())
     const hash = await passwordHash(password, user?.password_salt ?? '00000000000000000000000000000000')
-    if (!user || !equal(hash, user.password_hash) || user.status !== 'active' || (action === 'login' && user.role !== 'admin'))
+    if (!user || !equal(hash, user.password_hash) || user.status !== 'active' ||
+      (action === 'login' && user.role !== 'admin' && user.role !== 'super_admin'))
       fail(401, 'Invalid email or password')
     if (action === 'desktop_login' && user.role !== 'employee') fail(403, 'Use the admin website for admin access')
+    let orgName: string | null = null
+    if (user.role !== 'super_admin') {
+      if (!user.organization_id) fail(403, 'No organization assigned to this account')
+      const org = checked(await db.from('organizations').select('id,name,status').eq('id', user.organization_id).maybeSingle())
+      if (!org || org.status !== 'active') fail(403, 'Your organization is currently inactive. Contact your administrator.')
+      orgName = org.name
+    }
     const token = random(32)
     checked(await db.from('admin_login_limits').delete().eq('key_hash', await digest(email)))
     const expires = action === 'desktop_login' ? null : new Date(Date.now() + 12 * 3600000).toISOString()
     checked(await db.from('user_sessions').insert({
-      user_id: user.user_id, token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
+      user_id: user.user_id, organization_id: user.organization_id,
+      token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
     }))
     if (user.role === 'employee') {
       checked(await db.from('approved_users').update({ last_login_at: new Date().toISOString() }).eq('user_id', user.user_id))
     }
-    if (action !== 'login' && user.role === 'employee') {
+    if (action !== 'login' && user.role === 'employee' && user.organization_id) {
       const devId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null
       const devName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 100) : null
       await employeeAudit({
-        user_id: user.user_id, device_id: devId, device_name: devName,
+        user_id: user.user_id, organization_id: user.organization_id, device_id: devId, device_name: devName,
         action: 'sign_in', details: 'Signed in on desktop app',
       })
     }
-    return { token, expires, user: { user_id: user.user_id, name: user.name, email: user.email, role: user.role } }
+    return {
+      token, expires,
+      user: {
+        user_id: user.user_id, name: user.name, email: user.email,
+        role: user.role, organization_id: user.organization_id, organization_name: orgName,
+      },
+    }
   }
   if (typeof action === 'string' && action.startsWith('desktop_')) {
-    const user = await authenticate(req, false)
+    const user = await authenticate(req, ['employee'])
+    const orgId = user.organization_id!
     if (action === 'desktop_logout') {
       const token = req.headers.get('authorization')!.slice(7)
       checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('token_hash', await digest(token)))
       const devId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null
       const devName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 100) : null
-      if (user.role === 'employee') await employeeAudit({
-        user_id: user.user_id, device_id: devId, device_name: devName,
+      await employeeAudit({
+        user_id: user.user_id, organization_id: orgId, device_id: devId, device_name: devName,
         action: 'sign_out', details: 'Signed out from desktop app',
       })
       return { ok: true }
     }
-    if (action === 'desktop_settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('id', 1).single()) }
-    if (user.role !== 'employee') fail(403, 'Employee monitoring is unavailable for admin accounts')
+    if (action === 'desktop_settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single()) }
     const deviceId = stringField(body.deviceId, 'device ID', 64)
     if (!/^[A-Za-z0-9_-]+$/.test(deviceId)) fail(400, 'Invalid device ID')
     const deviceName = stringField(body.deviceName, 'device name', 100)
@@ -161,14 +210,14 @@ async function handle(req: Request) {
         return Number(value)
       }
       const width = numberField(body.width, 10000), height = numberField(body.height, 10000), monitor = numberField(body.monitor, 32)
-      const ownedHash = await digest(user.user_id + ':' + id)
+      const ownedHash = await digest(orgId + ':' + user.user_id + ':' + id)
       const ownedId = ownedHash.slice(0, 8) + '-' + ownedHash.slice(8, 12) + '-4' + ownedHash.slice(13, 16) +
         '-8' + ownedHash.slice(17, 20) + '-' + ownedHash.slice(20, 32)
-      const path = encodeURIComponent(user.user_id) + '/' + ownedId + '.jpg'
+      const path = `organizations/${encodeURIComponent(orgId)}/employees/${encodeURIComponent(user.user_id)}/${date}/${ownedId}.jpg`
       const upload = await db.storage.from('screenshots').upload(path, bytes, { contentType: 'image/jpeg', upsert: true })
       if (upload.error) throw new Error('Storage upload failed')
       checked(await db.from('screenshots').upsert({
-        id: ownedId, user_id: user.user_id, device_id: deviceId, device_name: deviceName, local_date: date,
+        id: ownedId, user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName, local_date: date,
         storage_path: path, file_name: ownedId + '.jpg', captured_at: captured, monitor, width, height,
         size_bytes: bytes.length, status: 'uploaded',
       }))
@@ -186,7 +235,7 @@ async function handle(req: Request) {
         typeof body.lastInputAt === 'string' && Number.isFinite(Date.parse(body.lastInputAt))
           ? body.lastInputAt
           : null
-      const activity = { user_id: user.user_id, device_id: deviceId, device_name: deviceName, os,
+      const activity = { user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName, os,
         local_date: date, timezone: stringField(body.timezone, 'timezone', 100),
         monitored_seconds: count(body.monitoredSeconds),
         idle_seconds: body.idleSeconds === undefined ? 0 : count(body.idleSeconds),
@@ -197,7 +246,7 @@ async function handle(req: Request) {
       const historical = body.historical === true
       const prevDevice = historical ? null : checked(await db.from('device_status').select('status,is_idle,active_input_seconds,last_input_at').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
       const auditRows: Array<{
-        id: string; timestamp: string; user_id: string;
+        id: string; timestamp: string; user_id: string; organization_id: string;
         device_id: string; device_name: string; action: string; details: string;
       }> = []
       const transitionMinutes = new Set<string>()
@@ -208,7 +257,7 @@ async function handle(req: Request) {
           if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system','idle'].includes(segment.type) ||
             !Number.isFinite(Date.parse(segment.start_at)) || (segment.end_at && !Number.isFinite(Date.parse(segment.end_at)))) fail(400, 'Invalid segment')
           const segmentId = await digest(user.user_id + ':' + deviceId + ':' + stringField(segment.id, 'segment ID', 128))
-          const normalized = { id: segmentId, user_id: user.user_id, device_id: deviceId, local_date: date,
+          const normalized = { id: segmentId, user_id: user.user_id, organization_id: orgId, device_id: deviceId, local_date: date,
             type: segment.type, start_at: segment.start_at, end_at: segment.end_at || null,
             duration_seconds: count(segment.duration_seconds), reason: typeof segment.reason === 'string' ? segment.reason.slice(0, 100) : null }
           const pauseReason = segment.pause_reason === undefined ? null : stringField(segment.pause_reason, 'pause reason', 500)
@@ -221,7 +270,7 @@ async function handle(req: Request) {
             if (!reason && activity.monitored_seconds < 8 * 3600) fail(400, 'An early checkout reason is required')
             explicitCheckout = true
             auditRows.push({
-              id: segmentId + ':checkout', timestamp: normalized.end_at, user_id: user.user_id,
+              id: segmentId + ':checkout', timestamp: normalized.end_at, user_id: user.user_id, organization_id: orgId,
               device_id: deviceId, device_name: deviceName, action: 'check_out',
               details: reason ? `Checkout reason: ${reason}` : 'Checked out',
             })
@@ -237,6 +286,7 @@ async function handle(req: Request) {
               id: segmentId + ':start',
               timestamp: normalized.start_at,
               user_id: user.user_id,
+              organization_id: orgId,
               device_id: deviceId,
               device_name: deviceName,
               action: mapped.action,
@@ -258,6 +308,7 @@ async function handle(req: Request) {
             id: await digest(user.user_id + ':' + deviceId + ':active:' + ev.minute),
             timestamp: new Date(ev.timestamp).toISOString(),
             user_id: user.user_id,
+            organization_id: orgId,
             device_id: deviceId,
             device_name: deviceName,
             action: 'employee_active',
@@ -278,6 +329,7 @@ async function handle(req: Request) {
             id: await digest(user.user_id + ':' + deviceId + ':active:' + minuteKey),
             timestamp: new Date(nowMs).toISOString(),
             user_id: user.user_id,
+            organization_id: orgId,
             device_id: deviceId,
             device_name: deviceName,
             action: 'employee_active',
@@ -295,7 +347,7 @@ async function handle(req: Request) {
           }
           auditRows.push({
             id: await digest(user.user_id + ':' + deviceId + ':injected_mouse:' + ev.minute),
-            timestamp: new Date(ev.timestamp).toISOString(), user_id: user.user_id,
+            timestamp: new Date(ev.timestamp).toISOString(), user_id: user.user_id, organization_id: orgId,
             device_id: deviceId, device_name: deviceName, action: 'injected_mouse_detected',
             details: 'Windows flagged software injected mouse movement. Input source is unverified.',
           })
@@ -304,16 +356,15 @@ async function handle(req: Request) {
       checked(await db.from('daily_activities').upsert(activity))
       if (segments.length) checked(await db.from('time_segments').upsert(segments))
       if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
-      // Replayed days and earlier segment batches must leave live status untouched.
       if (historical) return { ok: true }
       if (!explicitCheckout && prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
         await employeeAudit({
-          user_id: user.user_id, device_id: deviceId, device_name: deviceName,
+          user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName,
           action: 'check_out', details: 'Checked out',
         })
       }
       checked(await db.from('device_status').upsert({
-        user_id: user.user_id, device_id: deviceId, device_name: deviceName, os, status,
+        user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName, os, status,
         is_idle: status === 'monitoring' && body.isIdle === true,
         local_date: date, last_seen: new Date().toISOString(), monitored_seconds: activity.monitored_seconds,
         idle_seconds: activity.idle_seconds,
@@ -325,32 +376,208 @@ async function handle(req: Request) {
     }
     fail(400, 'Unknown desktop action')
   }
-  const admin = await authenticate(req)
+
+  const admin = await authenticate(req, ['admin', 'super_admin'])
   if (action === 'logout') {
     const token = req.headers.get('authorization')!.slice(7)
     checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('token_hash', await digest(token)))
     return { ok: true }
   }
+
+  // --- Super Admin Actions ---
+  if (action === 'super_dashboard') {
+    if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
+    const [orgs, users, devices] = await Promise.all([
+      db.from('organizations').select('*').order('created_at', { ascending: true }),
+      db.from('approved_users').select('user_id,name,email,role,status,organization_id').in('role', ['admin', 'employee']),
+      db.from('device_status').select('user_id,organization_id,status,last_seen,monitored_seconds'),
+    ])
+    const orgRows = checked(orgs) ?? []
+    const userRows = checked(users) ?? []
+    const deviceRows = checked(devices) ?? []
+    const nowMs = Date.now()
+    const organizations = orgRows.map(org => {
+      const orgUsers = userRows.filter(u => u.organization_id === org.id)
+      const orgEmployees = orgUsers.filter(u => u.role === 'employee')
+      const orgAdmins = orgUsers.filter(u => u.role === 'admin' && u.status === 'active')
+      const orgDevices = deviceRows.filter(d => d.organization_id === org.id)
+      const activeTracking = new Set(
+        orgDevices.filter(d => d.status === 'monitoring' && nowMs - Date.parse(d.last_seen) < 180000).map(d => d.user_id),
+      ).size
+      return {
+        ...org,
+        admins: orgAdmins.map(a => ({ user_id: a.user_id, name: a.name, email: a.email })),
+        total_employees: orgEmployees.length,
+        active_employees: orgEmployees.filter(u => u.status === 'active').length,
+        active_tracking_users: activeTracking,
+      }
+    })
+    return {
+      organizations,
+      summary: {
+        total_organizations: organizations.length,
+        active_organizations: organizations.filter(o => o.status === 'active').length,
+        inactive_organizations: organizations.filter(o => o.status === 'inactive').length,
+        total_employees: userRows.filter(u => u.role === 'employee').length,
+        active_tracking_users: organizations.reduce((sum, o) => sum + o.active_tracking_users, 0),
+      },
+    }
+  }
+  if (action === 'create_organization') {
+    if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
+    const name = stringField(body.name, 'organization name', 120)
+    const slug = stringField(body.slug, 'organization code', 64).toLowerCase()
+    if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(slug)) fail(400, 'Organization code must be 2–63 lowercase letters, numbers, hyphens, or underscores')
+    const adminName = stringField(body.adminName, 'administrator name', 100)
+    const adminEmail = stringField(body.adminEmail, 'administrator email', 254).toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) fail(400, 'Invalid administrator email')
+    const adminPass = passwordField(body.adminPassword)
+    const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim().slice(0, 100) : 'Asia/Kolkata'
+    const interval = Number.isInteger(body.screenshotIntervalSeconds) && Number(body.screenshotIntervalSeconds) >= 30 && Number(body.screenshotIntervalSeconds) <= 3600
+      ? Number(body.screenshotIntervalSeconds) : 300
+    const status = body.status === 'inactive' ? 'inactive' : 'active'
+    const storageProvider = body.storageProvider === 'google_drive' ? 'google_drive' : 'supabase'
+    const logoUrl = typeof body.logoUrl === 'string' && body.logoUrl.trim() ? body.logoUrl.trim().slice(0, 500) : null
+    const storageConfig = body.storageConfig && typeof body.storageConfig === 'object' && !Array.isArray(body.storageConfig)
+      ? body.storageConfig : {}
+
+    const orgId = 'org_' + random(6)
+    const orgInsert = await db.from('organizations').insert({
+      id: orgId, name, slug, logo_url: logoUrl, status, storage_provider: storageProvider, storage_config: storageConfig,
+    })
+    if (orgInsert.error?.code === '23505') fail(409, 'Organization code already exists')
+    checked(orgInsert)
+
+    checked(await db.from('workspace_settings').insert({
+      organization_id: orgId,
+      timezone,
+      screenshot_interval_seconds: interval,
+    }))
+
+    const salt = random(16)
+    const adminUserId = random(16)
+    const userInsert = await db.from('approved_users').insert({
+      user_id: adminUserId, name: adminName, email: adminEmail, role: 'admin', status: 'active',
+      organization_id: orgId, password_salt: salt, password_hash: await passwordHash(adminPass, salt),
+    })
+    if (userInsert.error?.code === '23505') {
+      await db.from('organizations').delete().eq('id', orgId)
+      fail(409, 'Administrator email already exists')
+    }
+    checked(userInsert)
+
+    await adminAudit({
+      actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+      organization_id: orgId, action: 'org_created', target_id: orgId,
+      details: `Created organization "${name}" (${slug}) with admin ${adminEmail}`,
+    })
+    return { ok: true, organizationId: orgId }
+  }
+  if (action === 'update_organization') {
+    if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
+    const orgId = stringField(body.organizationId, 'organization ID', 64)
+    const existing = checked(await db.from('organizations').select('*').eq('id', orgId).maybeSingle())
+    if (!existing) fail(404, 'Organization not found')
+    const update: Record<string, unknown> = { updated_at: new Date().toISOString() }
+    if (body.name !== undefined) update.name = stringField(body.name, 'organization name', 120)
+    if (body.slug !== undefined) {
+      const slug = stringField(body.slug, 'organization code', 64).toLowerCase()
+      if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(slug)) fail(400, 'Invalid organization code')
+      update.slug = slug
+    }
+    if (body.logoUrl !== undefined) update.logo_url = typeof body.logoUrl === 'string' && body.logoUrl.trim() ? body.logoUrl.trim().slice(0, 500) : null
+    if (body.storageProvider === 'supabase' || body.storageProvider === 'google_drive') update.storage_provider = body.storageProvider
+    if (body.storageConfig && typeof body.storageConfig === 'object' && !Array.isArray(body.storageConfig)) update.storage_config = body.storageConfig
+    const res = await db.from('organizations').update(update).eq('id', orgId)
+    if (res.error?.code === '23505') fail(409, 'Organization code already exists')
+    checked(res)
+    await adminAudit({
+      actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+      organization_id: orgId, action: 'org_updated', target_id: orgId,
+      details: `Updated organization "${update.name ?? existing.name}"`,
+    })
+    return { ok: true }
+  }
+  if (action === 'toggle_organization_status') {
+    if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
+    const orgId = stringField(body.organizationId, 'organization ID', 64)
+    const status = body.status === 'inactive' ? 'inactive' : 'active'
+    const existing = checked(await db.from('organizations').select('id,name').eq('id', orgId).maybeSingle())
+    if (!existing) fail(404, 'Organization not found')
+    checked(await db.from('organizations').update({ status, updated_at: new Date().toISOString() }).eq('id', orgId))
+    if (status === 'inactive') {
+      checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('organization_id', orgId).is('revoked_at', null))
+    }
+    await adminAudit({
+      actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+      organization_id: orgId, action: status === 'active' ? 'org_activated' : 'org_deactivated', target_id: orgId,
+      details: `${status === 'active' ? 'Activated' : 'Deactivated'} organization "${existing.name}"`,
+    })
+    return { ok: true }
+  }
+  if (action === 'assign_org_admin') {
+    if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
+    const orgId = stringField(body.organizationId, 'organization ID', 64)
+    const org = checked(await db.from('organizations').select('id,name').eq('id', orgId).maybeSingle())
+    if (!org) fail(404, 'Organization not found')
+    const name = stringField(body.name, 'name', 100)
+    const email = stringField(body.email, 'email', 254).toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Invalid email')
+    const pass = passwordField(body.password)
+    const salt = random(16)
+    const userId = random(16)
+    const res = await db.from('approved_users').insert({
+      user_id: userId, name, email, role: 'admin', status: 'active',
+      organization_id: orgId, password_salt: salt, password_hash: await passwordHash(pass, salt),
+    })
+    if (res.error?.code === '23505') fail(409, 'Email already exists')
+    checked(res)
+    await adminAudit({
+      actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+      organization_id: orgId, action: 'org_admin_assigned', target_id: userId,
+      details: `Assigned administrator ${email} to "${org.name}"`,
+    })
+    return { ok: true, userId }
+  }
+  if (action === 'super_audit_logs') {
+    if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
+    let query = db.from('admin_audit_logs').select('*')
+    if (typeof body.organizationId === 'string' && body.organizationId.trim()) {
+      query = query.eq('organization_id', body.organizationId.trim())
+    }
+    return { logs: checked(await query.order('timestamp', { ascending: false }).limit(200)) }
+  }
+
+  // --- Organization-Scoped Admin Actions ---
+  const orgId = resolveOrgId(admin, body.organizationId)
+
   if (action === 'dashboard') {
-    const settings = checked(await db.from('workspace_settings').select('*').eq('id', 1).single())
+    const settings = checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single())
     const parts = new Intl.DateTimeFormat('en', { timeZone: settings.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
     const part = (type: string) => parts.find(p => p.type === type)?.value
     const today = body.date == null ? [part('year'), part('month'), part('day')].join('-') : dateField(body.date)
     const [users, devices, activities, segments] = await Promise.all([
-      db.from('approved_users').select(userFields).order('name').limit(1000),
-      db.from('device_status').select('*').order('last_seen', { ascending: false }).limit(2000),
-      db.from('daily_activities').select('*').eq('local_date', today).limit(2000),
-      db.from('time_segments').select('*').eq('local_date', today).order('start_at', { ascending: false }).limit(500),
+      db.from('approved_users').select(userFields).eq('organization_id', orgId).order('name').limit(1000),
+      db.from('device_status').select('*').eq('organization_id', orgId).order('last_seen', { ascending: false }).limit(2000),
+      db.from('daily_activities').select('*').eq('organization_id', orgId).eq('local_date', today).limit(2000),
+      db.from('time_segments').select('*').eq('organization_id', orgId).eq('local_date', today).order('start_at', { ascending: false }).limit(500),
     ])
+    if (admin.role === 'super_admin' && body.auditAccess === true) {
+      await adminAudit({
+        actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+        organization_id: orgId, action: 'org_dashboard_accessed', target_id: orgId,
+        details: `Accessed organization dashboard (${orgId})`,
+      })
+    }
     return { settings, users: checked(users), devices: checked(devices), activities: checked(activities), segments: checked(segments) }
   }
   if (action === 'report') {
     const start = dateField(body.startDate), end = dateField(body.endDate)
     if (end < start || Date.parse(end) - Date.parse(start) > 89 * 86400000) fail(400, 'Choose a range of up to 90 days')
     const rows = []
-    // Supabase limits each response. Read every page and reject oversized exports.
     for (let offset = 0; ;) {
       const result = await db.from('daily_activities').select('*, employee:approved_users!daily_activities_user_id_fkey(name,email)', { count: 'exact' })
+        .eq('organization_id', orgId)
         .gte('local_date', start).lte('local_date', end)
         .order('local_date').order('user_id').order('device_id').range(offset, offset + 999)
       const page = checked(result) ?? []
@@ -363,11 +590,13 @@ async function handle(req: Request) {
   }
   if (action === 'gallery') {
     const userId = stringField(body.userId, 'user', 128)
+    const targetUser = checked(await db.from('approved_users').select('user_id,organization_id').eq('user_id', userId).maybeSingle())
+    if (!targetUser || targetUser.organization_id !== orgId) fail(403, 'Access denied')
     const date = stringField(body.date, 'date', 10)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(400, 'Invalid date')
     const page = Number.isInteger(body.page) && Number(body.page) >= 0 ? Math.min(Number(body.page), 10000) : 0
     const result = await db.from('screenshots').select('*', { count: 'exact' })
-      .eq('user_id', userId).eq('local_date', date).eq('status', 'uploaded')
+      .eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date).eq('status', 'uploaded')
       .order('captured_at', { ascending: false }).range(page * 24, page * 24 + 23)
     const rows = checked(result)
     const items = await Promise.all((rows ?? []).map(async row => {
@@ -376,12 +605,12 @@ async function handle(req: Request) {
       return { ...row, url: signed.data?.signedUrl ?? null }
     }))
     const [activities, segments] = await Promise.all([
-      db.from('daily_activities').select('*').eq('user_id', userId).eq('local_date', date),
-      db.from('time_segments').select('*').eq('user_id', userId).eq('local_date', date).order('start_at'),
+      db.from('daily_activities').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date),
+      db.from('time_segments').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date).order('start_at'),
     ])
     return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments) }
   }
-  if (action === 'users') return { users: checked(await db.from('approved_users').select(userFields).order('name').limit(1000)) }
+  if (action === 'users') return { users: checked(await db.from('approved_users').select(userFields).eq('organization_id', orgId).order('name').limit(1000)) }
   if (action === 'save_user') {
     const name = stringField(body.name, 'name', 100)
     const email = stringField(body.email, 'email', 254).toLowerCase()
@@ -390,16 +619,18 @@ async function handle(req: Request) {
     if (body.status !== 'active' && body.status !== 'suspended') fail(400, 'Invalid status')
     const id = typeof body.userId === 'string' && body.userId ? body.userId : random(16)
     if (id === admin.user_id && (body.role !== 'admin' || body.status !== 'active')) fail(400, 'You cannot disable your own admin access')
-    const values: Record<string, unknown> = { user_id: id, name, email, role: body.role, status: body.status, updated_at: new Date().toISOString() }
+    const values: Record<string, unknown> = {
+      user_id: id, name, email, role: body.role, status: body.status, organization_id: orgId, updated_at: new Date().toISOString(),
+    }
     if (body.password) {
       const salt = random(16)
       values.password_salt = salt
       values.password_hash = await passwordHash(passwordField(body.password), salt)
     }
     if (body.userId) {
-      const existing = checked(await db.from('approved_users').select('user_id,role').eq('user_id', id).maybeSingle())
-      if (!existing) fail(404, 'User not found')
-      checked(await db.from('approved_users').update(values).eq('user_id', id))
+      const existing = checked(await db.from('approved_users').select('user_id,role,organization_id').eq('user_id', id).maybeSingle())
+      if (!existing || existing.organization_id !== orgId) fail(404, 'User not found')
+      checked(await db.from('approved_users').update(values).eq('user_id', id).eq('organization_id', orgId))
       if (body.password || body.status === 'suspended' || existing.role !== body.role)
         checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('user_id', id))
     } else {
@@ -410,7 +641,7 @@ async function handle(req: Request) {
     }
     return { ok: true }
   }
-  if (action === 'settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('id', 1).single()) }
+  if (action === 'settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single()) }
   if (action === 'save_settings') {
     const patch = body.settings as Record<string, unknown>
     if (!patch || typeof patch !== 'object') fail(400, 'Invalid settings')
@@ -441,11 +672,11 @@ async function handle(req: Request) {
     }
     if (Object.keys(update).length === 0) fail(400, 'No settings provided')
     update.updated_at = new Date().toISOString()
-    checked(await db.from('workspace_settings').update(update).eq('id', 1))
+    checked(await db.from('workspace_settings').update(update).eq('organization_id', orgId))
     return { ok: true }
   }
   if (action === 'logs') {
-    let query = db.from('employee_audit_logs').select('*')
+    let query = db.from('employee_audit_logs').select('*').eq('organization_id', orgId)
     if (body.eventAction != null && body.eventAction !== 'all') {
       query = query.eq('action', stringField(body.eventAction, 'event action', 64))
     }

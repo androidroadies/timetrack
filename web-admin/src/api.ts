@@ -3,7 +3,18 @@ const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined
 const sessionKey = 'timetrack.admin.session';
 
 export const configured = Boolean(projectUrl && key);
-export type Session = { token: string; expires: string; user: { user_id: string; name: string; email: string; role?: string } };
+export type Session = {
+  token: string;
+  expires: string;
+  user: {
+    user_id: string;
+    name: string;
+    email: string;
+    role?: 'super_admin' | 'admin' | 'employee' | string;
+    organization_id?: string | null;
+    organization_name?: string | null;
+  };
+};
 
 export function readSession(): Session | null {
   try {
@@ -138,5 +149,44 @@ export type Log = {
   device_id?: string | null;
   device_name?: string | null;
   action: string;
+  details?: string | null;
+};
+
+export type Organization = {
+  id: string;
+  name: string;
+  slug: string;
+  logo_url?: string | null;
+  status: 'active' | 'inactive';
+  storage_provider: 'supabase' | 'google_drive';
+  storage_config?: Record<string, unknown>;
+  created_at: string;
+  updated_at?: string;
+  admins: Array<{ user_id: string; name: string; email: string }>;
+  total_employees: number;
+  active_employees: number;
+  active_tracking_users: number;
+};
+
+export type SuperDashboard = {
+  organizations: Organization[];
+  summary: {
+    total_organizations: number;
+    active_organizations: number;
+    inactive_organizations: number;
+    total_employees: number;
+    active_tracking_users: number;
+  };
+};
+
+export type AdminAuditLog = {
+  id: string;
+  timestamp: string;
+  actor_user_id: string;
+  actor_email: string;
+  actor_role: string;
+  organization_id?: string | null;
+  action: string;
+  target_id?: string | null;
   details?: string | null;
 };

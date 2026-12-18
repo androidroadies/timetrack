@@ -1,5 +1,6 @@
 import { auditDevice, filterAuditLogs, formatActionLabel } from './audit';
 import { ReportPage } from './ReportPage';
+import { SuperAdminPage } from './SuperAdminPage';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -249,6 +250,7 @@ function App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [showPassword, setShowPassword] = useState(false);
   const [session, setSession] = useState<Session | null>(readSession);
+  const [selectedOrg, setSelectedOrg] = useState<import('./api').Organization | null>(null);
   const [tab, setTab] = useState<Tab>('Overview');
   const [data, setData] = useState<Dashboard | null>(null);
   const [overviewDate, setOverviewDate] = useState('');
@@ -604,6 +606,16 @@ function App() {
     () => segments.reduce((sum, s) => sum + Math.max(0, s.duration_seconds ?? 0), 0),
     [segments],
   );
+
+  if (session && session.user.role === 'super_admin' && !selectedOrg) {
+    return (
+      <SuperAdminPage
+        session={session}
+        onSelectOrg={org => setSelectedOrg(org)}
+        onLogout={() => void logout()}
+      />
+    );
+  }
 
   if (!session) {
     return (
