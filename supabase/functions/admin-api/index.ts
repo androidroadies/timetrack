@@ -707,13 +707,16 @@ async function handle(req: Request) {
   if (action === 'report') {
     const start = dateField(body.startDate), end = dateField(body.endDate)
     if (end < start || Date.parse(end) - Date.parse(start) > 89 * 86400000) fail(400, 'Choose a range of up to 90 days')
+    const userId = body.userId === undefined ? undefined : stringField(body.userId, 'user', 128)
     const rows = []
     let total = 0
     for (let offset = 0; ;) {
-      const result = await db.from('daily_activities').select('*, employee:approved_users!daily_activities_user_id_fkey(name,email)',
+      let query = db.from('daily_activities').select('*, employee:approved_users!daily_activities_user_id_fkey(name,email)',
         offset === 0 ? { count: 'exact' } : undefined)
         .eq('organization_id', orgId)
         .gte('local_date', start).lte('local_date', end)
+      if (userId) query = query.eq('user_id', userId)
+      const result = await query
         .order('local_date').order('user_id').order('device_id').range(offset, offset + 999)
       const page = checked(result) ?? []
       if (offset === 0) {

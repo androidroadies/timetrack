@@ -1411,7 +1411,7 @@ function App() {
           )}
 
           {data && tab === 'Reports' && <ReportPage today={today} users={users}
-            load={async (startDate, endDate) => (await call<{ rows: Activity[] }>('report', { startDate, endDate })).rows} />}
+            load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows} />}
 
           {data && tab === 'Employees' && (
             <section className="panel">
