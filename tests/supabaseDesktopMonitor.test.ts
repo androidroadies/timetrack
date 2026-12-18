@@ -50,7 +50,7 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
         return new Response(
           JSON.stringify({
             token: 'a'.repeat(64),
-            expires: new Date(Date.now() + 12 * 3600_000).toISOString(),
+            expires: new Date(Date.now() + 48 * 3600_000).toISOString(),
             user: { user_id: 'emp-1', name: 'Alice', email: 'alice@example.com' },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -92,6 +92,7 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
     }) as typeof fetch;
 
     let idleSeconds = 0;
+    const validateAppVersion = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const monitor = new SupabaseDesktopMonitor({
       dir,
       crypto: new CryptoService(dir, mockSafe),
@@ -109,13 +110,21 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
         check: async () => ({ excluded: false }),
       } as unknown as SensitiveAppGuard,
       getIdleSeconds: () => idleSeconds,
+      validateAppVersion,
     });
 
-    await monitor.login('alice@example.com', 'supersecret123');
+    expect(monitor.checkInReminder()).toBeNull();
+    expect((await monitor.login('alice@example.com', 'supersecret123')).showCheckInReminder).toBe(true);
+    expect(monitor.checkInReminder()).toEqual({ userId: 'emp-1', date: '2026-12-16' });
+    expect(monitor.checkInReminder(new Date('2026-12-16T08:59:00Z'))).toBeNull();
+    expect(monitor.checkInReminder(new Date('2026-12-16T18:01:00Z'))).toBeNull();
     syncCalls.length = 0;
 
     // Check in at 10:00:10 -> no active event for 10:00 (already check_in)
-    await monitor.control('start', true);
+    validateAppVersion.mockRejectedValueOnce(new Error('Update required.'));
+    await expect(monitor.control('start', true)).rejects.toThrow('Update required.');
+    expect(monitor.state().status).toBe('idle');
+    expect((await monitor.control('start', true)).showCheckInReminder).toBe(false);
     expect(syncCalls.at(-1)?.activeEvents).toEqual([]);
 
     // Active mouse movement in 10:01 (multiple ticks in same minute -> single 10:01 event)
@@ -164,6 +173,22 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
     expect((await monitor.control('pause')).status).toBe('paused_manual');
     expect(syncCalls.at(-1)?.status).toBe('paused_manual');
     expect((await monitor.control('resume')).status).toBe('monitoring');
+    await expect(monitor.control('stop')).rejects.toThrow('Enter a reason');
+    await expect(monitor.control('stop', true, '  ')).rejects.toThrow('Enter a reason');
+    await expect(monitor.control('stop', true, 'x'.repeat(501))).rejects.toThrow('500 characters');
+    await expect(monitor.logout()).rejects.toThrow('Check out before signing out.');
+    expect(monitor.state()).toMatchObject({ status: 'monitoring', checkoutReasonRequired: true });
+    validateAppVersion.mockRejectedValue(new Error('Update required.'));
+    expect(await monitor.control('stop', true, '  Leaving for an appointment.  ')).toMatchObject({ status: 'idle', showCheckInReminder: false });
+    expect(syncCalls.at(-1)?.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ reason: 'user_checked_out', checkout_reason: 'Leaving for an appointment.' }),
+    ]));
+
+    validateAppVersion.mockResolvedValue(undefined);
+    vi.setSystemTime(new Date('2026-12-17T09:00:00Z'));
+    await monitor.control('start');
+    vi.setSystemTime(new Date('2026-12-17T17:00:00Z'));
+    expect(monitor.state().checkoutReasonRequired).toBe(false);
     expect((await monitor.control('stop')).status).toBe('idle');
 
     await monitor.shutdown();

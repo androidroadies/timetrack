@@ -88,4 +88,26 @@ describe('AppUpdaterService', () => {
     expect(errored.status).toBe('error');
     expect(errored.message).toBe('Network offline');
   });
+
+  it('waits for an in-flight version check and blocks work until the latest release is verified', async () => {
+    const adapter = new MockUpdaterAdapter();
+    const updater = new AppUpdaterService({ currentVersion: '1.0.0', isPackaged: true, adapter });
+    adapter.checkForUpdates.mockRejectedValueOnce(new Error('Offline'));
+    await expect(updater.validateForCheckIn()).rejects.toThrow('Could not verify');
+
+    adapter.checkForUpdates.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      adapter.emit('update-available', { version: '1.0.1' });
+    });
+    const startupCheck = updater.checkForUpdates();
+    await expect(updater.validateForCheckIn()).rejects.toThrow('Update Sky Track to v1.0.1');
+    await expect(startupCheck).resolves.toMatchObject({ status: 'available' });
+    expect(adapter.checkForUpdates).toHaveBeenCalledTimes(2);
+
+    adapter.checkForUpdates.mockImplementation(async () => {
+      adapter.emit('update-not-available', { version: '1.0.0' });
+    });
+    await updater.checkForUpdates();
+    await expect(updater.validateForCheckIn()).resolves.toBeUndefined();
+  });
 });

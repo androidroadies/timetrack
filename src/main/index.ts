@@ -1,6 +1,8 @@
 import {
   BrowserWindow,
+  Notification,
   app,
+  dialog,
   ipcMain,
   powerMonitor,
   safeStorage,
@@ -9,6 +11,7 @@ import {
 } from 'electron';
 import path from 'node:path';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
+import { CHECK_IN_REMINDER_MESSAGE } from '@shared/supabaseDesktop';
 import { AuthorizationService } from './auth/authorizationService';
 import { OAuthService } from './auth/oauthService';
 import { SessionStore } from './auth/sessionStore';
@@ -23,6 +26,7 @@ import { SensitiveAppGuard, queryWindowsForegroundTitle } from './screenshot/sen
 import { CryptoService } from './security/cryptoService';
 import { isAllowedAppNavigationUrl } from './security/urlValidator';
 import { ActivityStore } from './storage/activityStore';
+import { atomicWriteJson, readJsonFile } from './storage/atomicFs';
 import { getOrCreateDeviceIdentity } from './storage/deviceIdentity';
 import { OfflineQueueService } from './storage/offlineQueue';
 import { SettingsStore } from './storage/settingsStore';
@@ -69,6 +73,45 @@ function showOrFocusWindow(): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+async function startWindowsCheckInReminder(monitor: SupabaseDesktopMonitor, userDataDir: string): Promise<void> {
+  if (process.platform !== 'win32' || !Notification.isSupported()) return;
+
+  const reminderPath = path.join(userDataDir, 'check-in-reminders.json');
+  const saved = await readJsonFile<Record<string, string>>(reminderPath).catch(() => null);
+  const lastReminders = new Map(Object.entries(saved ?? {}));
+  let visible: { userId: string; date: string; toast: Notification } | null = null;
+  let saving = false;
+
+  const check = () => {
+    if (isQuitting) return;
+    const reminder = monitor.checkInReminder();
+    if (visible && (visible.userId !== reminder?.userId || visible.date !== reminder.date)) {
+      visible.toast.close();
+      visible = null;
+    }
+    if (!reminder || saving || lastReminders.get(reminder.userId) === reminder.date) return;
+    if (powerMonitor.getSystemIdleState(60) !== 'active') return;
+
+    const toast = new Notification({ title: APP_NAME, body: CHECK_IN_REMINDER_MESSAGE });
+    toast.on('click', showOrFocusWindow);
+    toast.on('failed', (_event, error) => console.warn('Check-in notification failed:', error));
+    toast.show();
+    visible = { ...reminder, toast };
+    lastReminders.set(reminder.userId, reminder.date);
+    saving = true;
+    void atomicWriteJson(reminderPath, Object.fromEntries(lastReminders))
+      .catch(error => console.warn('Could not save check-in reminder date:', error))
+      .finally(() => { saving = false; });
+  };
+
+  const timer = setInterval(check, 5000);
+  app.once('before-quit', () => {
+    clearInterval(timer);
+    visible?.toast.close();
+  });
+  check();
 }
 
 function createMainWindow(
@@ -175,9 +218,15 @@ async function bootstrap(): Promise<void> {
       listWindowTitles: () => capture.listVisibleWindowTitles(),
       getForegroundWindowLabel: process.platform === 'win32' ? () => queryWindowsForegroundTitle() : undefined,
     });
+    let appUpdater: AppUpdaterService | null = null;
     const monitor = new SupabaseDesktopMonitor({
       dir: userDataDir, crypto: cryptoService, device, capture, guard,
       getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+      validateAppVersion: async () => {
+        if (!app.isPackaged) return;
+        if (!appUpdater) throw new Error('Sky Track could not verify the latest version. Restart the app and try again.');
+        await appUpdater.validateForCheckIn();
+      },
       windowsMouseScript: process.platform === 'win32'
         ? path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), ...(app.isPackaged
           ? ['input', 'windowsMouseMonitor.ps1'] : ['src', 'main', 'input', 'windowsMouseMonitor.ps1']))
@@ -200,12 +249,11 @@ async function bootstrap(): Promise<void> {
         await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
       }
     });
-    ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown) => {
+    ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown, checkoutReason: unknown) => {
       if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
         throw new Error('Invalid action.');
-      return monitor.control(action, consent === true);
+      return monitor.control(action, consent === true, checkoutReason);
     });
-    let appUpdater: AppUpdaterService | null = null;
     try {
       const updaterAdapter = await createElectronUpdaterAdapter();
       const useManualMacUpdate = process.platform === 'darwin' && app.isPackaged &&
@@ -251,12 +299,26 @@ async function bootstrap(): Promise<void> {
         void updaterRef.checkForUpdates();
       });
     }
+    const controlFromTray = (action: 'start' | 'pause' | 'resume' | 'stop') => {
+      void monitor.control(action).catch((error: unknown) => {
+        showOrFocusWindow();
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        void dialog.showMessageBox(mainWindow, {
+          type: 'info',
+          title: APP_NAME,
+          message: error instanceof Error ? error.message : 'The action could not be completed.',
+          detail: action === 'stop' && monitor.state().checkoutReasonRequired
+            ? 'Select Check out in Sky Track to enter your reason.'
+            : undefined,
+        });
+      });
+    };
     const tray = new TrayManager(assetsDir, {
       onShowWindow: showOrFocusWindow,
-      onStart: () => void monitor.control('start').catch(() => undefined),
-      onPause: () => void monitor.control('pause').catch(() => undefined),
-      onResume: () => void monitor.control('resume').catch(() => undefined),
-      onStop: () => void monitor.control('stop').catch(() => undefined),
+      onStart: () => controlFromTray('start'),
+      onPause: () => controlFromTray('pause'),
+      onResume: () => controlFromTray('resume'),
+      onStop: () => controlFromTray('stop'),
       onQuit: () => app.quit(),
     });
     tray.init(monitor.trayState());
@@ -266,6 +328,9 @@ async function bootstrap(): Promise<void> {
     powerMonitor.on('suspend', () => void monitor.systemPause());
     powerMonitor.on('lock-screen', () => void monitor.systemPause());
     app.on('activate', showOrFocusWindow);
+    void startWindowsCheckInReminder(monitor, userDataDir).catch(error => {
+      console.warn('Could not start the check-in reminder:', error);
+    });
     return;
   }
 

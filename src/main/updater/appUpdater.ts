@@ -33,6 +33,7 @@ export class AppUpdaterService {
   private currentState: AppUpdateState;
   private installAfterDownload = false;
   private installing = false;
+  private updateCheck: Promise<AppUpdateState> | null = null;
 
   constructor(private readonly deps: AppUpdaterDeps) {
     this.currentState = {
@@ -133,14 +134,27 @@ export class AppUpdaterService {
       });
     }
 
-    if (
-      this.currentState.status === 'checking' ||
-      this.currentState.status === 'downloading' ||
-      this.currentState.status === 'downloaded'
-    ) {
+    if (this.updateCheck) return this.updateCheck;
+    if (this.currentState.status === 'downloading' || this.currentState.status === 'downloaded') {
       return this.getState();
     }
+    this.updateCheck = this.performUpdateCheck().finally(() => { this.updateCheck = null; });
+    return this.updateCheck;
+  }
 
+  async validateForCheckIn(): Promise<void> {
+    if (!this.deps.isPackaged) return;
+    const known = this.getState();
+    const state = known.availableVersion ? known : await this.checkForUpdates();
+    if (state.availableVersion) {
+      throw new Error(`Update Sky Track to v${state.availableVersion} before checking in or resuming.`);
+    }
+    if (state.status !== 'up_to_date') {
+      throw new Error('Could not verify the latest Sky Track version. Check your connection and try again.');
+    }
+  }
+
+  private async performUpdateCheck(): Promise<AppUpdateState> {
     this.setState({
       status: 'checking',
       progressPercent: null,
@@ -159,6 +173,7 @@ export class AppUpdaterService {
         });
       } else {
         await this.deps.adapter.checkForUpdates();
+        if (this.currentState.status === 'checking') throw new Error('The update service did not return a version.');
       }
     } catch (error) {
       this.setState({

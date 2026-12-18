@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
 import { getLocalDateParts, isWithinWorkingSchedule, startOfLocalDay } from '@shared/time';
+import { CHECKOUT_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED } from '@shared/supabaseDesktop';
 import type { SupabaseDesktopState } from '@shared/supabaseDesktop';
 import type { DailyActivityRecord, GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
 import { ActivityStore } from '../storage/activityStore';
@@ -35,6 +36,7 @@ export class SupabaseDesktopMonitor {
   private activity: ActivityStore | null = null;
   private timer: NodeJS.Timeout | null = null;
   private work: Promise<void> | null = null;
+  private controlPending = false;
   private nextCapture = 0;
   private nextSync = 0;
   private lastInputSampleAt = 0;
@@ -52,6 +54,7 @@ export class SupabaseDesktopMonitor {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
     getIdleSeconds?: () => number;
+    validateAppVersion?: () => Promise<void>;
     windowsMouseScript?: string;
   }) {}
 
@@ -138,7 +141,9 @@ export class SupabaseDesktopMonitor {
     };
   }
   private startTimer() {
-    if (!this.timer) this.timer = setInterval(() => { void this.tick(); }, 1000);
+    if (!this.timer) this.timer = setInterval(() => {
+      if (!this.controlPending) void this.tick();
+    }, 1000);
   }
   private async tick() {
     if (this.work || !this.session) return;
@@ -348,20 +353,51 @@ export class SupabaseDesktopMonitor {
       idleSeconds: snap?.idle_seconds ?? 0, isIdle: this.status === 'monitoring' && this.isIdle,
       screenshots: snap?.screenshots_count ?? 0, screenshotIntervalSeconds: this.settings.screenshot_interval_seconds,
       pending: this.queue?.getPendingStats().count ?? 0,
-      message: this.message, macPermission: this.deps.capture.getMacScreenPermissionStatus() };
+      message: this.message, macPermission: this.deps.capture.getMacScreenPermissionStatus(),
+      showCheckInReminder: this.checkInReminder() !== null, checkoutReasonRequired: this.checkoutReasonRequired() };
   }
-  async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true) {
+  private checkoutReasonRequired(now = new Date()): boolean {
+    if (this.status === 'idle') return false;
+    const activity = this.activity?.getSnapshot(now.getTime());
+    return activity?.date !== getLocalDateParts(now, this.settings.timezone).dateKey || activity.monitored_seconds < 8 * 3600;
+  }
+  checkInReminder(now = new Date()): { userId: string; date: string } | null {
+    const session = this.session;
+    if (this.deps.device.platform !== 'win32' || !session || this.accessRevoked || this.status === 'monitoring') return null;
+    if (session.expires !== null && Date.parse(session.expires) <= now.getTime()) return null;
+    if (!isWithinWorkingSchedule(now, this.settings)) return null;
+
+    const date = getLocalDateParts(now, this.settings.timezone).dateKey;
+    const activity = this.activity?.getSnapshot(now.getTime());
+    if (activity?.date === date && activity.segments.some(segment => segment.type === 'monitoring')) return null;
+    return { userId: session.user.user_id, date };
+  }
+  async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true, checkoutReason?: unknown) {
+    if (this.controlPending) throw new Error('Another check-in action is in progress.');
+    this.controlPending = true;
+    try {
+      return await this.performControl(action, checkoutReason);
+    } finally {
+      this.controlPending = false;
+    }
+  }
+
+  private async performControl(action: 'start' | 'pause' | 'resume' | 'stop', checkoutReason: unknown) {
     if (!this.session || !this.activity) throw new Error('Sign in first.');
     if (this.accessRevoked && action !== 'stop' && action !== 'pause') throw new Error('Access revoked. Sign out and sign in again.');
     if (this.session.expires !== null && Date.parse(this.session.expires) <= Date.now() && action !== 'stop' && action !== 'pause')
       throw new Error('Session expired. Sign out and sign in again.');
     const previous = this.status;
     if (action === 'pause' && previous === 'monitoring') this.status = 'paused_manual';
-    if (action === 'stop') this.status = 'idle';
     if (this.status !== 'monitoring') this.mouseAudit.stop();
     if (this.work) await this.work;
+    if (action === 'stop' && this.status !== 'idle' &&
+        this.activity.getSnapshot()?.date !== getLocalDateParts(new Date(), this.settings.timezone).dateKey) {
+      await this.tick();
+    }
     const id = this.session.user.user_id, zone = this.settings.timezone;
     if (action === 'start' && previous === 'idle') {
+      await this.deps.validateAppVersion?.();
       const permission = this.deps.capture.getMacScreenPermissionStatus();
       if (permission === 'denied' || permission === 'restricted') throw new Error('Enable screen recording permission first.');
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
@@ -371,6 +407,7 @@ export class SupabaseDesktopMonitor {
       this.lastActiveTransitionMs = startedAt.getTime();
       await this.activity.openSegment(id, zone, 'monitoring', 'user_started', startedAt);
     } else if (action === 'resume' && (this.status === 'paused_manual' || this.status === 'paused_system')) {
+      await this.deps.validateAppVersion?.();
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
       const resumedAt = new Date();
       this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
@@ -380,9 +417,23 @@ export class SupabaseDesktopMonitor {
     } else if (action === 'pause' && previous === 'monitoring') {
       this.isIdle = false;
       await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused');
-    } else if (action === 'stop') {
+    } else if (action === 'stop' && this.status !== 'idle') {
+      if (checkoutReason !== undefined && (typeof checkoutReason !== 'string' || checkoutReason.length > CHECKOUT_REASON_MAX_LENGTH)) {
+        throw new Error(`Use ${CHECKOUT_REASON_MAX_LENGTH} characters or fewer for the checkout reason.`);
+      }
+      const reason = typeof checkoutReason === 'string' ? checkoutReason.trim() : '';
+      const now = new Date();
+      if (this.checkoutReasonRequired(now) && !reason) throw new Error(EARLY_CHECKOUT_REASON_REQUIRED);
+      const status = this.status;
+      this.status = 'idle';
+      try {
+        await this.activity.recordCheckout(id, zone, now, reason || undefined);
+      } catch (error) {
+        this.status = status;
+        throw error;
+      }
+      this.mouseAudit.stop();
       this.isIdle = false;
-      this.status = 'idle'; await this.activity.closeActiveSegment(id, zone);
     }
     this.message = this.status === 'monitoring' ? 'Checked in.' : 'Checked out.';
     this.nextSync = 0;
@@ -400,6 +451,8 @@ export class SupabaseDesktopMonitor {
     this.nextSync = 0;
   }
   async logout() {
+    if (this.controlPending) throw new Error('Wait for the current check-in action to finish.');
+    if (this.status !== 'idle') throw new Error('Check out before signing out.');
     this.mouseAudit.stop();
     await this.deps.crypto.deleteSecretFile(sessionFile);
     this.isIdle = false;

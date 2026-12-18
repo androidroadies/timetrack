@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import skyTrackLogo from '../Group.svg';
 import { loginErrorMessage } from '@shared/loginError';
+import { CHECK_IN_REMINDER_MESSAGE, CHECKOUT_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED } from '@shared/supabaseDesktop';
 import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
@@ -20,6 +21,8 @@ export function SupabaseEmployeePage() {
   const [updateBusy, setUpdateBusy] = useState(false);
   const [startup, setStartup] = useState<{ enabled: boolean; supported: boolean } | null>(null);
   const [startupBusy, setStartupBusy] = useState(false);
+  const [showCheckoutReason, setShowCheckoutReason] = useState(false);
+  const [checkoutReason, setCheckoutReason] = useState('');
 
   useEffect(() => {
     let live = true;
@@ -53,8 +56,30 @@ export function SupabaseEmployeePage() {
     void run(() => bridge.login(String(form.get('email')), String(form.get('password'))));
   }
 
+  function checkout(reason?: string) {
+    if (reason === undefined && state?.checkoutReasonRequired) {
+      setError('');
+      setShowCheckoutReason(true);
+      return;
+    }
+    void run(async () => {
+      try {
+        const updated = await bridge.control('stop', undefined, reason);
+        setShowCheckoutReason(false);
+        setCheckoutReason('');
+        return updated;
+      } catch (error) {
+        if (error instanceof Error && loginErrorMessage(error.message) === EARLY_CHECKOUT_REASON_REQUIRED) {
+          setShowCheckoutReason(true);
+        }
+        throw error;
+      }
+    });
+  }
+
   const checkedIn = state?.status === 'monitoring';
   const paused = state?.status === 'paused_manual' || state?.status === 'paused_system';
+  const updateRequired = Boolean(updateState?.availableVersion);
   const statusLabel = paused ? 'Paused' : !checkedIn ? 'Checked out' : state?.isIdle ? 'Idle' : 'Checked in';
   const statusBadgeClass = paused
     ? 'border border-amber-700/60 bg-amber-950/60 text-amber-300'
@@ -141,14 +166,19 @@ export function SupabaseEmployeePage() {
               </div>
             </div>
 
+            {state.showCheckInReminder && (
+              <p role="status" className="rounded-xl border border-indigo-800 bg-indigo-950/60 px-3.5 py-2.5 text-sm text-indigo-200">
+                {CHECK_IN_REMINDER_MESSAGE}
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-2.5">
               {state.status === 'idle' && (
-                <button className={primaryBtn} disabled={busy} onClick={() => void run(() => bridge.control('start', true))}>
+                <button className={primaryBtn} disabled={busy || updateRequired} onClick={() => void run(() => bridge.control('start', true))}>
                   Check in
                 </button>
               )}
               {state.status.startsWith('paused') && (
-                <button className={primaryBtn} disabled={busy} onClick={() => void run(() => bridge.control('resume', true))}>
+                <button className={primaryBtn} disabled={busy || updateRequired} onClick={() => void run(() => bridge.control('resume', true))}>
                   Resume
                 </button>
               )}
@@ -157,8 +187,8 @@ export function SupabaseEmployeePage() {
                   Pause
                 </button>
               )}
-              {state.status !== 'idle' && (
-                <button className={checkoutBtn} disabled={busy} onClick={() => void run(() => bridge.control('stop'))}>
+              {state.status !== 'idle' && !showCheckoutReason && (
+                <button className={checkoutBtn} disabled={busy} onClick={() => checkout()}>
                   Check out
                 </button>
               )}
@@ -166,6 +196,27 @@ export function SupabaseEmployeePage() {
                 Logout
               </button>
             </div>
+
+            {state.status !== 'idle' && showCheckoutReason && (
+              <form className="grid gap-2.5 rounded-xl border border-zinc-800 p-3" onSubmit={event => {
+                event.preventDefault();
+                if (checkoutReason.trim()) checkout(checkoutReason);
+              }}>
+                <label className="text-xs font-medium text-zinc-300">
+                  Early checkout reason
+                  <textarea autoFocus required maxLength={CHECKOUT_REASON_MAX_LENGTH} rows={3} className={field}
+                    value={checkoutReason} onChange={event => setCheckoutReason(event.target.value)} />
+                </label>
+                <p className="text-xs text-zinc-400">{EARLY_CHECKOUT_REASON_REQUIRED}</p>
+                <div className="flex flex-wrap gap-2">
+                  <button className={checkoutBtn} disabled={busy || !checkoutReason.trim()}>Confirm checkout</button>
+                  <button type="button" className={secondaryBtn} disabled={busy} onClick={() => {
+                    setShowCheckoutReason(false);
+                    setCheckoutReason('');
+                  }}>Cancel</button>
+                </div>
+              </form>
+            )}
 
             {state.message && (
               <p className={`text-xs ${
@@ -216,6 +267,7 @@ export function SupabaseEmployeePage() {
                 }`}>
                   {updateState.message}
                 </p>
+                {updateRequired && <p className="mt-1 text-xs text-amber-300">Install this update to check in or resume.</p>}
               </div>
               {updateState.status === 'available' || updateState.status === 'downloaded' ? (
                 <button

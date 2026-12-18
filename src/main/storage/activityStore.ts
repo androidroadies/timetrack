@@ -311,6 +311,24 @@ export class ActivityStore {
     return rec;
   }
 
+  async recordCheckout(userId: string, timeZone: string, now: Date, reason?: string): Promise<void> {
+    const current = await this.loadOrCreateToday(userId, timeZone, now);
+    const record = { ...current, segments: current.segments.map(segment => ({ ...segment })) };
+    this.closeOpenSegmentSync(record, now);
+    record.segments.push({
+      id: `${this.device.device_id}_${crypto.randomUUID()}`,
+      type: 'idle',
+      start_at: now.toISOString(),
+      end_at: now.toISOString(),
+      duration_seconds: 0,
+      reason: 'user_checked_out',
+      ...(reason ? { checkout_reason: reason } : {}),
+    });
+    Object.assign(record, recalculateActivityTotals(record, now.getTime()), { updated_at: now.toISOString() });
+    await this.enqueueWrite(this.getLocalFilePath(userId, record.date), record);
+    this.currentRecord = record;
+  }
+
   async closeCurrentSegment(now = new Date()): Promise<void> {
     if (!this.currentRecord) return;
     this.closeOpenSegmentSync(this.currentRecord, now);
