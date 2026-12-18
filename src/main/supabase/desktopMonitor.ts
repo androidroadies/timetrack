@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
 import { getLocalDateParts, isWithinWorkingSchedule, startOfLocalDay } from '@shared/time';
-import { CHECKOUT_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED } from '@shared/supabaseDesktop';
+import { ACTIVITY_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
 import type { SupabaseDesktopState } from '@shared/supabaseDesktop';
 import type { DailyActivityRecord, GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
 import { ActivityStore } from '../storage/activityStore';
@@ -372,23 +372,35 @@ export class SupabaseDesktopMonitor {
     if (activity?.date === date && activity.segments.some(segment => segment.type === 'monitoring')) return null;
     return { userId: session.user.user_id, date };
   }
-  async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true, checkoutReason?: unknown) {
-    if (this.controlPending) throw new Error('Another check-in action is in progress.');
+  private async runSessionAction(action: () => Promise<SupabaseDesktopState>): Promise<SupabaseDesktopState> {
+    if (this.controlPending) throw new Error('Wait for the current action to finish.');
     this.controlPending = true;
     try {
-      return await this.performControl(action, checkoutReason);
+      return await action();
     } finally {
       this.controlPending = false;
     }
   }
 
-  private async performControl(action: 'start' | 'pause' | 'resume' | 'stop', checkoutReason: unknown) {
+  async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true, reason?: unknown) {
+    return this.runSessionAction(() => this.performControl(action, reason));
+  }
+
+  private async performControl(action: 'start' | 'pause' | 'resume' | 'stop', inputReason: unknown) {
     if (!this.session || !this.activity) throw new Error('Sign in first.');
     if (this.accessRevoked && action !== 'stop' && action !== 'pause') throw new Error('Access revoked. Sign out and sign in again.');
     if (this.session.expires !== null && Date.parse(this.session.expires) <= Date.now() && action !== 'stop' && action !== 'pause')
       throw new Error('Session expired. Sign out and sign in again.');
     const previous = this.status;
-    if (action === 'pause' && previous === 'monitoring') this.status = 'paused_manual';
+    if ((action === 'pause' || action === 'stop') && inputReason !== undefined &&
+        (typeof inputReason !== 'string' || inputReason.length > ACTIVITY_REASON_MAX_LENGTH)) {
+      throw new Error(`Enter a reason of ${ACTIVITY_REASON_MAX_LENGTH} characters or fewer.`);
+    }
+    const reason = typeof inputReason === 'string' ? inputReason.trim() : '';
+    if (action === 'pause' && previous === 'monitoring') {
+      if (!reason) throw new Error(PAUSE_REASON_REQUIRED);
+      this.status = 'paused_manual';
+    }
     if (this.status !== 'monitoring') this.mouseAudit.stop();
     if (this.work) await this.work;
     if (action === 'stop' && this.status !== 'idle' &&
@@ -416,12 +428,8 @@ export class SupabaseDesktopMonitor {
       await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed', resumedAt);
     } else if (action === 'pause' && previous === 'monitoring') {
       this.isIdle = false;
-      await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused');
+      await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused', new Date(), reason);
     } else if (action === 'stop' && this.status !== 'idle') {
-      if (checkoutReason !== undefined && (typeof checkoutReason !== 'string' || checkoutReason.length > CHECKOUT_REASON_MAX_LENGTH)) {
-        throw new Error(`Use ${CHECKOUT_REASON_MAX_LENGTH} characters or fewer for the checkout reason.`);
-      }
-      const reason = typeof checkoutReason === 'string' ? checkoutReason.trim() : '';
       const now = new Date();
       if (this.checkoutReasonRequired(now) && !reason) throw new Error(EARLY_CHECKOUT_REASON_REQUIRED);
       const status = this.status;
@@ -435,7 +443,7 @@ export class SupabaseDesktopMonitor {
       this.mouseAudit.stop();
       this.isIdle = false;
     }
-    this.message = this.status === 'monitoring' ? 'Checked in.' : 'Checked out.';
+    this.message = this.status === 'monitoring' ? 'Checked in.' : this.status === 'idle' ? 'Checked out.' : 'Paused.';
     this.nextSync = 0;
     await this.tick();
     return this.state();
@@ -451,8 +459,11 @@ export class SupabaseDesktopMonitor {
     this.nextSync = 0;
   }
   async logout() {
-    if (this.controlPending) throw new Error('Wait for the current check-in action to finish.');
-    if (this.status !== 'idle') throw new Error('Check out before signing out.');
+    return this.runSessionAction(() => this.performLogout());
+  }
+
+  private async performLogout() {
+    if (this.status !== 'idle') throw new Error(SIGN_OUT_REQUIRES_CHECKOUT);
     this.mouseAudit.stop();
     await this.deps.crypto.deleteSecretFile(sessionFile);
     this.isIdle = false;

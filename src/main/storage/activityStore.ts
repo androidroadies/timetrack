@@ -241,6 +241,7 @@ export class ActivityStore {
     type: TimeSegment['type'],
     reason?: string,
     now = new Date(),
+    pauseReason?: string,
   ): Promise<DailyActivityRecord> {
     const rec = await this.loadOrCreateToday(userId, timeZone, now);
     this.closeOpenSegmentSync(rec, now);
@@ -251,6 +252,7 @@ export class ActivityStore {
       end_at: null,
       duration_seconds: 0,
       ...(reason ? { reason } : {}),
+      ...(pauseReason ? { pause_reason: pauseReason } : {}),
     });
     const totals = recalculateActivityTotals(rec, now.getTime());
     Object.assign(rec, totals, { updated_at: now.toISOString() });

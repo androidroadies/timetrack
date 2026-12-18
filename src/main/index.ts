@@ -11,7 +11,7 @@ import {
 } from 'electron';
 import path from 'node:path';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
-import { CHECK_IN_REMINDER_MESSAGE } from '@shared/supabaseDesktop';
+import { CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED } from '@shared/supabaseDesktop';
 import { AuthorizationService } from './auth/authorizationService';
 import { OAuthService } from './auth/oauthService';
 import { SessionStore } from './auth/sessionStore';
@@ -249,10 +249,10 @@ async function bootstrap(): Promise<void> {
         await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
       }
     });
-    ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown, checkoutReason: unknown) => {
+    ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown, reason: unknown) => {
       if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
         throw new Error('Invalid action.');
-      return monitor.control(action, consent === true, checkoutReason);
+      return monitor.control(action, consent === true, reason);
     });
     try {
       const updaterAdapter = await createElectronUpdaterAdapter();
@@ -303,13 +303,15 @@ async function bootstrap(): Promise<void> {
       void monitor.control(action).catch((error: unknown) => {
         showOrFocusWindow();
         if (!mainWindow || mainWindow.isDestroyed()) return;
+        const message = error instanceof Error ? error.message : 'The action could not be completed.';
+        let detail: string | undefined;
+        if (message === PAUSE_REASON_REQUIRED) detail = 'Select Pause in Sky Track to enter your reason.';
+        if (message === EARLY_CHECKOUT_REASON_REQUIRED) detail = 'Select Check out in Sky Track to enter your reason.';
         void dialog.showMessageBox(mainWindow, {
           type: 'info',
           title: APP_NAME,
-          message: error instanceof Error ? error.message : 'The action could not be completed.',
-          detail: action === 'stop' && monitor.state().checkoutReasonRequired
-            ? 'Select Check out in Sky Track to enter your reason.'
-            : undefined,
+          message,
+          detail,
         });
       });
     };

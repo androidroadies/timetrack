@@ -184,6 +184,7 @@ export const timeSegmentSchema = z.object({
   duration_seconds: z.number().nonnegative(),
   reason: z.string().optional(),
   checkout_reason: z.string().optional(),
+  pause_reason: z.string().optional(),
 });
 
 export const dailyActivityRecordSchema = z.object({

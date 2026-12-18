@@ -170,8 +170,21 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
       { minute: '2026-12-16T10:04', timestamp: '2026-12-16T10:04:15.000Z' },
     ]);
 
-    expect((await monitor.control('pause')).status).toBe('paused_manual');
+    await expect(monitor.control('pause')).rejects.toThrow('Enter a reason to pause.');
+    await expect(monitor.control('pause', true, '   ')).rejects.toThrow('Enter a reason to pause.');
+    await expect(monitor.control('pause', true, 'x'.repeat(501))).rejects.toThrow('500 characters');
+    expect(monitor.state().status).toBe('monitoring');
+    const pauseReason = 'Wrapping up a longer phone call before returning to regular work on this computer. '.repeat(2).trim();
+    expect((await monitor.control('pause', true, `  ${pauseReason}  `)).status).toBe('paused_manual');
     expect(syncCalls.at(-1)?.status).toBe('paused_manual');
+    expect(syncCalls.at(-1)?.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'paused_manual', reason: 'user_paused', pause_reason: pauseReason }),
+    ]));
+    await expect(monitor.logout()).rejects.toThrow('Check out before signing out.');
+    expect((await monitor.control('resume')).status).toBe('monitoring');
+    await monitor.systemPause();
+    expect(monitor.state().status).toBe('paused_system');
+    await expect(monitor.logout()).rejects.toThrow('Check out before signing out.');
     expect((await monitor.control('resume')).status).toBe('monitoring');
     await expect(monitor.control('stop')).rejects.toThrow('Enter a reason');
     await expect(monitor.control('stop', true, '  ')).rejects.toThrow('Enter a reason');
@@ -187,9 +200,13 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
     validateAppVersion.mockResolvedValue(undefined);
     vi.setSystemTime(new Date('2026-12-17T09:00:00Z'));
     await monitor.control('start');
+    expect(syncCalls.find(call => call.historical && call.localDate === '2026-12-16')?.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'paused_manual', pause_reason: pauseReason }),
+    ]));
     vi.setSystemTime(new Date('2026-12-17T17:00:00Z'));
     expect(monitor.state().checkoutReasonRequired).toBe(false);
     expect((await monitor.control('stop')).status).toBe('idle');
+    expect((await monitor.logout()).user).toBeNull();
 
     await monitor.shutdown();
   });
@@ -223,7 +240,9 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
     await next.restoreSession();
     expect(next.state()).toMatchObject({ user: { user_id: 'emp-1' }, status: 'idle' });
     expect(logins).toBe(1);
-    await next.logout();
+    const signingOut = next.logout();
+    await expect(next.control('start')).rejects.toThrow('Wait for the current action to finish.');
+    await signingOut;
     const fresh = createMonitor();
     await fresh.restoreSession();
     expect(fresh.state().user).toBeNull();

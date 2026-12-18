@@ -1,6 +1,8 @@
 export const CHECK_IN_REMINDER_MESSAGE = 'Good morning, please check in';
 export const EARLY_CHECKOUT_REASON_REQUIRED = 'Enter a reason to check out before completing 8 hours of active time.';
-export const CHECKOUT_REASON_MAX_LENGTH = 500;
+export const PAUSE_REASON_REQUIRED = 'Enter a reason to pause.';
+export const SIGN_OUT_REQUIRES_CHECKOUT = 'Check out before signing out.';
+export const ACTIVITY_REASON_MAX_LENGTH = 500;
 
 export type AppUpdateStatus =
   | 'idle'
@@ -42,7 +44,7 @@ export type SupabaseDesktopApi = {
   state(): Promise<SupabaseDesktopState>;
   login(email: string, password: string): Promise<SupabaseDesktopState>;
   logout(): Promise<SupabaseDesktopState>;
-  control(action: 'start' | 'pause' | 'resume' | 'stop', consent?: boolean, checkoutReason?: string): Promise<SupabaseDesktopState>;
+  control(action: 'start' | 'pause' | 'resume' | 'stop', consent?: boolean, reason?: string): Promise<SupabaseDesktopState>;
   openScreenPermission(): Promise<void>;
   getUpdateState(): Promise<AppUpdateState>;
   checkForUpdate(): Promise<AppUpdateState>;

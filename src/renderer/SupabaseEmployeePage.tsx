@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import skyTrackLogo from '../Group.svg';
 import { loginErrorMessage } from '@shared/loginError';
-import { CHECK_IN_REMINDER_MESSAGE, CHECKOUT_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED } from '@shared/supabaseDesktop';
+import { ACTIVITY_REASON_MAX_LENGTH, CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
 import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
@@ -21,8 +21,8 @@ export function SupabaseEmployeePage() {
   const [updateBusy, setUpdateBusy] = useState(false);
   const [startup, setStartup] = useState<{ enabled: boolean; supported: boolean } | null>(null);
   const [startupBusy, setStartupBusy] = useState(false);
-  const [showCheckoutReason, setShowCheckoutReason] = useState(false);
-  const [checkoutReason, setCheckoutReason] = useState('');
+  const [reasonAction, setReasonAction] = useState<'pause' | 'stop' | null>(null);
+  const [activityReason, setActivityReason] = useState('');
 
   useEffect(() => {
     let live = true;
@@ -38,7 +38,11 @@ export function SupabaseEmployeePage() {
   async function run(fn: () => Promise<SupabaseDesktopState>) {
     setBusy(true);
     setError('');
-    try { setState(await fn()); }
+    try {
+      setState(await fn());
+      setReasonAction(null);
+      setActivityReason('');
+    }
     catch (e) { setError(loginErrorMessage(e instanceof Error ? e.message : 'Request failed')); }
     finally { setBusy(false); }
   }
@@ -56,21 +60,19 @@ export function SupabaseEmployeePage() {
     void run(() => bridge.login(String(form.get('email')), String(form.get('password'))));
   }
 
-  function checkout(reason?: string) {
-    if (reason === undefined && state?.checkoutReasonRequired) {
+  function requestActivityAction(action: 'pause' | 'stop', reason?: string) {
+    if (reason === undefined && (action === 'pause' || state?.checkoutReasonRequired)) {
       setError('');
-      setShowCheckoutReason(true);
+      setActivityReason('');
+      setReasonAction(action);
       return;
     }
     void run(async () => {
       try {
-        const updated = await bridge.control('stop', undefined, reason);
-        setShowCheckoutReason(false);
-        setCheckoutReason('');
-        return updated;
+        return await bridge.control(action, undefined, reason);
       } catch (error) {
         if (error instanceof Error && loginErrorMessage(error.message) === EARLY_CHECKOUT_REASON_REQUIRED) {
-          setShowCheckoutReason(true);
+          setReasonAction('stop');
         }
         throw error;
       }
@@ -79,6 +81,8 @@ export function SupabaseEmployeePage() {
 
   const checkedIn = state?.status === 'monitoring';
   const paused = state?.status === 'paused_manual' || state?.status === 'paused_system';
+  const mustCheckOut = checkedIn || paused;
+  const reasonPrompt = reasonAction === 'pause' && checkedIn ? 'pause' : reasonAction === 'stop' && mustCheckOut ? 'stop' : null;
   const updateRequired = Boolean(updateState?.availableVersion);
   const statusLabel = paused ? 'Paused' : !checkedIn ? 'Checked out' : state?.isIdle ? 'Idle' : 'Checked in';
   const statusBadgeClass = paused
@@ -182,37 +186,40 @@ export function SupabaseEmployeePage() {
                   Resume
                 </button>
               )}
-              {state.status === 'monitoring' && (
-                <button className={secondaryBtn} disabled={busy} onClick={() => void run(() => bridge.control('pause'))}>
+              {checkedIn && reasonPrompt !== 'pause' && (
+                <button className={secondaryBtn} disabled={busy} onClick={() => requestActivityAction('pause')}>
                   Pause
                 </button>
               )}
-              {state.status !== 'idle' && !showCheckoutReason && (
-                <button className={checkoutBtn} disabled={busy} onClick={() => checkout()}>
+              {mustCheckOut && reasonPrompt !== 'stop' && (
+                <button className={checkoutBtn} disabled={busy} onClick={() => requestActivityAction('stop')}>
                   Check out
                 </button>
               )}
-              <button className={secondaryBtn} disabled={busy} onClick={() => void run(() => bridge.logout())}>
+              <button className={secondaryBtn} disabled={busy || mustCheckOut}
+                title={mustCheckOut ? SIGN_OUT_REQUIRES_CHECKOUT : undefined} onClick={() => void run(() => bridge.logout())}>
                 Logout
               </button>
             </div>
 
-            {state.status !== 'idle' && showCheckoutReason && (
+            {reasonPrompt && (
               <form className="grid gap-2.5 rounded-xl border border-zinc-800 p-3" onSubmit={event => {
                 event.preventDefault();
-                if (checkoutReason.trim()) checkout(checkoutReason);
+                if (activityReason.trim()) requestActivityAction(reasonPrompt, activityReason);
               }}>
                 <label className="text-xs font-medium text-zinc-300">
-                  Early checkout reason
-                  <textarea autoFocus required maxLength={CHECKOUT_REASON_MAX_LENGTH} rows={3} className={field}
-                    value={checkoutReason} onChange={event => setCheckoutReason(event.target.value)} />
+                  {reasonPrompt === 'pause' ? 'Pause reason' : 'Early checkout reason'}
+                  <textarea autoFocus required maxLength={ACTIVITY_REASON_MAX_LENGTH} rows={3} className={field}
+                    value={activityReason} onChange={event => setActivityReason(event.target.value)} />
                 </label>
-                <p className="text-xs text-zinc-400">{EARLY_CHECKOUT_REASON_REQUIRED}</p>
+                {reasonPrompt === 'stop' && <p className="text-xs text-zinc-400">{EARLY_CHECKOUT_REASON_REQUIRED}</p>}
                 <div className="flex flex-wrap gap-2">
-                  <button className={checkoutBtn} disabled={busy || !checkoutReason.trim()}>Confirm checkout</button>
+                  <button className={reasonPrompt === 'pause' ? primaryBtn : checkoutBtn} disabled={busy || !activityReason.trim()}>
+                    {reasonPrompt === 'pause' ? 'Confirm pause' : 'Confirm checkout'}
+                  </button>
                   <button type="button" className={secondaryBtn} disabled={busy} onClick={() => {
-                    setShowCheckoutReason(false);
-                    setCheckoutReason('');
+                    setReasonAction(null);
+                    setActivityReason('');
                   }}>Cancel</button>
                 </div>
               </form>

@@ -73,6 +73,7 @@ export interface TimeSegment {
   duration_seconds: number;
   reason?: string;
   checkout_reason?: string;
+  pause_reason?: string;
 }
 
 export interface DailyActivityRecord {
