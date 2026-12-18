@@ -324,16 +324,18 @@ function App() {
 
   const call = useCallback(async <T,>(action: string, payload: Record<string, unknown> = {}) => {
     try {
-      return await api<T>(action, token, payload);
+      const scopedPayload = selectedOrg ? { ...payload, organizationId: selectedOrg.id } : payload;
+      return await api<T>(action, token, scopedPayload);
     } catch (e) {
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         saveSession(null);
         setSession(null);
+        setSelectedOrg(null);
         setData(null);
       }
       throw e;
     }
-  }, [token]);
+  }, [token, selectedOrg]);
 
   const run = useCallback(async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -349,6 +351,7 @@ function App() {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (session?.user.role === 'super_admin' && !selectedOrg) return;
     const request = ++dashboardRequest.current;
     const result = await call<Dashboard>('dashboard', overviewDate ? { date: overviewDate } : {});
     if (request !== dashboardRequest.current) return;
@@ -849,7 +852,22 @@ function App() {
   const previewShot = previewIndex !== null ? shots[previewIndex] ?? null : null;
 
   return (
-    <div className="app-shell">
+    <>
+      {selectedOrg && (
+        <div className="sa-org-banner">
+          <span>
+            Viewing Organization: <strong>{selectedOrg.name}</strong> ({selectedOrg.slug})
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => { setSelectedOrg(null); setData(null); }}
+          >
+            ← Back to Super Admin
+          </button>
+        </div>
+      )}
+      <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
           <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
@@ -2011,7 +2029,8 @@ function App() {
           </section>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }
 
