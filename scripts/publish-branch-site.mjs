@@ -12,4 +12,6 @@ for (const file of fs.readdirSync(path.join(build, 'assets'))) {
   fs.copyFileSync(path.join(build, 'assets', file), path.join(assets, file));
 }
 fs.writeFileSync(path.join(root, 'index.html'), html.replaceAll('./assets/', './admin-site/assets/'));
+fs.mkdirSync(path.join(root, 'admin'), { recursive: true });
+fs.writeFileSync(path.join(root, 'admin', 'index.html'), html.replaceAll('./assets/', '../admin-site/assets/'));
 fs.writeFileSync(path.join(root, '.nojekyll'), '');
