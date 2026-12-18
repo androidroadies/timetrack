@@ -19,6 +19,7 @@ import {
   Eye,
   FileText,
   Images,
+  Menu,
   LayoutDashboard,
   LockKeyhole,
   LogOut,
@@ -267,6 +268,7 @@ function App() {
   const [session, setSession] = useState<Session | null>(readSession);
   const [selectedOrg, setSelectedOrg] = useState<import('./api').Organization | null>(null);
   const [tab, setTab] = useState<Tab>('Overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [data, setData] = useState<Dashboard | null>(null);
   const [overviewDate, setOverviewDate] = useState('');
   const dashboardRequest = useRef(0);
@@ -1004,7 +1006,26 @@ function App() {
         </div>
       )}
       <div className="app-shell">
-      <aside className="sidebar">
+      <div className="mobile-topbar">
+        <div className="mobile-topbar-brand">
+          <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
+          <div>
+            <strong>Sky Track</strong>
+            <small>{tab}</small>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary btn-icon"
+          aria-label="Toggle navigation"
+          aria-expanded={mobileNavOpen}
+          onClick={() => setMobileNavOpen(v => !v)}
+        >
+          {mobileNavOpen ? <X size={18} /> : <Menu size={18} />}
+        </button>
+      </div>
+      {mobileNavOpen && <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} />}
+      <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
           <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
           <div>
@@ -1019,7 +1040,7 @@ function App() {
               key={id}
               type="button"
               className={`nav-item ${tab === id ? 'active' : ''}`}
-              onClick={() => navigate(id)}
+              onClick={() => { navigate(id); setMobileNavOpen(false); }}
             >
               <Icon size={17} />
               <span>{label}</span>

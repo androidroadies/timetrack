@@ -51,15 +51,11 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
   const [cAdminPassword, setCAdminPassword] = useState('');
   const [cTimezone, setCTimezone] = useState('Asia/Kolkata');
   const [cInterval, setCInterval] = useState(300);
-  const [cStorage, setCStorage] = useState<'supabase' | 'google_drive'>('supabase');
-  const [cFolderId, setCFolderId] = useState('');
   const [cStatus, setCStatus] = useState<'active' | 'inactive'>('active');
 
   // Edit form state
   const [eName, setEName] = useState('');
   const [eSlug, setESlug] = useState('');
-  const [eStorage, setEStorage] = useState<'supabase' | 'google_drive'>('supabase');
-  const [eFolderId, setEFolderId] = useState('');
 
   // Assign admin form state
   const [aName, setAName] = useState('');
@@ -117,13 +113,13 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
         adminPassword: cAdminPassword,
         timezone: cTimezone,
         screenshotIntervalSeconds: Number(cInterval),
-        storageProvider: cStorage,
-        storageConfig: cFolderId.trim() ? { root_folder_id: cFolderId.trim() } : {},
+        storageProvider: 'supabase',
+        storageConfig: {},
         status: cStatus,
       });
       setShowCreate(false);
       const createdName = cName;
-      setCName(''); setCSlug(''); setCAdminName(''); setCAdminEmail(''); setCAdminPassword(''); setCFolderId('');
+      setCName(''); setCSlug(''); setCAdminName(''); setCAdminEmail(''); setCAdminPassword('');
       setNotice(`Organization "${createdName}" created successfully.`);
       await load();
     } catch (err) {
@@ -143,8 +139,8 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
         organizationId: editingOrg.id,
         name: eName,
         slug: eSlug,
-        storageProvider: eStorage,
-        storageConfig: eFolderId.trim() ? { root_folder_id: eFolderId.trim() } : {},
+        storageProvider: 'supabase',
+        storageConfig: {},
       });
       setEditingOrg(null);
       setNotice(`Organization "${eName}" updated.`);
@@ -381,8 +377,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                               setEditingOrg(org);
                               setEName(org.name);
                               setESlug(org.slug);
-                              setEStorage(org.storage_provider);
-                              setEFolderId(String((org.storage_config as Record<string, unknown>)?.root_folder_id ?? ''));
                             }}
                             className="btn btn-secondary btn-icon btn-sm"
                             title="Edit Organization"
@@ -470,8 +464,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                         setEditingOrg(org);
                         setEName(org.name);
                         setESlug(org.slug);
-                        setEStorage(org.storage_provider);
-                        setEFolderId(String((org.storage_config as Record<string, unknown>)?.root_folder_id ?? ''));
                       }}
                       className="btn btn-secondary btn-sm"
                     >
@@ -570,26 +562,12 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                 <input type="number" min={30} max={3600} className="input" value={cInterval} onChange={e => setCInterval(Number(e.target.value))} />
               </label>
               <label className="field">
-                <span className="field-label">Storage Provider</span>
-                <select className="select" value={cStorage} onChange={e => setCStorage(e.target.value as 'supabase' | 'google_drive')}>
-                  <option value="supabase">Supabase Storage</option>
-                  <option value="google_drive">Google Drive</option>
-                </select>
-              </label>
-              <label className="field">
                 <span className="field-label">Status</span>
                 <select className="select" value={cStatus} onChange={e => setCStatus(e.target.value as 'active' | 'inactive')}>
                   <option value="active">Active</option>
                   <option value="inactive">Inactive</option>
                 </select>
               </label>
-              {cStorage === 'google_drive' && (
-                <label className="field sa-span-2">
-                  <span className="field-label">Google Drive Root Folder ID *</span>
-                  <input required className="input mono" value={cFolderId} onChange={e => setCFolderId(e.target.value)} placeholder="18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM" />
-                  <span className="field-hint">Share this Drive folder (Editor) with your Google Service Account email.</span>
-                </label>
-              )}
             </div>
             <div className="sa-modal-footer">
               <button type="button" onClick={() => setShowCreate(false)} className="btn btn-secondary">Cancel</button>
@@ -613,20 +591,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
               <span className="field-label">Organization Code</span>
               <input required className="input mono" value={eSlug} onChange={e => setESlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))} />
             </label>
-            <label className="field">
-              <span className="field-label">Storage Provider</span>
-              <select className="select" value={eStorage} onChange={e => setEStorage(e.target.value as 'supabase' | 'google_drive')}>
-                <option value="supabase">Supabase Storage</option>
-                <option value="google_drive">Google Drive</option>
-              </select>
-            </label>
-            {eStorage === 'google_drive' && (
-              <label className="field">
-                <span className="field-label">Google Drive Root Folder ID *</span>
-                <input required className="input mono" value={eFolderId} onChange={e => setEFolderId(e.target.value)} placeholder="18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM" />
-                <span className="field-hint">Share this Drive folder (Editor) with your Google Service Account email.</span>
-              </label>
-            )}
             <div className="sa-modal-footer">
               <button type="button" onClick={() => setEditingOrg(null)} className="btn btn-secondary">Cancel</button>
               <button disabled={submitting} type="submit" className="btn btn-primary">

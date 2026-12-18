@@ -1658,54 +1658,93 @@ td.actions-col {
   .app-shell {
     flex-direction: column;
   }
-  .sidebar {
-    width: 100%;
-    height: auto;
-    position: static;
-    padding: 14px 16px;
+  .mobile-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 12px;
-    border-right: 0;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    padding: 10px 14px;
+    background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
   }
+  .mobile-topbar-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .mobile-topbar-brand .brand-logo {
+    height: 30px;
+    width: auto;
+  }
+  .mobile-topbar-brand strong {
+    display: block;
+    font-size: 14px;
+    line-height: 1.2;
+    color: var(--text);
+  }
+  .mobile-topbar-brand small {
+    display: block;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(0, 0, 0, 0.6);
+  }
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 270px;
+    max-width: 82vw;
+    height: 100vh;
+    z-index: 60;
+    padding: 18px 16px;
+    gap: 14px;
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
+    overflow-y: auto;
+    box-shadow: var(--shadow-lg);
+  }
+  .sidebar.open {
+    transform: translateX(0);
+  }
   .sidebar-nav {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-    overflow-x: visible;
-    padding-bottom: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
   .nav-item {
     width: 100%;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding: 8px 10px;
-    font-size: 12.5px;
+    padding: 10px 12px;
+    font-size: 13.5px;
   }
   .sidebar-footer {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
     gap: 10px;
   }
   .theme-switch {
-    width: auto;
+    width: 100%;
     gap: 10px;
   }
   .account-card {
-    flex-direction: row;
-    align-items: center;
-    flex: 1 1 200px;
-    min-width: 0;
+    flex-direction: column;
+    align-items: stretch;
+    flex: none;
     gap: 10px;
-    justify-content: space-between;
   }
   .signout-btn {
-    width: auto;
+    width: 100%;
     padding: 0 12px;
     white-space: nowrap;
-    flex-shrink: 0;
   }
   .gallery-filters {
     grid-template-columns: 1fr;
@@ -2033,3 +2072,5 @@ td.actions-col {
 /* Native select dropdown options match active theme */
 select, .select { color-scheme: inherit; }
 select option, .select option { background-color: var(--bg-elevated); color: var(--text); }
+
+@media (min-width: 901px) { .mobile-topbar { display: none; } }
