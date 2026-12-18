@@ -196,14 +196,14 @@ async function handle(req: Request) {
         updated_at: new Date().toISOString() }
       const historical = body.historical === true
       const prevDevice = historical ? null : checked(await db.from('device_status').select('status,is_idle,active_input_seconds,last_input_at').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
-      checked(await db.from('daily_activities').upsert(activity))
       const auditRows: Array<{
         id: string; timestamp: string; user_id: string;
         device_id: string; device_name: string; action: string; details: string;
       }> = []
       const transitionMinutes = new Set<string>()
+      let explicitCheckout = false
+      const segments = []
       if (Array.isArray(body.segments) && body.segments.length <= 100) {
-        const segments = []
         for (const segment of body.segments) {
           if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system','idle'].includes(segment.type) ||
             !Number.isFinite(Date.parse(segment.start_at)) || (segment.end_at && !Number.isFinite(Date.parse(segment.end_at)))) fail(400, 'Invalid segment')
@@ -211,6 +211,20 @@ async function handle(req: Request) {
           const normalized = { id: segmentId, user_id: user.user_id, device_id: deviceId, local_date: date,
             type: segment.type, start_at: segment.start_at, end_at: segment.end_at || null,
             duration_seconds: count(segment.duration_seconds), reason: typeof segment.reason === 'string' ? segment.reason.slice(0, 100) : null }
+          if (normalized.reason === 'user_checked_out') {
+            if (normalized.type !== 'idle' || normalized.start_at !== normalized.end_at || normalized.duration_seconds !== 0) {
+              fail(400, 'Invalid checkout event')
+            }
+            const reason = segment.checkout_reason === undefined ? null : stringField(segment.checkout_reason, 'checkout reason', 500)
+            if (!reason && activity.monitored_seconds < 8 * 3600) fail(400, 'An early checkout reason is required')
+            explicitCheckout = true
+            auditRows.push({
+              id: segmentId + ':checkout', timestamp: normalized.end_at, user_id: user.user_id,
+              device_id: deviceId, device_name: deviceName, action: 'check_out',
+              details: reason ? `Checkout reason: ${reason}` : 'Checked out',
+            })
+            continue
+          }
           segments.push(normalized)
           const mapped = mapSegmentAudit(normalized)
           if (mapped) {
@@ -228,7 +242,6 @@ async function handle(req: Request) {
             })
           }
         }
-        if (segments.length) checked(await db.from('time_segments').upsert(segments))
       }
       if (Array.isArray(body.activeEvents)) {
         if (body.activeEvents.length > 120) fail(400, 'Too many active events')
@@ -286,10 +299,12 @@ async function handle(req: Request) {
           })
         }
       }
+      checked(await db.from('daily_activities').upsert(activity))
+      if (segments.length) checked(await db.from('time_segments').upsert(segments))
       if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
       // Replayed days and earlier segment batches must leave live status untouched.
       if (historical) return { ok: true }
-      if (prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
+      if (!explicitCheckout && prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
         await employeeAudit({
           user_id: user.user_id, device_id: deviceId, device_name: deviceName,
           action: 'check_out', details: 'Checked out',
