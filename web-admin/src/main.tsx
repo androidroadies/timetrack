@@ -208,7 +208,9 @@ function deviceStatusInfo(device: Device, onlineWindowMs: number) {
       ? { label: 'Idle', tone: 'warning' as const, key: 'idle' }
       : { label: 'Active', tone: 'positive' as const, key: 'active' };
   }
-  if (device.status === 'paused_manual') return { label: 'Manual pause', tone: 'neutral' as const, key: 'paused' };
+  if (device.status === 'paused_manual') {
+    return { label: 'Manual pause', tone: 'neutral' as const, key: 'paused', reason: device.pause_reason || null };
+  }
   if (device.status === 'paused_system') return { label: 'System pause', tone: 'neutral' as const, key: 'paused' };
   if (device.status === 'idle') return { label: 'Checked out', tone: 'neutral' as const, key: 'checked_out' };
   return { label: device.status, tone: 'neutral' as const, key: 'other' };
@@ -1115,6 +1117,15 @@ function App() {
                               </td>
                               <td>
                                 <Badge tone={status.tone} dot>{status.label}</Badge>
+                                {'reason' in status && status.reason && (
+                                  <div
+                                    className="user-cell-sub"
+                                    title={status.reason}
+                                    style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}
+                                  >
+                                    {status.reason}
+                                  </div>
+                                )}
                               </td>
                               <td className="num">{duration(d.monitored_seconds ?? 0)}</td>
                               <td className="num">{duration(d.idle_seconds ?? 0)}</td>

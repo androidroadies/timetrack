@@ -64,6 +64,7 @@ export type Device = {
   device_name: string;
   os: string;
   status: string;
+  pause_reason?: string | null;
   is_idle?: boolean;
   local_date?: string;
   monitored_seconds?: number;

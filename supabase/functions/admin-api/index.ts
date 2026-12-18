@@ -569,7 +569,34 @@ async function handle(req: Request) {
         details: `Accessed organization dashboard (${orgId})`,
       })
     }
-    return { settings, users: checked(users), devices: checked(devices), activities: checked(activities), segments: checked(segments) }
+    const deviceRows = checked(devices) ?? []
+    const pausedDeviceKeys = new Set(
+      deviceRows
+        .filter((d: { status: string }) => d.status === 'paused_manual')
+        .map((d: { user_id: string; device_id: string }) => `${d.user_id}:${d.device_id}`),
+    )
+    const pauseReasonMap = new Map<string, string>()
+    if (pausedDeviceKeys.size > 0) {
+      const pauseLogs = checked(
+        await db.from('employee_audit_logs')
+          .select('user_id,device_id,details')
+          .eq('organization_id', orgId)
+          .eq('action', 'manual_pause')
+          .order('timestamp', { ascending: false })
+          .limit(200),
+      ) ?? []
+      for (const log of pauseLogs) {
+        const key = `${log.user_id}:${log.device_id}`
+        if (pausedDeviceKeys.has(key) && !pauseReasonMap.has(key) && log.details && log.details !== 'Manual pause' && log.details !== 'user_paused') {
+          pauseReasonMap.set(key, log.details)
+        }
+      }
+    }
+    const enrichedDevices = deviceRows.map((d: { user_id: string; device_id: string }) => {
+      const reason = pauseReasonMap.get(`${d.user_id}:${d.device_id}`)
+      return reason ? { ...d, pause_reason: reason } : d
+    })
+    return { settings, users: checked(users), devices: enrichedDevices, activities: checked(activities), segments: checked(segments) }
   }
   if (action === 'report') {
     const start = dateField(body.startDate), end = dateField(body.endDate)
