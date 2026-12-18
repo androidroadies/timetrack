@@ -360,7 +360,6 @@ async function handle(req: Request) {
         system_pause_seconds: count(body.systemPauseSeconds), screenshots_count: count(body.screenshotsCount),
         updated_at: new Date().toISOString() }
       const historical = body.historical === true
-      const prevDevice = historical ? null : checked(await db.from('device_status').select('status,is_idle,active_input_seconds,last_input_at').eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
       const auditRows: Array<{
         id: string; timestamp: string; user_id: string; organization_id: string;
         device_id: string; device_name: string; action: string; details: string;
@@ -411,9 +410,19 @@ async function handle(req: Request) {
           }
         }
       }
-      if (Array.isArray(body.activeEvents)) {
-        if (body.activeEvents.length > 120) fail(400, 'Too many active events')
-        for (const ev of body.activeEvents) {
+      // Current clients send explicit activity and checkout events. Only legacy fallbacks need the prior device row.
+      const activeEvents = Array.isArray(body.activeEvents) ? body.activeEvents : null
+      const needsPreviousDevice = !historical && (
+        (status === 'idle' && !explicitCheckout) ||
+        (status === 'monitoring' && body.isIdle !== true && !activeEvents)
+      )
+      const prevDevice = needsPreviousDevice
+        ? checked(await db.from('device_status').select('status,is_idle,active_input_seconds,last_input_at')
+          .eq('user_id', user.user_id).eq('device_id', deviceId).maybeSingle())
+        : null
+      if (activeEvents) {
+        if (activeEvents.length > 120) fail(400, 'Too many active events')
+        for (const ev of activeEvents) {
           if (!ev || typeof ev !== 'object' ||
             typeof ev.minute !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(ev.minute) ||
             typeof ev.timestamp !== 'string' || ev.timestamp.length > 40 || !Number.isFinite(Date.parse(ev.timestamp))) {
