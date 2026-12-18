@@ -34,7 +34,10 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
-        run: npm run build:admin
+        run: |
+          npm run build:admin
+          mkdir -p web-admin-dist/admin
+          sed 's|./assets/|../assets/|g' web-admin-dist/index.html > web-admin-dist/admin/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
