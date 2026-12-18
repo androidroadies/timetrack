@@ -119,6 +119,59 @@ function dateField(value: unknown) {
   }
   return value
 }
+async function provisionOrganization(params: {
+  name: string
+  slug: string
+  adminName: string
+  adminEmail: string
+  adminPassword: string
+  timezone?: string
+  screenshotIntervalSeconds?: number
+  status?: 'active' | 'inactive'
+  storageProvider?: 'supabase' | 'google_drive'
+  logoUrl?: string | null
+  storageConfig?: Record<string, unknown>
+}) {
+  const orgId = 'org_' + random(6)
+  const orgInsert = await db.from('organizations').insert({
+    id: orgId,
+    name: params.name,
+    slug: params.slug,
+    logo_url: params.logoUrl ?? null,
+    status: params.status ?? 'active',
+    storage_provider: params.storageProvider ?? 'supabase',
+    storage_config: params.storageConfig ?? {},
+  })
+  if (orgInsert.error?.code === '23505') fail(409, 'Organization code already exists')
+  checked(orgInsert)
+
+  checked(await db.from('workspace_settings').insert({
+    organization_id: orgId,
+    timezone: params.timezone ?? 'Asia/Kolkata',
+    screenshot_interval_seconds: params.screenshotIntervalSeconds ?? 300,
+  }))
+
+  const salt = random(16)
+  const adminUserId = random(16)
+  const userInsert = await db.from('approved_users').insert({
+    user_id: adminUserId,
+    name: params.adminName,
+    email: params.adminEmail,
+    role: 'admin',
+    status: 'active',
+    organization_id: orgId,
+    password_salt: salt,
+    password_hash: await passwordHash(params.adminPassword, salt),
+  })
+  if (userInsert.error?.code === '23505') {
+    await db.from('organizations').delete().eq('id', orgId)
+    fail(409, 'Administrator email already exists')
+  }
+  checked(userInsert)
+
+  return { orgId, adminUserId }
+}
+
 async function handle(req: Request) {
   if (req.method !== 'POST') fail(405, 'Use POST')
   if (Number(req.headers.get('content-length') || 0) > 14 * 1024 * 1024) fail(413, 'Request too large')
@@ -174,6 +227,50 @@ async function handle(req: Request) {
       user: {
         user_id: user.user_id, name: user.name, email: user.email,
         role: user.role, organization_id: user.organization_id, organization_name: orgName,
+      },
+    }
+  }
+  if (action === 'signup_organization') {
+    const name = stringField(body.name, 'organization name', 120)
+    const slug = stringField(body.slug, 'organization code', 64).toLowerCase()
+    if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(slug)) {
+      fail(400, 'Organization code must be 2–63 lowercase letters, numbers, hyphens, or underscores')
+    }
+    const adminName = stringField(body.adminName, 'your name', 100)
+    const adminEmail = stringField(body.adminEmail, 'email', 254).toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) fail(400, 'Invalid email address')
+    const adminPass = passwordField(body.adminPassword)
+    const timezone = typeof body.timezone === 'string' && body.timezone.trim()
+      ? body.timezone.trim().slice(0, 100) : 'Asia/Kolkata'
+
+    const clientIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+    const ipAllowed = checked(await db.rpc('consume_admin_login_attempt', { p_key: await digest('signup-ip:' + clientIp) }))
+    if (!ipAllowed) fail(429, 'Too many signup attempts. Try again in 15 minutes.')
+    const emailAllowed = checked(await db.rpc('consume_admin_login_attempt', { p_key: await digest('signup-email:' + adminEmail) }))
+    if (!emailAllowed) fail(429, 'Too many signup attempts. Try again in 15 minutes.')
+
+    const { orgId, adminUserId } = await provisionOrganization({
+      name, slug, adminName, adminEmail, adminPassword: adminPass, timezone,
+    })
+
+    await adminAudit({
+      actor_user_id: adminUserId, actor_email: adminEmail, actor_role: 'admin',
+      organization_id: orgId, action: 'org_created', target_id: orgId,
+      details: `Self-service signup for organization "${name}" (${slug}) by ${adminEmail}`,
+    })
+
+    const token = random(32)
+    const expires = new Date(Date.now() + 12 * 3600000).toISOString()
+    checked(await db.from('user_sessions').insert({
+      user_id: adminUserId, organization_id: orgId,
+      token_hash: await digest(token), client_type: 'web', expires_at: expires,
+    }))
+
+    return {
+      token, expires,
+      user: {
+        user_id: adminUserId, name: adminName, email: adminEmail,
+        role: 'admin', organization_id: orgId, organization_name: name,
       },
     }
   }
@@ -460,30 +557,10 @@ async function handle(req: Request) {
     const storageConfig = body.storageConfig && typeof body.storageConfig === 'object' && !Array.isArray(body.storageConfig)
       ? body.storageConfig : {}
 
-    const orgId = 'org_' + random(6)
-    const orgInsert = await db.from('organizations').insert({
-      id: orgId, name, slug, logo_url: logoUrl, status, storage_provider: storageProvider, storage_config: storageConfig,
+    const { orgId } = await provisionOrganization({
+      name, slug, adminName, adminEmail, adminPassword: adminPass,
+      timezone, screenshotIntervalSeconds: interval, status, storageProvider, logoUrl, storageConfig,
     })
-    if (orgInsert.error?.code === '23505') fail(409, 'Organization code already exists')
-    checked(orgInsert)
-
-    checked(await db.from('workspace_settings').insert({
-      organization_id: orgId,
-      timezone,
-      screenshot_interval_seconds: interval,
-    }))
-
-    const salt = random(16)
-    const adminUserId = random(16)
-    const userInsert = await db.from('approved_users').insert({
-      user_id: adminUserId, name: adminName, email: adminEmail, role: 'admin', status: 'active',
-      organization_id: orgId, password_salt: salt, password_hash: await passwordHash(adminPass, salt),
-    })
-    if (userInsert.error?.code === '23505') {
-      await db.from('organizations').delete().eq('id', orgId)
-      fail(409, 'Administrator email already exists')
-    }
-    checked(userInsert)
 
     await adminAudit({
       actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,

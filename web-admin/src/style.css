@@ -251,6 +251,8 @@ select:focus-visible {
 .select {
   width: 100%;
   height: var(--control-h);
+  min-height: var(--control-h);
+  max-height: var(--control-h);
   padding: 0 12px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -1663,32 +1665,44 @@ td.actions-col {
     border-bottom: 1px solid var(--border);
   }
   .sidebar-nav {
-    flex-direction: row;
-    overflow-x: auto;
-    padding-bottom: 2px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    overflow-x: visible;
+    padding-bottom: 0;
   }
   .nav-item {
-    width: auto;
+    width: 100%;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 8px 10px;
+    font-size: 12.5px;
   }
   .sidebar-footer {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
+    gap: 10px;
   }
   .theme-switch {
     width: auto;
+    gap: 10px;
   }
   .account-card {
     flex-direction: row;
     align-items: center;
-    flex: 1;
+    flex: 1 1 200px;
+    min-width: 0;
+    gap: 10px;
     justify-content: space-between;
   }
   .signout-btn {
     width: auto;
     padding: 0 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .gallery-filters {
     grid-template-columns: 1fr;
@@ -1708,6 +1722,9 @@ td.actions-col {
 }
 
 @media (max-width: 600px) {
+  .sidebar-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .features-grid {
     grid-template-columns: 1fr;
   }
@@ -1723,6 +1740,24 @@ td.actions-col {
   }
   .panel {
     padding: 14px;
+  }
+  .table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+  .data-table th,
+  .data-table td {
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  .pagination {
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pagination > span {
+    width: 100%;
+    text-align: center;
+    order: -1;
+    font-size: 12px;
   }
 }
 
@@ -1788,6 +1823,10 @@ td.actions-col {
   box-shadow: var(--shadow-lg); position: relative;
 }
 .landing-page .login-card::before { content: ''; position: absolute; top: 0; left: 24px; right: 24px; height: 2px; background: linear-gradient(90deg, transparent, #7975ff, #37c9ab, transparent); }
+.auth-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 18px; border-radius: 12px; background: var(--bg-base); border: 1px solid var(--border); }
+.auth-mode-tab { height: 34px; border: 0; border-radius: 9px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .15s ease, color .15s ease; }
+.auth-mode-tab:hover { color: var(--text); }
+.auth-mode-tab.active { background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 24%, transparent); }
 .login-icon { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 13px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 20%, transparent); }
 .login-brand { margin-bottom: 16px; }
 .login-card h1 { font-size: 27px; letter-spacing: -.045em; }

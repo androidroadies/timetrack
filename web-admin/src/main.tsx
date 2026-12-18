@@ -248,9 +248,22 @@ function Badge({ tone = 'neutral', dot = false, children }: { tone?: BadgeTone; 
   );
 }
 
+function slugifyOrgName(value: string) {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63);
+}
+
 function App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [showPassword, setShowPassword] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [signupOrgName, setSignupOrgName] = useState('');
+  const [signupOrgSlug, setSignupOrgSlug] = useState('');
+  const [signupSlugEdited, setSignupSlugEdited] = useState(false);
   const [session, setSession] = useState<Session | null>(readSession);
   const [selectedOrg, setSelectedOrg] = useState<import('./api').Organization | null>(null);
   const [tab, setTab] = useState<Tab>('Overview');
@@ -410,6 +423,12 @@ function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [previewIndex, editing, shots.length]);
 
+  function switchAuthMode(mode: 'login' | 'signup') {
+    setAuthMode(mode);
+    setError('');
+    setShowPassword(false);
+  }
+
   async function login(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -421,6 +440,29 @@ function App() {
       saveSession(next);
       setSession(next);
       setTab('Overview');
+    });
+  }
+
+  async function signupOrganization(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+    await run(async () => {
+      const next = await api<Session>('signup_organization', undefined, {
+        name: signupOrgName.trim(),
+        slug: signupOrgSlug.trim().toLowerCase(),
+        adminName: String(form.get('adminName') ?? '').trim(),
+        adminEmail: String(form.get('adminEmail') ?? '').trim(),
+        adminPassword: String(form.get('adminPassword') ?? ''),
+        timezone,
+      });
+      saveSession(next);
+      setSession(next);
+      setTab('Overview');
+      setSignupOrgName('');
+      setSignupOrgSlug('');
+      setSignupSlugEdited(false);
+      setAuthMode('login');
     });
   }
 
@@ -639,7 +681,8 @@ function App() {
               <a href="#features">Features</a>
               <a href="#how-it-works">How it works</a>
               <a href="#download">Download</a>
-              <a href="#admin-login">Admin Login</a>
+              <a href="#admin-login" onClick={() => switchAuthMode('login')}>Admin Login</a>
+              <a href="#admin-login" onClick={() => switchAuthMode('signup')}>Create Organization</a>
             </nav>
 
             <div className="landing-nav-actions">
@@ -709,14 +752,38 @@ function App() {
             </div>
 
             <div className="login-card" id="admin-login">
+              <div className="auth-mode-tabs" role="tablist" aria-label="Workspace access mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'login'}
+                  className={authMode === 'login' ? 'auth-mode-tab active' : 'auth-mode-tab'}
+                  onClick={() => switchAuthMode('login')}
+                >
+                  Sign in
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'signup'}
+                  className={authMode === 'signup' ? 'auth-mode-tab active' : 'auth-mode-tab'}
+                  onClick={() => switchAuthMode('signup')}
+                >
+                  Create organization
+                </button>
+              </div>
               <div className="login-brand">
-                <span className="login-icon"><ShieldCheck size={23} /></span>
+                <span className="login-icon">{authMode === 'signup' ? <UserPlus size={23} /> : <ShieldCheck size={23} />}</span>
                 <div>
-                  <p className="eyebrow">WORKSPACE ACCESS</p>
-                  <h1>Admin Console</h1>
+                  <p className="eyebrow">{authMode === 'signup' ? 'NEW WORKSPACE' : 'WORKSPACE ACCESS'}</p>
+                  <h1>{authMode === 'signup' ? 'Create Organization' : 'Admin Console'}</h1>
                 </div>
               </div>
-              <p className="login-sub">Sign in with your administrator credentials to manage your workspace.</p>
+              <p className="login-sub">
+                {authMode === 'signup'
+                  ? 'Set up a dedicated workspace for your team and sign in as the organization administrator.'
+                  : 'Sign in with your administrator credentials to manage your workspace.'}
+              </p>
               {!configured && (
                 <div className="banner banner-error" style={{ marginBottom: 16 }}>
                   <span>Supabase configuration is missing. Set the web build environment variables.</span>
@@ -727,22 +794,88 @@ function App() {
                   <span className="banner-content"><AlertCircle size={16} /> {loginErrorMessage(error)}</span>
                 </div>
               )}
-              <form className="login-form" onSubmit={login}>
-                <label className="field">
-                  <span className="field-label">Email</span>
-                  <input className="input" name="email" type="email" autoComplete="username" placeholder="admin@company.com" required />
-                </label>
-                <label className="field">
-                  <span className="field-label">Password</span>
-                  <span className="password-field">
-                    <input className="input" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" required maxLength={128} />
-                    <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
-                  </span>
-                </label>
-                <button className="btn btn-primary btn-full" disabled={busy || !configured}>
-                  {busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} />
-                </button>
-              </form>
+              {authMode === 'login' ? (
+                <form className="login-form" onSubmit={login}>
+                  <label className="field">
+                    <span className="field-label">Email</span>
+                    <input className="input" name="email" type="email" autoComplete="username" placeholder="admin@company.com" required />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Password</span>
+                    <span className="password-field">
+                      <input className="input" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" required maxLength={128} />
+                      <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
+                    </span>
+                  </label>
+                  <button className="btn btn-primary btn-full" disabled={busy || !configured}>
+                    {busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} />
+                  </button>
+                </form>
+              ) : (
+                <form className="login-form" onSubmit={signupOrganization}>
+                  <label className="field">
+                    <span className="field-label">Organization name</span>
+                    <input
+                      className="input"
+                      name="name"
+                      value={signupOrgName}
+                      onChange={e => {
+                        const nextName = e.target.value;
+                        setSignupOrgName(nextName);
+                        if (!signupSlugEdited) setSignupOrgSlug(slugifyOrgName(nextName));
+                      }}
+                      placeholder="Acme Corp"
+                      maxLength={120}
+                      required
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Organization code</span>
+                    <input
+                      className="input"
+                      name="slug"
+                      value={signupOrgSlug}
+                      onChange={e => {
+                        setSignupSlugEdited(true);
+                        setSignupOrgSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''));
+                      }}
+                      placeholder="acme-corp"
+                      pattern="[a-z0-9][a-z0-9_-]{1,62}"
+                      title="2–63 lowercase letters, numbers, hyphens, or underscores"
+                      minLength={2}
+                      maxLength={63}
+                      required
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Your name</span>
+                    <input className="input" name="adminName" autoComplete="name" placeholder="Alex Morgan" maxLength={100} required />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Work email</span>
+                    <input className="input" name="adminEmail" type="email" autoComplete="email" placeholder="alex@company.com" maxLength={254} required />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Password</span>
+                    <span className="password-field">
+                      <input
+                        className="input"
+                        name="adminPassword"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        placeholder="At least 12 characters"
+                        minLength={12}
+                        maxLength={128}
+                        required
+                      />
+                      <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
+                    </span>
+                  </label>
+                  <button className="btn btn-primary btn-full" disabled={busy || !configured}>
+                    {busy ? 'Creating organization…' : 'Create organization'} <ArrowRight size={16} />
+                  </button>
+                </form>
+              )}
               <div className="login-download">
                 <LockKeyhole size={16} />
                 <span>Employee access is available in the <a href="#download">desktop app</a>.</span>
@@ -827,8 +960,11 @@ function App() {
                 <span>Download Windows Installer</span>
               </a>
               <MacDownloadLinks armUrl={appDownload.armUrl} intelUrl={appDownload.intelUrl} />
-              <a className="btn btn-secondary btn-lg" href="#admin-login">
+              <a className="btn btn-secondary btn-lg" href="#admin-login" onClick={() => switchAuthMode('login')}>
                 <span>Admin Sign In</span>
+              </a>
+              <a className="btn btn-secondary btn-lg" href="#admin-login" onClick={() => switchAuthMode('signup')}>
+                <span>Create Organization</span>
               </a>
             </div>
           </section>

@@ -49,4 +49,21 @@ describe('Multi-Organization & Super Admin Implementation', () => {
     expect(cleanupCode).toContain(".eq('organization_id', orgId)");
     expect(cleanupCode).toContain('deleteDriveFile');
   });
+
+  it('supports public organization sign-up from the landing page', () => {
+    const apiCode = fs.readFileSync(
+      path.join(root, 'supabase/functions/admin-api/index.ts'),
+      'utf8',
+    );
+    const webMain = fs.readFileSync(
+      path.join(root, 'web-admin/src/main.tsx'),
+      'utf8',
+    );
+    expect(apiCode).toContain("if (action === 'signup_organization')");
+    expect(apiCode).toContain('async function provisionOrganization(');
+    expect(apiCode).toContain("consume_admin_login_attempt', { p_key: await digest('signup-ip:' + clientIp)");
+    expect(apiCode).toContain("consume_admin_login_attempt', { p_key: await digest('signup-email:' + adminEmail)");
+    expect(webMain).toContain("api<Session>('signup_organization'");
+    expect(webMain).toContain('Create organization');
+  });
 });
