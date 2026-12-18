@@ -167,6 +167,8 @@ export type Organization = {
   total_employees: number;
   active_employees: number;
   active_tracking_users: number;
+  storage_bytes?: number;
+  screenshots_count?: number;
 };
 
 export type SuperDashboard = {
@@ -177,6 +179,7 @@ export type SuperDashboard = {
     inactive_organizations: number;
     total_employees: number;
     active_tracking_users: number;
+    total_storage_bytes?: number;
   };
 };
 

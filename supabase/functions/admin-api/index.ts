@@ -387,20 +387,24 @@ async function handle(req: Request) {
   // --- Super Admin Actions ---
   if (action === 'super_dashboard') {
     if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
-    const [orgs, users, devices] = await Promise.all([
+    const [orgs, users, devices, shots] = await Promise.all([
       db.from('organizations').select('*').order('created_at', { ascending: true }),
       db.from('approved_users').select('user_id,name,email,role,status,organization_id').in('role', ['admin', 'employee']),
       db.from('device_status').select('user_id,organization_id,status,last_seen,monitored_seconds'),
+      db.from('screenshots').select('organization_id,size_bytes').eq('status', 'uploaded'),
     ])
     const orgRows = checked(orgs) ?? []
     const userRows = checked(users) ?? []
     const deviceRows = checked(devices) ?? []
+    const shotRows = checked(shots) ?? []
     const nowMs = Date.now()
     const organizations = orgRows.map(org => {
       const orgUsers = userRows.filter(u => u.organization_id === org.id)
       const orgEmployees = orgUsers.filter(u => u.role === 'employee')
       const orgAdmins = orgUsers.filter(u => u.role === 'admin' && u.status === 'active')
       const orgDevices = deviceRows.filter(d => d.organization_id === org.id)
+      const orgShots = shotRows.filter(s => s.organization_id === org.id)
+      const storageBytes = orgShots.reduce((sum, s) => sum + (Number(s.size_bytes) || 0), 0)
       const activeTracking = new Set(
         orgDevices.filter(d => d.status === 'monitoring' && nowMs - Date.parse(d.last_seen) < 180000).map(d => d.user_id),
       ).size
@@ -410,6 +414,8 @@ async function handle(req: Request) {
         total_employees: orgEmployees.length,
         active_employees: orgEmployees.filter(u => u.status === 'active').length,
         active_tracking_users: activeTracking,
+        storage_bytes: storageBytes,
+        screenshots_count: orgShots.length,
       }
     })
     return {
@@ -420,6 +426,7 @@ async function handle(req: Request) {
         inactive_organizations: organizations.filter(o => o.status === 'inactive').length,
         total_employees: userRows.filter(u => u.role === 'employee').length,
         active_tracking_users: organizations.reduce((sum, o) => sum + o.active_tracking_users, 0),
+        total_storage_bytes: organizations.reduce((sum, o) => sum + o.storage_bytes, 0),
       },
     }
   }

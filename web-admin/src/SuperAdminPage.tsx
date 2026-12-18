@@ -1,10 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Building2, CheckCircle2, Edit3, Eye, History, LogOut, Plus, Power,
+  Building2, CheckCircle2, Edit3, Eye, HardDrive, History, LogOut, Plus, Power,
   RefreshCw, Search, Shield, Trash2, UserPlus, Users, XCircle,
 } from 'lucide-react';
 import { AdminAuditLog, ApiError, Organization, Session, SuperDashboard, api } from './api';
 import skyTrackLogo from './logo.svg';
+
+function formatBytes(bytes?: number) {
+  if (!bytes) return '0 MB';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 type Props = {
   session: Session;
@@ -272,6 +279,10 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
             <div className="sa-stat-label"><Power size={15} /> Active Tracking Users</div>
             <div className="sa-stat-value">{summary?.active_tracking_users ?? '—'}</div>
           </div>
+          <div className="sa-stat-card">
+            <div className="sa-stat-label"><HardDrive size={15} /> Storage Used</div>
+            <div className="sa-stat-value">{summary ? formatBytes(summary.total_storage_bytes) : '—'}</div>
+          </div>
         </div>
 
         <div className="sa-toolbar">
@@ -329,6 +340,7 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                     <th>Administrator</th>
                     <th>Total Employees</th>
                     <th>Active Employees</th>
+                    <th>Storage</th>
                     <th>Status</th>
                     <th>Created Date</th>
                     <th style={{ textAlign: 'right' }}>Actions</th>
@@ -336,9 +348,9 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                 </thead>
                 <tbody>
                   {loading && !data ? (
-                    <tr><td colSpan={9} className="muted" style={{ textAlign: 'center', padding: 32 }}>Loading organizations...</td></tr>
+                    <tr><td colSpan={10} className="muted" style={{ textAlign: 'center', padding: 32 }}>Loading organizations...</td></tr>
                   ) : filteredOrgs.length === 0 ? (
-                    <tr><td colSpan={9} className="muted" style={{ textAlign: 'center', padding: 32 }}>No organizations match your filter.</td></tr>
+                    <tr><td colSpan={10} className="muted" style={{ textAlign: 'center', padding: 32 }}>No organizations match your filter.</td></tr>
                   ) : filteredOrgs.map(org => (
                     <tr key={org.id}>
                       <td>
@@ -351,6 +363,7 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                       </td>
                       <td className="tabular">{org.total_employees}</td>
                       <td className="tabular">{org.active_employees}</td>
+                      <td className="tabular secondary-text">{formatBytes(org.storage_bytes)}</td>
                       <td>
                         <span className={`sa-pill ${org.status === 'active' ? 'sa-pill-active' : 'sa-pill-inactive'}`}>
                           {org.status}
