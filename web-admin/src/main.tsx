@@ -1,4 +1,4 @@
-import { auditDevice, filterAuditLogs, formatActionLabel } from './audit';
+import { auditDevice, auditDeviceKey, filterAuditLogs, formatActionLabel } from './audit';
 import { ReportPage } from './ReportPage';
 import { SuperAdminPage } from './SuperAdminPage';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
@@ -285,6 +285,7 @@ function App() {
   const [userStatusFilter, setUserStatusFilter] = useState('all');
   const [logQuery, setLogQuery] = useState('');
   const [logActionFilter, setLogActionFilter] = useState('all');
+  const [logDeviceFilter, setLogDeviceFilter] = useState<{ key: string; label: string } | null>(null);
 
   // Gallery state
   const [selected, setSelected] = useState('');
@@ -628,16 +629,43 @@ function App() {
     [devices],
   );
 
+  const logDeviceOptions = useMemo(() => {
+    const options = new Map<string, string>();
+    for (const log of employeeLogs) {
+      const key = auditDeviceKey(log);
+      const label = auditDevice(log, deviceNameById);
+      if (key && label && !options.has(key)) options.set(key, label);
+    }
+    if (logDeviceFilter && !options.has(logDeviceFilter.key)) {
+      options.set(logDeviceFilter.key, logDeviceFilter.label);
+    }
+    const labelCounts = new Map<string, number>();
+    for (const label of options.values()) {
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
+    return [...options]
+      .sort(([, a], [, b]) => a.localeCompare(b))
+      .map(([key, label]) => ({
+        key,
+        label,
+        displayLabel: (labelCounts.get(label) ?? 0) > 1
+          ? `${label} (${key.startsWith('id:') ? key.slice(3) : 'name only'})`
+          : label,
+      }));
+  }, [employeeLogs, deviceNameById, logDeviceFilter]);
+
+  const logDeviceKey = logDeviceFilter?.key ?? '';
   const filteredLogs = useMemo(
-    () => filterAuditLogs(employeeLogs, logActionFilter, logQuery, userMap, deviceNameById),
-    [employeeLogs, logActionFilter, logQuery, userMap, deviceNameById],
+    () => filterAuditLogs(employeeLogs, logActionFilter, logQuery, userMap, deviceNameById, logDeviceKey),
+    [employeeLogs, logActionFilter, logQuery, userMap, deviceNameById, logDeviceKey],
   );
 
   const devicePage = useTablePage(filteredDevices, deviceQuery, deviceFilter);
   const activityPage = useTablePage(data?.segments ?? []);
   const userPage = useTablePage(filteredUsers, userQuery, userRoleFilter, userStatusFilter);
   const segmentPage = useTablePage(segments, selected, date);
-  const logPage = useTablePage(filteredLogs, logQuery, logActionFilter);
+  const logPage = useTablePage(filteredLogs, logQuery, logActionFilter, logDeviceKey);
+  const hasAuditFilters = Boolean(logQuery.trim() || logActionFilter !== 'all' || logDeviceKey);
 
   const gallerySummary = useMemo(() => {
     return galleryActivities.reduce(
@@ -1965,6 +1993,19 @@ function App() {
                     <option value="manual_pause">Manual pause</option>
                     <option value="system_pause">System pause</option>
                   </select>
+                  <select
+                    className="select toolbar-select"
+                    aria-label="Filter audit device"
+                    value={logDeviceKey}
+                    onChange={e => {
+                      setLogDeviceFilter(logDeviceOptions.find(option => option.key === e.target.value) ?? null);
+                    }}
+                  >
+                    <option value="">All devices</option>
+                    {logDeviceOptions.map(({ key, displayLabel }) => (
+                      <option key={key} value={key}>{displayLabel}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -1972,8 +2013,8 @@ function App() {
                 <div className="empty-state" role="status">Loading audit entries…</div>
               ) : !filteredLogs.length ? (
                 <div className="empty-state">
-                  <strong>{employeeLogs.length || logActionFilter !== 'all' ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
-                  <p>{employeeLogs.length || logActionFilter !== 'all' ? 'Try adjusting your search or event filter.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
+                  <strong>{hasAuditFilters ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
+                  <p>{hasAuditFilters ? 'Try adjusting your search or filters.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
                 </div>
               ) : (
                 <TableFrame label="Audit logs" pagination={logPage}>

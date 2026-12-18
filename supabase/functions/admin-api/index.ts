@@ -35,21 +35,27 @@ type AuthUser = { user_id: string; email: string; role: string; status: string; 
 async function authenticate(req: Request, allowedRoles: string[] = ['admin', 'super_admin']): Promise<AuthUser> {
   const token = req.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
   if (!token) fail(401, 'Please sign in')
-  const session = checked(await db.from('user_sessions').select('id,user_id,client_type,expires_at,revoked_at')
-    .eq('token_hash', await digest(token)).maybeSingle())
+  const session = checked(await db.from('user_sessions')
+    .select('client_type,expires_at,revoked_at,user:approved_users!user_sessions_user_id_fkey(user_id,email,role,status,organization_id,org:organizations(status))')
+    .eq('token_hash', await digest(token)).maybeSingle().overrideTypes<{
+      client_type: string
+      expires_at: string | null
+      revoked_at: string | null
+      user: (AuthUser & { org: { status: string } | null }) | null
+    }, { merge: false }>())
   if (!session || session.revoked_at ||
     (session.expires_at !== null && !(Date.parse(session.expires_at) > Date.now()))) fail(401, 'Session expired')
   const expectedClient = allowedRoles.includes('employee') ? 'desktop' : 'web'
   if (session.client_type !== expectedClient) fail(403, 'Access denied')
-  const user = checked(await db.from('approved_users').select('user_id,email,role,status,organization_id')
-    .eq('user_id', session.user_id).maybeSingle())
+  const user = session.user
   if (!user || user.status !== 'active' || !allowedRoles.includes(user.role)) fail(403, 'Access denied')
   if (user.role !== 'super_admin') {
     if (!user.organization_id) fail(403, 'No organization assigned')
-    const org = checked(await db.from('organizations').select('status').eq('id', user.organization_id).maybeSingle())
+    const org = user.org
     if (!org || org.status !== 'active') fail(403, 'Organization is inactive')
   }
-  return user
+  const { user_id, email, role, status, organization_id } = user
+  return { user_id, email, role, status, organization_id }
 }
 async function adminAudit(entry: {
   actor_user_id: string; actor_email: string; actor_role: string;
@@ -312,6 +318,7 @@ async function handle(req: Request) {
       const ownedId = ownedHash.slice(0, 8) + '-' + ownedHash.slice(8, 12) + '-4' + ownedHash.slice(13, 16) +
         '-8' + ownedHash.slice(17, 20) + '-' + ownedHash.slice(20, 32)
       const orgStorage = checked(await db.from('organizations').select('storage_provider,storage_config').eq('id', orgId).single())
+      if (!orgStorage) throw new Error('Database operation failed')
       let storageBucket = 'screenshots'
       let storagePath = `organizations/${encodeURIComponent(orgId)}/employees/${encodeURIComponent(user.user_id)}/${date}/${ownedId}.jpg`
       if (orgStorage.storage_provider === 'google_drive') {
@@ -496,48 +503,7 @@ async function handle(req: Request) {
   // --- Super Admin Actions ---
   if (action === 'super_dashboard') {
     if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
-    const [orgs, users, devices, shots] = await Promise.all([
-      db.from('organizations').select('*').order('created_at', { ascending: true }),
-      db.from('approved_users').select('user_id,name,email,role,status,organization_id').in('role', ['admin', 'employee']),
-      db.from('device_status').select('user_id,organization_id,status,last_seen,monitored_seconds'),
-      db.from('screenshots').select('organization_id,size_bytes').eq('status', 'uploaded'),
-    ])
-    const orgRows = checked(orgs) ?? []
-    const userRows = checked(users) ?? []
-    const deviceRows = checked(devices) ?? []
-    const shotRows = checked(shots) ?? []
-    const nowMs = Date.now()
-    const organizations = orgRows.map(org => {
-      const orgUsers = userRows.filter(u => u.organization_id === org.id)
-      const orgEmployees = orgUsers.filter(u => u.role === 'employee')
-      const orgAdmins = orgUsers.filter(u => u.role === 'admin' && u.status === 'active')
-      const orgDevices = deviceRows.filter(d => d.organization_id === org.id)
-      const orgShots = shotRows.filter(s => s.organization_id === org.id)
-      const storageBytes = orgShots.reduce((sum, s) => sum + (Number(s.size_bytes) || 0), 0)
-      const activeTracking = new Set(
-        orgDevices.filter(d => d.status === 'monitoring' && nowMs - Date.parse(d.last_seen) < 180000).map(d => d.user_id),
-      ).size
-      return {
-        ...org,
-        admins: orgAdmins.map(a => ({ user_id: a.user_id, name: a.name, email: a.email })),
-        total_employees: orgEmployees.length,
-        active_employees: orgEmployees.filter(u => u.status === 'active').length,
-        active_tracking_users: activeTracking,
-        storage_bytes: storageBytes,
-        screenshots_count: orgShots.length,
-      }
-    })
-    return {
-      organizations,
-      summary: {
-        total_organizations: organizations.length,
-        active_organizations: organizations.filter(o => o.status === 'active').length,
-        inactive_organizations: organizations.filter(o => o.status === 'inactive').length,
-        total_employees: userRows.filter(u => u.role === 'employee').length,
-        active_tracking_users: organizations.reduce((sum, o) => sum + o.active_tracking_users, 0),
-        total_storage_bytes: organizations.reduce((sum, o) => sum + o.storage_bytes, 0),
-      },
-    }
+    return checked(await db.rpc('super_dashboard_snapshot'))
   }
   if (action === 'create_organization') {
     if (admin.role !== 'super_admin') fail(403, 'Super Admin access required')
@@ -555,7 +521,7 @@ async function handle(req: Request) {
     const storageProvider = body.storageProvider === 'google_drive' ? 'google_drive' : 'supabase'
     const logoUrl = typeof body.logoUrl === 'string' && body.logoUrl.trim() ? body.logoUrl.trim().slice(0, 500) : null
     const storageConfig = body.storageConfig && typeof body.storageConfig === 'object' && !Array.isArray(body.storageConfig)
-      ? body.storageConfig : {}
+      ? body.storageConfig as Record<string, unknown> : {}
 
     const { orgId } = await provisionOrganization({
       name, slug, adminName, adminEmail, adminPassword: adminPass,
@@ -733,16 +699,21 @@ async function handle(req: Request) {
     const start = dateField(body.startDate), end = dateField(body.endDate)
     if (end < start || Date.parse(end) - Date.parse(start) > 89 * 86400000) fail(400, 'Choose a range of up to 90 days')
     const rows = []
+    let total = 0
     for (let offset = 0; ;) {
-      const result = await db.from('daily_activities').select('*, employee:approved_users!daily_activities_user_id_fkey(name,email)', { count: 'exact' })
+      const result = await db.from('daily_activities').select('*, employee:approved_users!daily_activities_user_id_fkey(name,email)',
+        offset === 0 ? { count: 'exact' } : undefined)
         .eq('organization_id', orgId)
         .gte('local_date', start).lte('local_date', end)
         .order('local_date').order('user_id').order('device_id').range(offset, offset + 999)
       const page = checked(result) ?? []
-      if ((result.count ?? 0) > 10000) fail(400, 'Report exceeds 10,000 rows. Choose a shorter range.')
+      if (offset === 0) {
+        total = result.count ?? 0
+        if (total > 10000) fail(400, 'Report exceeds 10,000 rows. Choose a shorter range.')
+      }
       rows.push(...page.map(({ employee, ...row }) => ({ ...row, employee_name: employee?.name, employee_email: employee?.email })))
       offset += page.length
-      if (!page.length || offset >= (result.count ?? offset)) break
+      if (!page.length || offset >= total) break
     }
     return { rows, startDate: start, endDate: end }
   }
@@ -753,23 +724,26 @@ async function handle(req: Request) {
     const date = stringField(body.date, 'date', 10)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(400, 'Invalid date')
     const page = Number.isInteger(body.page) && Number(body.page) >= 0 ? Math.min(Number(body.page), 10000) : 0
-    const result = await db.from('screenshots').select('*', { count: 'exact' })
-      .eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date).eq('status', 'uploaded')
-      .order('captured_at', { ascending: false }).range(page * 24, page * 24 + 23)
-    const rows = checked(result)
-    const items = await Promise.all((rows ?? []).map(async row => {
-      if (row.storage_bucket === 'google_drive') {
-        const url = await fetchDriveDataUrl(row.storage_path).catch(() => null)
-        return { ...row, url }
-      }
-      if (row.storage_bucket !== 'screenshots') return { ...row, url: null }
-      const signed = await db.storage.from('screenshots').createSignedUrl(row.storage_path, 120)
-      return { ...row, url: signed.data?.signedUrl ?? null }
-    }))
-    const [activities, segments] = await Promise.all([
+    const [result, activities, segments] = await Promise.all([
+      db.from('screenshots').select('*', { count: 'exact' })
+        .eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date).eq('status', 'uploaded')
+        .order('captured_at', { ascending: false }).range(page * 24, page * 24 + 23),
       db.from('daily_activities').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date),
       db.from('time_segments').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date).order('start_at'),
     ])
+    const rows = checked(result) ?? []
+    const paths = [...new Set(rows.filter(row => row.storage_bucket === 'screenshots').map(row => row.storage_path))]
+    const [signed, driveUrls] = await Promise.all([
+      paths.length ? db.storage.from('screenshots').createSignedUrls(paths, 120) : null,
+      Promise.all(rows.map(row => row.storage_bucket === 'google_drive'
+        ? fetchDriveDataUrl(row.storage_path).catch(() => null)
+        : null)),
+    ])
+    const signedUrls = new Map(signed?.data?.map(({ path, signedUrl }) => [path, signedUrl]))
+    const items = rows.map((row, index) => ({
+      ...row,
+      url: row.storage_bucket === 'screenshots' ? signedUrls.get(row.storage_path) ?? null : driveUrls[index],
+    }))
     return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments) }
   }
   if (action === 'users') return { users: checked(await db.from('approved_users').select(userFields).eq('organization_id', orgId).order('name').limit(1000)) }

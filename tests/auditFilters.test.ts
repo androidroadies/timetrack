@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterAuditLogs } from '../web-admin/src/audit';
+import { auditDeviceKey, filterAuditLogs } from '../web-admin/src/audit';
 
 describe('Employee audit filters', () => {
   const users = new Map([['u', { name: 'Amal', email: 'amal@example.com' }]]);
@@ -24,5 +24,17 @@ describe('Employee audit filters', () => {
   it('matches displayed labels and stored event names', () => {
     expect(filter('all', ' Idle   Started ')).toEqual([logs[1]]);
     expect(filter('all', 'check_in')).toEqual([logs[2]]);
+  });
+
+  it('combines the device, event, and search filters using device identity', () => {
+    const selected = { ...logs[2], device_name: 'Office laptop' };
+    const sameName = { ...selected, device_id: 'other' };
+    const nameOnly = { ...selected, device_id: null };
+    const entries = [...logs.slice(0, 2), selected, sameName, nameOnly];
+
+    expect(filterAuditLogs(entries, 'check_in', 'amal', users, devices, auditDeviceKey(selected)))
+      .toEqual([selected]);
+    expect(filterAuditLogs(entries, 'all', 'laptop', users, devices, auditDeviceKey(nameOnly)))
+      .toEqual([nameOnly]);
   });
 });
