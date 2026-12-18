@@ -4,6 +4,7 @@ import {
   RefreshCw, Search, Shield, UserPlus, Users, XCircle,
 } from 'lucide-react';
 import { AdminAuditLog, ApiError, Organization, Session, SuperDashboard, api } from './api';
+import skyTrackLogo from './logo.svg';
 
 type Props = {
   session: Session;
@@ -37,7 +38,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
   // Create form state
   const [cName, setCName] = useState('');
   const [cSlug, setCSlug] = useState('');
-  const [cLogo, setCLogo] = useState('');
   const [cAdminName, setCAdminName] = useState('');
   const [cAdminEmail, setCAdminEmail] = useState('');
   const [cAdminPassword, setCAdminPassword] = useState('');
@@ -50,7 +50,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
   // Edit form state
   const [eName, setEName] = useState('');
   const [eSlug, setESlug] = useState('');
-  const [eLogo, setELogo] = useState('');
   const [eStorage, setEStorage] = useState<'supabase' | 'google_drive'>('supabase');
   const [eFolderId, setEFolderId] = useState('');
 
@@ -105,7 +104,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
       await api('create_organization', session.token, {
         name: cName,
         slug: cSlug,
-        logoUrl: cLogo || undefined,
         adminName: cAdminName,
         adminEmail: cAdminEmail,
         adminPassword: cAdminPassword,
@@ -117,7 +115,7 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
       });
       setShowCreate(false);
       const createdName = cName;
-      setCName(''); setCSlug(''); setCLogo(''); setCAdminName(''); setCAdminEmail(''); setCAdminPassword(''); setCFolderId('');
+      setCName(''); setCSlug(''); setCAdminName(''); setCAdminEmail(''); setCAdminPassword(''); setCFolderId('');
       setNotice(`Organization "${createdName}" created successfully.`);
       await load();
     } catch (err) {
@@ -137,7 +135,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
         organizationId: editingOrg.id,
         name: eName,
         slug: eSlug,
-        logoUrl: eLogo || null,
         storageProvider: eStorage,
         storageConfig: eFolderId.trim() ? { root_folder_id: eFolderId.trim() } : {},
       });
@@ -325,11 +322,7 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                   ) : filteredOrgs.map(org => (
                     <tr key={org.id}>
                       <td>
-                        {org.logo_url ? (
-                          <img src={org.logo_url} alt={org.name} className="sa-logo-badge" />
-                        ) : (
-                          <div className="sa-logo-badge">{org.name.slice(0, 2).toUpperCase()}</div>
-                        )}
+                        <img src={skyTrackLogo} alt={org.name} className="sa-logo-badge" />
                       </td>
                       <td style={{ fontWeight: 600 }}>{org.name}</td>
                       <td className="mono">{org.slug}</td>
@@ -355,7 +348,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                               setEditingOrg(org);
                               setEName(org.name);
                               setESlug(org.slug);
-                              setELogo(org.logo_url ?? '');
                               setEStorage(org.storage_provider);
                               setEFolderId(String((org.storage_config as Record<string, unknown>)?.root_folder_id ?? ''));
                             }}
@@ -432,10 +424,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                 <span className="field-label">Organization Code (Slug) *</span>
                 <input required className="input mono" value={cSlug} onChange={e => setCSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))} placeholder="acme-corp" />
               </label>
-              <label className="field sa-span-2">
-                <span className="field-label">Logo URL (Optional)</span>
-                <input className="input" value={cLogo} onChange={e => setCLogo(e.target.value)} placeholder="https://..." />
-              </label>
               <label className="field">
                 <span className="field-label">Administrator Name *</span>
                 <input required className="input" value={cAdminName} onChange={e => setCAdminName(e.target.value)} />
@@ -500,10 +488,6 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
             <label className="field">
               <span className="field-label">Organization Code</span>
               <input required className="input mono" value={eSlug} onChange={e => setESlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))} />
-            </label>
-            <label className="field">
-              <span className="field-label">Logo URL</span>
-              <input className="input" value={eLogo} onChange={e => setELogo(e.target.value)} />
             </label>
             <div className="sa-modal-footer">
               <button type="button" onClick={() => setEditingOrg(null)} className="btn btn-secondary">Cancel</button>
