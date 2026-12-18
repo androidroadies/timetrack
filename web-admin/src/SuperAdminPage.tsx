@@ -497,32 +497,63 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
         )}
 
         {tab === 'audit' && (
-          <div className="sa-table-wrap">
-            <table className="sa-table">
-              <thead>
-                <tr>
-                  <th>Timestamp</th>
-                  <th>Actor</th>
-                  <th>Action</th>
-                  <th>Organization</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {auditLogs.length === 0 ? (
-                  <tr><td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 32 }}>No administrative audit events recorded yet.</td></tr>
-                ) : auditLogs.map(log => (
-                  <tr key={log.id}>
-                    <td className="secondary-text">{new Date(log.timestamp).toLocaleString()}</td>
-                    <td>{log.actor_email}</td>
-                    <td className="mono">{log.action}</td>
-                    <td className="mono secondary-text">{log.organization_id ?? '—'}</td>
-                    <td className="secondary-text">{log.details ?? '—'}</td>
+          <>
+            <div className="sa-table-wrap">
+              <table className="sa-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Actor</th>
+                    <th>Action</th>
+                    <th>Organization</th>
+                    <th>Details</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {auditLogs.length === 0 ? (
+                    <tr><td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 32 }}>No administrative audit events recorded yet.</td></tr>
+                  ) : auditLogs.map(log => (
+                    <tr key={log.id}>
+                      <td className="secondary-text">{new Date(log.timestamp).toLocaleString()}</td>
+                      <td>{log.actor_email}</td>
+                      <td className="mono">{log.action}</td>
+                      <td className="mono secondary-text">{log.organization_id ?? '—'}</td>
+                      <td className="secondary-text">{log.details ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="sa-mobile-cards">
+              {auditLogs.length === 0 ? (
+                <div className="sa-mobile-card muted" style={{ textAlign: 'center' }}>No administrative audit events recorded yet.</div>
+              ) : auditLogs.map(log => (
+                <div key={log.id} className="sa-mobile-card">
+                  <div className="sa-mobile-card-head">
+                    <strong className="mono" style={{ fontSize: 13 }}>{log.action}</strong>
+                    <span className="secondary-text" style={{ fontSize: 11 }}>{new Date(log.timestamp).toLocaleString()}</span>
+                  </div>
+                  <div className="sa-mobile-grid">
+                    <div className="sa-mobile-kv">
+                      <span>Actor</span>
+                      <strong>{log.actor_email}</strong>
+                    </div>
+                    <div className="sa-mobile-kv">
+                      <span>Organization</span>
+                      <strong className="mono">{log.organization_id ?? '—'}</strong>
+                    </div>
+                  </div>
+                  {log.details && (
+                    <div className="sa-mobile-kv">
+                      <span>Details</span>
+                      <strong>{log.details}</strong>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
         )}
       </main>
 

@@ -1790,6 +1790,34 @@ td.actions-col {
   .data-table td {
     padding: 8px 10px;
     font-size: 12px;
+    white-space: nowrap;
+  }
+  .page-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .page-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .sa-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sa-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .sa-toolbar > .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .sa-org-banner {
+    padding: 8px 14px;
+    font-size: 12px;
   }
   .pagination-bar {
     justify-content: space-between;
