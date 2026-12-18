@@ -35,14 +35,18 @@ describe('Multi-Organization & Super Admin Implementation', () => {
     expect(apiCode).toContain("action === 'delete_organization'");
     expect(apiCode).toContain("if (orgId === 'org_001') fail(400, 'Cannot delete the default organization')");
     expect(apiCode).toContain("db.storage.from('screenshots').remove(paths)");
+    expect(apiCode).toContain("orgStorage.storage_provider === 'google_drive'");
+    expect(apiCode).toContain('uploadDriveJpeg');
+    expect(apiCode).toContain('fetchDriveDataUrl');
   });
 
-  it('scopes retention-cleanup per organization', () => {
+  it('scopes retention-cleanup per organization and supports google_drive', () => {
     const cleanupCode = fs.readFileSync(
       path.join(root, 'supabase/functions/retention-cleanup/index.ts'),
       'utf8',
     );
     expect(cleanupCode).toContain("select('organization_id,retention_days')");
     expect(cleanupCode).toContain(".eq('organization_id', orgId)");
+    expect(cleanupCode).toContain('deleteDriveFile');
   });
 });

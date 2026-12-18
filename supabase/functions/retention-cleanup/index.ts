@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { deleteDriveFile } from '../_shared/googleDrive.ts'
 
 const db = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -47,9 +48,15 @@ Deno.serve(async req => {
             .eq('organization_id', orgId)
             .lt('captured_at', cutoff).order('captured_at').limit(100))
           if (!rows.length) break
-          if (rows.some(row => row.storage_bucket !== 'screenshots')) throw new Error('Unexpected screenshot bucket')
-          const removed = await db.storage.from('screenshots').remove(rows.map(row => row.storage_path))
-          if (removed.error) throw new Error('Screenshot storage deletion failed')
+          const supaPaths = rows.filter(r => r.storage_bucket === 'screenshots').map(r => r.storage_path)
+          if (supaPaths.length) {
+            const removed = await db.storage.from('screenshots').remove(supaPaths)
+            if (removed.error) throw new Error('Screenshot storage deletion failed')
+          }
+          const driveIds = rows.filter(r => r.storage_bucket === 'google_drive').map(r => r.storage_path)
+          for (const fileId of driveIds) {
+            await deleteDriveFile(fileId)
+          }
           storageCount += rows.length
           checked(await db.from('screenshots').delete().in('id', rows.map(row => row.id)))
           dbCount += rows.length

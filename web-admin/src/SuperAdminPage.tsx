@@ -585,8 +585,9 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
               </label>
               {cStorage === 'google_drive' && (
                 <label className="field sa-span-2">
-                  <span className="field-label">Google Drive Root Folder ID</span>
-                  <input className="input mono" value={cFolderId} onChange={e => setCFolderId(e.target.value)} />
+                  <span className="field-label">Google Drive Root Folder ID *</span>
+                  <input required className="input mono" value={cFolderId} onChange={e => setCFolderId(e.target.value)} placeholder="18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM" />
+                  <span className="field-hint">Share this Drive folder (Editor) with your Google Service Account email.</span>
                 </label>
               )}
             </div>
@@ -612,6 +613,20 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
               <span className="field-label">Organization Code</span>
               <input required className="input mono" value={eSlug} onChange={e => setESlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))} />
             </label>
+            <label className="field">
+              <span className="field-label">Storage Provider</span>
+              <select className="select" value={eStorage} onChange={e => setEStorage(e.target.value as 'supabase' | 'google_drive')}>
+                <option value="supabase">Supabase Storage</option>
+                <option value="google_drive">Google Drive</option>
+              </select>
+            </label>
+            {eStorage === 'google_drive' && (
+              <label className="field">
+                <span className="field-label">Google Drive Root Folder ID *</span>
+                <input required className="input mono" value={eFolderId} onChange={e => setEFolderId(e.target.value)} placeholder="18avgCtTcYQrMDGzOtf-iNQGdkAeI6RQM" />
+                <span className="field-hint">Share this Drive folder (Editor) with your Google Service Account email.</span>
+              </label>
+            )}
             <div className="sa-modal-footer">
               <button type="button" onClick={() => setEditingOrg(null)} className="btn btn-secondary">Cancel</button>
               <button disabled={submitting} type="submit" className="btn btn-primary">

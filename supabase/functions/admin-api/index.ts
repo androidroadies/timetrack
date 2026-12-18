@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { deleteDriveFile, ensureDriveFolderPath, fetchDriveDataUrl, isGoogleDriveConfigured, uploadDriveJpeg } from '../_shared/googleDrive.ts'
 
 const db = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -213,12 +214,23 @@ async function handle(req: Request) {
       const ownedHash = await digest(orgId + ':' + user.user_id + ':' + id)
       const ownedId = ownedHash.slice(0, 8) + '-' + ownedHash.slice(8, 12) + '-4' + ownedHash.slice(13, 16) +
         '-8' + ownedHash.slice(17, 20) + '-' + ownedHash.slice(20, 32)
-      const path = `organizations/${encodeURIComponent(orgId)}/employees/${encodeURIComponent(user.user_id)}/${date}/${ownedId}.jpg`
-      const upload = await db.storage.from('screenshots').upload(path, bytes, { contentType: 'image/jpeg', upsert: true })
-      if (upload.error) throw new Error('Storage upload failed')
+      const orgStorage = checked(await db.from('organizations').select('storage_provider,storage_config').eq('id', orgId).single())
+      let storageBucket = 'screenshots'
+      let storagePath = `organizations/${encodeURIComponent(orgId)}/employees/${encodeURIComponent(user.user_id)}/${date}/${ownedId}.jpg`
+      if (orgStorage.storage_provider === 'google_drive') {
+        const rootFolderId = typeof (orgStorage.storage_config as Record<string, unknown>)?.root_folder_id === 'string'
+          ? String((orgStorage.storage_config as Record<string, unknown>).root_folder_id).trim() : ''
+        if (!rootFolderId || !isGoogleDriveConfigured()) throw new Error('Google Drive storage is not configured for this organization')
+        const folderId = await ensureDriveFolderPath(rootFolderId, ['organizations', orgId, 'employees', user.user_id, date])
+        storagePath = await uploadDriveJpeg(folderId, ownedId + '.jpg', bytes)
+        storageBucket = 'google_drive'
+      } else {
+        const upload = await db.storage.from('screenshots').upload(storagePath, bytes, { contentType: 'image/jpeg', upsert: true })
+        if (upload.error) throw new Error('Storage upload failed')
+      }
       checked(await db.from('screenshots').upsert({
         id: ownedId, user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName, local_date: date,
-        storage_path: path, file_name: ownedId + '.jpg', captured_at: captured, monitor, width, height,
+        storage_bucket: storageBucket, storage_path: storagePath, file_name: ownedId + '.jpg', captured_at: captured, monitor, width, height,
         size_bytes: bytes.length, status: 'uploaded',
       }))
       return { ok: true }
@@ -564,6 +576,11 @@ async function handle(req: Request) {
         if (removed.error) throw new Error('Failed to delete organization screenshot images')
         deletedImages += paths.length
       }
+      const driveIds = shots.filter(s => s.storage_bucket === 'google_drive' && s.storage_path).map(s => s.storage_path)
+      for (const fileId of driveIds) {
+        await deleteDriveFile(fileId)
+        deletedImages += 1
+      }
       if (shots.length < 100) break
       offset += 100
     }
@@ -664,6 +681,10 @@ async function handle(req: Request) {
       .order('captured_at', { ascending: false }).range(page * 24, page * 24 + 23)
     const rows = checked(result)
     const items = await Promise.all((rows ?? []).map(async row => {
+      if (row.storage_bucket === 'google_drive') {
+        const url = await fetchDriveDataUrl(row.storage_path).catch(() => null)
+        return { ...row, url }
+      }
       if (row.storage_bucket !== 'screenshots') return { ...row, url: null }
       const signed = await db.storage.from('screenshots').createSignedUrl(row.storage_path, 120)
       return { ...row, url: signed.data?.signedUrl ?? null }
