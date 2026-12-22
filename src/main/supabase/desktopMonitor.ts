@@ -14,6 +14,7 @@ import type { ScreenshotCaptureService } from '../screenshot/captureService';
 import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
 import { WindowsMouseAudit, type MouseAuditEvent } from '../input/windowsMouseAudit';
 import { WindowsUsbAudit, type UsbAuditEvent } from '../input/windowsUsbAudit';
+import { AppUsageTracker, type AppLogEntry } from '../input/appUsageTracker';
 
 type DesktopSession = { token: string; expires: string | null; user: { user_id: string; name: string; email: string } };
 const sessionFile = 'supabase-session.enc';
@@ -52,6 +53,7 @@ export class SupabaseDesktopMonitor {
   private retentionDays = 7;
   private readonly mouseAudit = new WindowsMouseAudit();
   private readonly usbAudit = new WindowsUsbAudit();
+  private readonly appTracker = new AppUsageTracker();
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
@@ -157,6 +159,7 @@ export class SupabaseDesktopMonitor {
       if (this.accessRevoked && this.status !== 'idle' && this.session && this.activity) {
         this.mouseAudit.stop();
         this.usbAudit.stop();
+        this.appTracker.stop();
         this.status = 'paused_system';
         this.consent = false;
         void this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
@@ -173,6 +176,8 @@ export class SupabaseDesktopMonitor {
     else this.mouseAudit.stop();
     if (this.status === 'monitoring' && this.deps.windowsUsbScript) this.usbAudit.start(this.deps.windowsUsbScript);
     else this.usbAudit.stop();
+    if (this.status === 'monitoring') this.appTracker.start();
+    else this.appTracker.stop();
     if (session.expires !== null && Date.parse(session.expires) <= Date.now()) {
       if (this.status !== 'idle') await activity.closeActiveSegment(session.user.user_id, this.settings.timezone);
       this.status = 'idle'; this.consent = false;
@@ -255,6 +260,7 @@ export class SupabaseDesktopMonitor {
         this.status = 'paused_system';
         this.mouseAudit.stop();
         this.usbAudit.stop();
+        this.appTracker.stop();
         await activity.openSegment(session.user.user_id, zone, 'paused_system', 'outside_working_hours');
         this.message = 'Paused outside configured working hours.';
       }
@@ -318,9 +324,11 @@ export class SupabaseDesktopMonitor {
         const activeEventsToSend = this.pendingActiveEvents.slice(0, 120);
         const mouseEvents = this.mouseAudit.snapshot();
         const usbEvents = this.usbAudit.snapshot();
-        await this.syncRecord(snap, identity, false, activeEventsToSend, mouseEvents, usbEvents);
+        const applicationLogs = this.appTracker.snapshot();
+        await this.syncRecord(snap, identity, false, activeEventsToSend, mouseEvents, usbEvents, applicationLogs);
         if (mouseEvents.length) await this.mouseAudit.acknowledge(mouseEvents);
         if (usbEvents.length) await this.usbAudit.acknowledge(usbEvents);
+        if (applicationLogs.length) this.appTracker.acknowledge(applicationLogs);
         if (activeEventsToSend.length > 0) {
           this.pendingActiveEvents.splice(0, activeEventsToSend.length);
           if (this.eventsPath) await atomicWriteJson(this.eventsPath, this.pendingActiveEvents);
@@ -336,7 +344,8 @@ export class SupabaseDesktopMonitor {
 
   private async syncRecord(record: DailyActivityRecord, identity: Record<string, unknown>, historical: boolean,
     activeEvents: Array<{ minute: string; timestamp: string }> = [], mouseEvents: MouseAuditEvent[] = [],
-    usbEvents: UsbAuditEvent[] = []) {
+    usbEvents: UsbAuditEvent[] = [],
+    applicationLogs: AppLogEntry[] = []) {
     const now = Date.now();
     const segments = record.segments.map(seg => ({
       ...seg,
@@ -356,6 +365,7 @@ export class SupabaseDesktopMonitor {
         activeEvents: live ? activeEvents : [],
         ...(live ? { injectedMouseEvents: mouseEvents } : {}),
         ...(live && usbEvents.length ? { usbEvents } : {}),
+        ...(live && applicationLogs.length ? { applicationLogs } : {}),
       });
     }
   }

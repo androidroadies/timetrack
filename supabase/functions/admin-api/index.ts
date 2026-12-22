@@ -520,10 +520,24 @@ async function handle(req: Request) {
           })
         }
       }
+      const appLogRows = Array.isArray(body.applicationLogs) ? body.applicationLogs.slice(0, 200).map((log: Record<string, unknown>) => ({
+        id: String(log.id || `${user.user_id}:${deviceId}:${log.windowStart}:${log.appName}:${log.url || ''}`).slice(0, 240),
+        user_id: user.user_id,
+        device_id: deviceId,
+        local_date: date,
+        window_start: iso(log.windowStart, 'windowStart'),
+        window_end: iso(log.windowEnd, 'windowEnd'),
+        app_name: String(log.appName || 'Unknown').slice(0, 160),
+        window_title: log.windowTitle ? String(log.windowTitle).slice(0, 300) : null,
+        url: log.url ? String(log.url).slice(0, 500) : null,
+        duration_seconds: count(log.durationSeconds),
+        updated_at: new Date().toISOString(),
+      })) : []
       checked(await db.from('daily_activities').upsert(activity))
       if (segments.length) checked(await db.from('time_segments').upsert(segments))
       if (usbRows.length) checked(await db.from('usb_events').upsert(usbRows, { onConflict: 'id', ignoreDuplicates: true }))
       if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
+      if (appLogRows.length) checked(await db.from('application_logs').upsert(appLogRows, { onConflict: 'id' }))
       if (historical) return { ok: true }
       if (!explicitCheckout && prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
         await employeeAudit({
@@ -779,12 +793,13 @@ async function handle(req: Request) {
     const date = stringField(body.date, 'date', 10)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(400, 'Invalid date')
     const page = Number.isInteger(body.page) && Number(body.page) >= 0 ? Math.min(Number(body.page), 10000) : 0
-    const [result, activities, segments] = await Promise.all([
+    const [result, activities, segments, appLogs] = await Promise.all([
       db.from('screenshots').select('*', { count: 'exact' })
         .eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date).eq('status', 'uploaded')
         .order('captured_at', { ascending: false }).range(page * 24, page * 24 + 23),
       db.from('daily_activities').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date),
       db.from('time_segments').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('local_date', date).order('start_at'),
+      db.from('application_logs').select('*').eq('user_id', userId).eq('local_date', date).order('duration_seconds', { ascending: false }),
     ])
     const rows = checked(result) ?? []
     const paths = [...new Set(rows.filter(row => row.storage_bucket === 'screenshots').map(row => row.storage_path))]
@@ -799,7 +814,7 @@ async function handle(req: Request) {
       ...row,
       url: row.storage_bucket === 'screenshots' ? signedUrls.get(row.storage_path) ?? null : driveUrls[index],
     }))
-    return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments) }
+    return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments), applicationLogs: checked(appLogs) ?? [] }
   }
   if (action === 'users') return { users: checked(await db.from('approved_users').select(userFields).eq('organization_id', orgId).order('name').limit(1000)) }
   if (action === 'save_user') {

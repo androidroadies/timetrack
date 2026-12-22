@@ -142,6 +142,20 @@ export type GalleryResponse = {
   page: number;
   activities: Activity[];
   segments: Segment[];
+  applicationLogs?: ApplicationLog[];
+};
+
+export type ApplicationLog = {
+  id: string;
+  user_id: string;
+  device_id: string;
+  local_date: string;
+  window_start: string;
+  window_end: string;
+  app_name: string;
+  window_title: string | null;
+  url: string | null;
+  duration_seconds: number;
 };
 
 export type Log = {

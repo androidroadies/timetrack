@@ -22,6 +22,7 @@ type EmployeeDayData = {
   userId: string;
   shots: Shot[];
   segments: Segment[];
+  applicationLogs: NonNullable<Awaited<ReturnType<typeof api.employeeDetail>>['applicationLogs']>;
   loading: boolean;
   error?: string;
 };
@@ -133,7 +134,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
     setRefreshing(true);
     const initial: Record<string, EmployeeDayData> = {};
     for (const u of targetUsers) {
-      initial[u.user_id] = { userId: u.user_id, shots: [], segments: [], loading: true };
+      initial[u.user_id] = { userId: u.user_id, shots: [], segments: [], applicationLogs: [], loading: true };
     }
     setDayData(initial);
 
@@ -147,6 +148,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
               userId: u.user_id,
               shots: res.items ?? [],
               segments: res.segments ?? [],
+              applicationLogs: res.applicationLogs ?? [],
               loading: false,
             },
           }));
@@ -157,6 +159,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
               userId: u.user_id,
               shots: [],
               segments: [],
+              applicationLogs: [],
               loading: false,
               error: err instanceof Error ? err.message : 'Failed to load',
             },
@@ -199,7 +202,13 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
       else pausedSec += item.overlapSec;
     }
 
-    return { shots, segments, activeSec, idleSec, pausedSec };
+    const appLogs = (empData?.applicationLogs ?? []).filter(log => {
+      const s = Date.parse(log.window_start);
+      const e = Date.parse(log.window_end);
+      return !Number.isNaN(s) && !Number.isNaN(e) && e > startMs && s < endMs;
+    });
+
+    return { shots, segments, appLogs, activeSec, idleSec, pausedSec };
   }, [selectedCell, dayData, date]);
 
   return (
@@ -415,6 +424,25 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
                         </span>
                         <span className="segment-dur">{formatDuration(overlapSec)}</span>
                         {seg.reason && <span className="segment-reason">{seg.reason}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="timeline-modal-section">
+                <h4>Application Logs ({modalDetails.appLogs.length})</h4>
+                {modalDetails.appLogs.length === 0 ? (
+                  <p className="muted-text">No application logs recorded in this hour.</p>
+                ) : (
+                  <ul className="activity-segment-list">
+                    {modalDetails.appLogs.map(log => (
+                      <li key={log.id} className="activity-segment-item">
+                        <span className="segment-badge active">{log.app_name}</span>
+                        <span className="segment-time">
+                          {log.url ? `${log.url} · ` : ''}{log.window_title || 'Active window'}
+                        </span>
+                        <span className="segment-dur">{formatDuration(log.duration_seconds)}</span>
                       </li>
                     ))}
                   </ul>
