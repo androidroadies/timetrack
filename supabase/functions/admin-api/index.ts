@@ -856,11 +856,14 @@ async function handle(req: Request) {
     const parts = new Intl.DateTimeFormat('en', { timeZone: settings.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
     const part = (type: string) => parts.find(p => p.type === type)?.value
     const today = body.date == null ? [part('year'), part('month'), part('day')].join('-') : dateField(body.date)
-    const [users, devices, activities, segments] = await Promise.all([
+    const [users, devices, activities, segments, usage] = await Promise.all([
       db.from('approved_users').select(userFields).eq('organization_id', orgId).order('name').limit(1000),
       db.from('device_status').select('*').eq('organization_id', orgId).order('last_seen', { ascending: false }).limit(2000),
       db.from('daily_activities').select('*').eq('organization_id', orgId).eq('local_date', today).limit(2000),
       db.from('time_segments').select('*').eq('organization_id', orgId).eq('local_date', today).order('start_at', { ascending: false }).limit(500),
+      body.includeUsage === true
+        ? db.rpc('admin_daily_usage', { p_organization_id: orgId, p_date: today })
+        : null,
     ])
     if (admin.role === 'super_admin' && body.auditAccess === true) {
       await adminAudit({
@@ -896,7 +899,11 @@ async function handle(req: Request) {
       const reason = pauseReasonMap.get(`${d.user_id}:${d.device_id}`)
       return reason ? { ...d, pause_reason: reason } : d
     })
-    return { settings, users: checked(users), devices: enrichedDevices, activities: checked(activities), segments: checked(segments) }
+    if (usage?.error) console.error('Daily usage summary:', usage.error.message)
+    return {
+      settings, users: checked(users), devices: enrichedDevices, activities: checked(activities),
+      segments: checked(segments), date: today, usage: usage?.data ?? null,
+    }
   }
   if (action === 'report') {
     const start = dateField(body.startDate), end = dateField(body.endDate)

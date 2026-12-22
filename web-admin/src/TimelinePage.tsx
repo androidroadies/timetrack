@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ZoomableScreenshot } from './ZoomableScreenshot';
 import {
   Camera,
   ChevronLeft,
@@ -114,6 +115,7 @@ function segmentLabel(type: string): string {
   switch (type.toLowerCase()) {
     case 'active':
     case 'monitored':
+    case 'monitoring':
       return 'Active';
     case 'idle':
       return 'Idle';
@@ -129,7 +131,7 @@ function segmentLabel(type: string): string {
 
 function segmentTone(type: string): 'active' | 'idle' | 'paused' {
   const t = type.toLowerCase();
-  if (t === 'active' || t === 'monitored') return 'active';
+  if (t === 'active' || t === 'monitored' || t === 'monitoring') return 'active';
   if (t === 'idle') return 'idle';
   return 'paused';
 }
@@ -300,7 +302,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
       <div className="timeline-legend-bar">
         <span className="legend-item"><span className="legend-dot active" /> Active</span>
         <span className="legend-item"><span className="legend-dot idle" /> Idle</span>
-        <span className="legend-item"><span className="legend-dot paused" /> Paused</span>
+        <span className="legend-item"><span className="legend-dot paused" /> Paused or no activity</span>
         <span className="legend-hint">Click any hour block to view screenshots &amp; activity details</span>
       </div>
 
@@ -340,10 +342,6 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
                     </td>
                     {HOURS.map(hour => {
                       const { startMs, endMs } = getHourBounds(date, hour);
-                      const hourShots = (emp?.shots ?? []).filter(s => {
-                        const t = Date.parse(s.captured_at);
-                        return !Number.isNaN(t) && t >= startMs && t < endMs;
-                      });
                       const hourSegs = (emp?.segments ?? [])
                         .map(seg => ({ seg, sec: segmentOverlapSeconds(seg, startMs, endMs) }))
                         .filter(x => x.sec > 0);
@@ -359,7 +357,10 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
                       }
 
                       const totalSec = activeSec + idleSec + pausedSec;
-                      const hasActivity = totalSec > 0 || hourShots.length > 0;
+                      const hasActivity = totalSec > 0 || emp?.shots.some(shot => {
+                        const capturedAt = Date.parse(shot.captured_at);
+                        return capturedAt >= startMs && capturedAt < endMs;
+                      });
 
                       let cellTone = 'empty';
                       if (hasActivity) {
@@ -368,18 +369,18 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
                         else cellTone = 'paused';
                       }
 
+                      const status = cellTone === 'empty' ? 'No activity' : segmentLabel(cellTone);
+                      const label = `${user.name} · ${formatHourRange(hour)} · ${status}`;
+
                       return (
                         <td key={hour} className="timeline-hour-cell">
                           <button
                             type="button"
                             className={`timeline-slot tone-${cellTone} ${emp?.loading ? 'loading' : ''}`}
                             onClick={() => setSelectedCell({ user, hour })}
-                            title={`${user.name} · ${formatHourRange(hour)}${hasActivity ? ` (${hourShots.length} shots)` : ' (No activity)'}`}
-                          >
-                            {hourShots.length > 0 && (
-                              <span className="timeline-slot-count">{hourShots.length}</span>
-                            )}
-                          </button>
+                            aria-label={label}
+                            title={label}
+                          />
                         </td>
                       );
                     })}
@@ -423,10 +424,6 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
               <div className="summary-pill paused">
                 <span>Paused</span>
                 <strong>{formatDuration(modalDetails.pausedSec)}</strong>
-              </div>
-              <div className="summary-pill shots">
-                <span>Screenshots</span>
-                <strong>{modalDetails.shots.length}</strong>
               </div>
             </div>
 
@@ -503,7 +500,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
               </section>
 
               <section className="timeline-modal-section">
-                <h4>Screenshots ({modalDetails.shots.length})</h4>
+                <h4>Screenshots</h4>
                 {modalDetails.shots.length === 0 ? (
                   <div className="empty-shots-box">
                     <Camera size={24} />
@@ -550,10 +547,10 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
               </button>
             </div>
             {previewShot.url && (
-              <img
+              <ZoomableScreenshot
+                key={previewShot.id}
                 src={previewShot.url}
                 alt={`Screenshot at ${formatTime(previewShot.captured_at)}`}
-                style={{ width: '100%', maxHeight: '72vh', objectFit: 'contain', borderRadius: '8px' }}
               />
             )}
           </div>

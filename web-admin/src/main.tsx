@@ -1,9 +1,11 @@
 import { auditDevice, auditDeviceKey, filterAuditLogs, formatActionLabel } from './audit';
+import { DailyOverview } from './DailyOverview';
 import { DevicesPage } from './DevicesPage';
 import { EmployeeDetailDrawer } from './EmployeeDetailDrawer';
 import { ReportPage } from './ReportPage';
 import { SuperAdminPage } from './SuperAdminPage';
 import { TimelinePage } from './TimelinePage';
+import { ZoomableScreenshot } from './ZoomableScreenshot';
 import { macWebsiteBlockProfile } from './macWebsiteBlockProfile';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
@@ -29,7 +31,6 @@ import {
   LogOut,
   Monitor,
   Moon,
-  PauseCircle,
   Pencil,
   RefreshCw,
   Search,
@@ -38,7 +39,6 @@ import {
   Sun,
   UserPlus,
   Users,
-  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -67,14 +67,24 @@ const THEME_KEY = 'skytrack.admin.theme';
 const LATEST_RELEASE_PAGE = 'https://github.com/androidroadies/timetrack/releases/latest';
 const LATEST_RELEASE_API = 'https://api.github.com/repos/androidroadies/timetrack/releases/latest';
 
-function MacDownloadLinks({ armUrl, intelUrl }: { armUrl: string | null; intelUrl: string | null }) {
+function MacDownloadLinks({
+  armUrl,
+  intelUrl,
+  large = true,
+}: {
+  armUrl: string | null;
+  intelUrl: string | null;
+  large?: boolean;
+}) {
+  const className = large ? 'btn btn-secondary btn-lg' : 'btn btn-secondary';
+  const iconSize = large ? 16 : 14;
   return <>
-    <a className="btn btn-secondary btn-lg" href={armUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
-      <Download size={16} />
+    <a className={className} href={armUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
+      <Download size={iconSize} />
       <span>Mac · Apple silicon</span>
     </a>
-    <a className="btn btn-secondary btn-lg" href={intelUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
-      <Download size={16} />
+    <a className={className} href={intelUrl ?? LATEST_RELEASE_PAGE} target="_blank" rel="noreferrer">
+      <Download size={iconSize} />
       <span>Mac · Intel</span>
     </a>
   </>;
@@ -292,6 +302,7 @@ function App() {
   }, [mobileNavOpen]);
   const [data, setData] = useState<Dashboard | null>(null);
   const [overviewDate, setOverviewDate] = useState('');
+  const [overviewView, setOverviewView] = useState<'summary' | 'breakdown' | 'trends' | 'devices' | 'log'>('summary');
   const dashboardRequest = useRef(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -396,7 +407,7 @@ function App() {
   const refresh = useCallback(async () => {
     if (session?.user.role === 'super_admin' && !selectedOrg) return;
     const request = ++dashboardRequest.current;
-    const result = await call<Dashboard>('dashboard', overviewDate ? { date: overviewDate } : {});
+    const result = await call<Dashboard>('dashboard', { includeUsage: true, date: overviewDate || undefined });
     if (request !== dashboardRequest.current) return;
     setData(result);
     setSelected(prev => prev || result.users.find(u => u.role === 'employee')?.user_id || result.users[0]?.user_id || '');
@@ -1056,11 +1067,7 @@ function App() {
     );
   }
 
-  const activeEmployeesCount = employees.filter(e => e.status === 'active').length;
   const onlineCount = employees.filter(e => isUserOnline(e.user_id)).length;
-  const activeSecondsToday = activity.reduce((n, a) => n + a.monitored_seconds, 0);
-  const idleSecondsToday = activity.reduce((n, a) => n + (a.idle_seconds ?? 0), 0);
-  const screenshotsToday = activity.reduce((n, a) => n + a.screenshots_count, 0);
   const previewShot = previewIndex !== null ? shots[previewIndex] ?? null : null;
 
   return (
@@ -1156,7 +1163,7 @@ function App() {
         <div className="page-container">
           <header className="page-header">
             <div className="flex flex-col gap-[4px]">
-              <p className="eyebrow">ADMIN WORKSPACE</p>
+              {tab !== 'Timeline' && <p className="eyebrow">ADMIN WORKSPACE</p>}
               <h1>{tab}</h1>
             </div>
 
@@ -1180,11 +1187,12 @@ function App() {
                 href={appDownload.url}
                 target="_blank"
                 rel="noreferrer"
-                title={appDownload.version ? `Download Sky Track Desktop App (${appDownload.version})` : 'Download Sky Track Desktop App'}
+                title={appDownload.version ? `Download Sky Track for Windows (${appDownload.version})` : 'Download Sky Track for Windows'}
               >
                 <Download size={14} />
-                <span>Download app</span>
+                <span>Windows</span>
               </a>
+              <MacDownloadLinks armUrl={appDownload.armUrl} intelUrl={appDownload.intelUrl} large={false} />
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -1232,71 +1240,43 @@ function App() {
           {data && tab === 'Overview' && (
             <>
               <div className="overview-date-bar">
-                <div className="flex min-w-0 items-start gap-[10px]">
-                  <span className="stat-icon shrink-0" aria-hidden="true"><Clock size={16} /></span>
-                  <div className="flex min-w-0 flex-col gap-[2px]">
-                    <strong>Activity date</strong>
-                    <p>Review daily activity while device connectivity stays live.</p>
-                  </div>
-                </div>
+                <nav className="overview-views" aria-label="Overview views">
+                  {([
+                    ['summary', 'Daily overview'],
+                    ['breakdown', 'Daily breakdown'],
+                    ['trends', 'Work trends'],
+                    ['devices', 'Device status'],
+                    ['log', 'Activity log'],
+                  ] as const).map(([id, label]) => (
+                    <button key={id} type="button" aria-pressed={overviewView === id} onClick={() => setOverviewView(id)}>{label}</button>
+                  ))}
+                </nav>
                 <div className="date-nav">
                   <button type="button" className="btn btn-secondary btn-icon" aria-label="Previous activity day" onClick={() => setOverviewDate(shiftDate(selectedOverviewDate, -1))}><ChevronLeft size={16} /></button>
-                  <input className="input" type="date" aria-label="Activity date" value={selectedOverviewDate} max={today} onChange={e => setOverviewDate(e.target.value)} />
+                  <input className="input" type="date" aria-label="Activity date" value={selectedOverviewDate} max={today} onChange={e => {
+                    if (e.currentTarget.validity.valid) setOverviewDate(e.currentTarget.value);
+                  }} />
+                  <button type="button" className="btn btn-secondary btn-icon" aria-label="Next activity day" disabled={selectedOverviewDate >= today} onClick={() => setOverviewDate(shiftDate(selectedOverviewDate, 1))}><ChevronRight size={16} /></button>
                   <button type="button" className="btn btn-secondary" onClick={() => setOverviewDate('')}>Today</button>
                 </div>
               </div>
-              <section className="stats-grid" aria-label="Selected day summary">
-                <article className="stat-card">
-                  <div className="stat-top">
-                    <span className="stat-label">Employees</span>
-                    <span className="stat-icon"><Users size={15} /></span>
-                  </div>
-                  <strong className="stat-value">{employees.length}</strong>
-                  <span className="stat-sub">{activeEmployeesCount} active accounts</span>
-                </article>
+              {overviewView !== 'devices' && data.date && data.date !== selectedOverviewDate ? (
+                <section className="panel" aria-live="polite">{busy ? 'Loading daily activity…' : 'Daily activity is unavailable for this date.'}</section>
+              ) : (overviewView === 'summary' || overviewView === 'breakdown' || overviewView === 'trends') && (
+                <DailyOverview
+                  employees={employees} activities={activity} usage={data.usage}
+                  segments={data.segments} settings={data.settings}
+                  date={selectedOverviewDate} view={overviewView} duration={duration}
+                  initials={initials} openEmployee={openEmployee}
+                />
+              )}
 
-                <article className="stat-card">
-                  <div className="stat-top">
-                    <span className="stat-label">Online now</span>
-                    <span className="stat-icon"><Wifi size={15} /></span>
-                  </div>
-                  <strong className="stat-value">{onlineCount}</strong>
-                  <span className="stat-sub">Synced recently</span>
-                </article>
-
-                <article className="stat-card">
-                  <div className="stat-top">
-                    <span className="stat-label">Active time</span>
-                    <span className="stat-icon"><ActivityIcon size={15} /></span>
-                  </div>
-                  <strong className="stat-value">{duration(activeSecondsToday)}</strong>
-                  <span className="stat-sub">Monitored work time</span>
-                </article>
-
-                <article className="stat-card">
-                  <div className="stat-top">
-                    <span className="stat-label">Idle time</span>
-                    <span className="stat-icon"><PauseCircle size={15} /></span>
-                  </div>
-                  <strong className="stat-value">{duration(idleSecondsToday)}</strong>
-                  <span className="stat-sub">Inactive periods</span>
-                </article>
-
-                <article className="stat-card">
-                  <div className="stat-top">
-                    <span className="stat-label">Screenshots</span>
-                    <span className="stat-icon"><Camera size={15} /></span>
-                  </div>
-                  <strong className="stat-value">{screenshotsToday}</strong>
-                  <span className="stat-sub">Selected day</span>
-                </article>
-              </section>
-
+              {overviewView === 'devices' && (
               <section className="panel">
                 <div className="flex flex-wrap items-center justify-between gap-[12px]">
                   <div className="panel-title">
                     <h2>Device status</h2>
-                    <p>Live desktop client heartbeats, active/idle totals, and quick gallery access.</p>
+                    <p>{onlineCount} employees synced recently · Live device data</p>
                   </div>
 
                   <div className="toolbar">
@@ -1418,6 +1398,8 @@ function App() {
                 )}
               </section>
 
+              )}
+              {overviewView === 'log' && (!data.date || data.date === selectedOverviewDate) && (
               <section className="panel">
                 <div className="flex flex-wrap items-center justify-between gap-[12px]">
                   <div className="panel-title">
@@ -1468,6 +1450,7 @@ function App() {
                   </TableFrame>
                 )}
               </section>
+              )}
             </>
           )}
 
@@ -2323,7 +2306,7 @@ function App() {
 
             <div className="lightbox-stage">
               {previewShot.url ? (
-                <img src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
+                <ZoomableScreenshot key={previewShot.id} src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
               ) : (
                 <span className="muted">Image unavailable</span>
               )}

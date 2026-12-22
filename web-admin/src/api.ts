@@ -108,11 +108,22 @@ export type Settings = {
   blocked_urls?: string[];
 };
 
+export type UsageEntry = { label: string; seconds: number };
+
+export type DailyUsage = {
+  totalSeconds: number;
+  websiteSeconds: number;
+  apps: UsageEntry[];
+  sites: UsageEntry[];
+};
+
 export type Dashboard = {
   users: User[];
   devices: Device[];
   activities: Activity[];
   segments?: Segment[];
+  date?: string;
+  usage?: DailyUsage | null;
   settings: Settings;
 };
 

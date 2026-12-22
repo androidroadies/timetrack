@@ -133,9 +133,9 @@ Requests expire after two minutes and individual views last up to 15 minutes.
 On Windows, **Approve for lifetime** saves approval for the same admin and
 selected display on that device. Approval carries across shifts and app
 restarts. Viewing can reopen while the employee is checked in and the device
-is unlocked. The employee can use **Revoke lifetime approval** in Sky Track
-to end access. If the selected display is unavailable, the employee can
-revoke the approval and choose a display again.
+is unlocked. The employee can open **Screen sharing settings** in Sky Track
+and choose **Revoke lifetime approval** to end access. If the selected display
+is unavailable, the employee can revoke the approval and choose a display again.
 
 WebRTC sends video between the two clients, directly or through a TURN relay.
 The app carries no audio and saves no recording. Everything visible on the

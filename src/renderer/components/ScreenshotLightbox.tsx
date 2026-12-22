@@ -6,10 +6,16 @@ import {
   Loader2,
   Monitor,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { formatDisplayDateTime } from '@shared/time';
 import type { AdminGalleryItem } from '@shared/types';
 import { getDesktopApi } from '../services/desktopApi';
+import { useScreenshotWheelZoom } from './useScreenshotWheelZoom';
+
+const zoomLevels = [100, 125, 150, 200, 250, 300, 400];
+const zoomButtonClass = 'rounded-lg p-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-40';
 
 interface ScreenshotLightboxProps {
   items: AdminGalleryItem[];
@@ -31,6 +37,11 @@ export function ScreenshotLightbox({
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [zoomIndex, setZoomIndex] = useState(0);
+  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const zoom = zoomLevels[zoomIndex] ?? 100;
+  useScreenshotWheelZoom(viewport, imageSize !== null, zoomLevels.length - 1, setZoomIndex);
 
   const activeItem = index !== null ? items[index] ?? null : null;
 
@@ -40,6 +51,8 @@ export function ScreenshotLightbox({
     setLoading(true);
     setErrMsg(null);
     setImageUrl(null);
+    setImageSize(null);
+    setZoomIndex(0);
 
     getDesktopApi()
       .admin.getScreenshotData(activeItem.google_drive_file_id, targetUserId)
@@ -79,7 +92,7 @@ export function ScreenshotLightbox({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/95 text-white backdrop-blur-md">
-      <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-3">
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <span className="font-semibold text-white">{activeItem.file_name}</span>
           <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
@@ -95,6 +108,36 @@ export function ScreenshotLightbox({
         </div>
 
         <div className="flex items-center gap-2">
+          <div role="group" aria-label="Screenshot zoom" className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="Zoom out"
+              disabled={!imageSize || zoomIndex === 0}
+              onClick={() => setZoomIndex((current) => Math.max(0, current - 1))}
+              className={zoomButtonClass}
+            >
+              <ZoomOut className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Zoom ${zoom}%. Reset to fit`}
+              title="Reset to fit"
+              disabled={!imageSize || zoomIndex === 0}
+              onClick={() => setZoomIndex(0)}
+              className={`${zoomButtonClass} min-w-12 text-xs tabular-nums`}
+            >
+              {zoom}%
+            </button>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              disabled={!imageSize || zoomIndex === zoomLevels.length - 1}
+              onClick={() => setZoomIndex((current) => Math.min(zoomLevels.length - 1, current + 1))}
+              className={zoomButtonClass}
+            >
+              <ZoomIn className="h-5 w-5" />
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => void openInDrive()}
@@ -114,7 +157,7 @@ export function ScreenshotLightbox({
         </div>
       </div>
 
-      <div className="relative flex flex-1 items-center justify-center overflow-hidden p-6">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-20 py-6">
         <button
           type="button"
           disabled={index <= 0}
@@ -139,11 +182,33 @@ export function ScreenshotLightbox({
         )}
 
         {!loading && !errMsg && imageUrl && (
-          <img
-            src={imageUrl}
-            alt={activeItem.file_name}
-            className="max-h-full max-w-full rounded-lg border border-slate-800 object-contain shadow-2xl"
-          />
+          <div
+            ref={setViewport}
+            role="region"
+            aria-label="Screenshot preview"
+            tabIndex={zoomIndex > 0 ? 0 : undefined}
+            onKeyDown={(event) => {
+              if (zoomIndex > 0 && event.key.startsWith('Arrow')) event.stopPropagation();
+            }}
+            className="h-full w-full overflow-auto [container-type:size]"
+          >
+            <div className="flex min-h-full min-w-full w-max items-center justify-center">
+              <img
+                src={imageUrl}
+                alt={activeItem.file_name}
+                onLoad={({ currentTarget }) => setImageSize({
+                  width: currentTarget.naturalWidth,
+                  height: currentTarget.naturalHeight,
+                })}
+                className="block h-auto max-w-none rounded-lg"
+                style={{
+                  width: imageSize
+                    ? `calc(min(${imageSize.width}px, 100cqw, ${100 * imageSize.width / imageSize.height}cqh) * ${zoom / 100})`
+                    : 0,
+                }}
+              />
+            </div>
+          </div>
         )}
 
         <button

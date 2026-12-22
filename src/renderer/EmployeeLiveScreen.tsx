@@ -20,7 +20,7 @@ type ApprovalOperation = Exclude<LiveScreenOperation, 'poll' | 'decline' | 'end'
 
 export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesktopApi; checkedIn: boolean }) {
   const [inbox, setInbox] = useState<LiveScreenInbox>({ request: null });
-  const [sharing, setSharing] = useState(false);
+  const [sharing, setSharing] = useState<'session' | 'lifetime' | null>(null);
   const [shiftApproval, setShiftApproval] = useState<ShiftApproval | null>(null);
   const [lifetimeApproval, setLifetimeApproval] = useState<LiveScreenInbox['lifetimeApproval']>();
   const [message, setMessage] = useState('');
@@ -49,7 +49,7 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
     bridge.setLiveScreenViewer(false);
     if ((share || grant) && !shift.current) bridge.clearLiveScreenIndicator();
     if (mounted.current) {
-      setSharing(false);
+      setSharing(null);
       setShiftApproval(shift.current);
       setInbox({ request: null });
       setMessage(notice);
@@ -73,7 +73,7 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
         nextPoll = lastPoll + (result.request ? 2500 : 10000);
         const share = current.current;
         if (result.unavailable && (share || shift.current)) stop('Screen sharing stopped because access could not be verified.');
-        else if (share && result.request?.id !== share.id) stop('The viewer disconnected.', false);
+        else if (share && result.request?.id !== share.id) stop('', false);
         setInbox(result);
         if (result.lifetimeAvailable) setLifetimeApproval(result.lifetimeApproval);
       } catch {
@@ -108,7 +108,7 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
     if (operation === 'approve_with_shift' && existing?.adminId !== request.requester_id) return;
     const share: Share = { id: request.id, connected: false };
     current.current = share;
-    setSharing(true);
+    setSharing(operation === 'approve_lifetime' || operation === 'approve_with_lifetime' ? 'lifetime' : 'session');
     setMessage('');
     try {
       let stream = existing?.stream;
@@ -185,15 +185,16 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
   }, [bridge, stop]);
 
   const pending = inbox.request?.status === 'pending' ? inbox.request : null;
+  const reopensWithLifetime = checkedIn && !!pending && pending.requester_id === lifetimeApproval?.adminId;
   useEffect(() => {
     if (checkedIn && shiftApproval && pending?.requester_id === shiftApproval.adminId) {
       void approve(pending, inbox.iceServers, 'approve_with_shift');
-    } else if (checkedIn && !shiftApproval && pending && pending.requester_id === lifetimeApproval?.adminId &&
+    } else if (reopensWithLifetime && !shiftApproval && pending &&
         pending.id !== attemptedLifetime.current) {
       attemptedLifetime.current = pending.id;
       void approve(pending, inbox.iceServers, 'approve_with_lifetime');
     }
-  }, [approve, checkedIn, inbox.iceServers, lifetimeApproval, pending, shiftApproval]);
+  }, [approve, checkedIn, inbox.iceServers, pending, reopensWithLifetime, shiftApproval]);
 
   async function revokeLifetime() {
     stop();
@@ -215,19 +216,22 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
     catch { setMessage('The live screen request could no longer be declined.'); }
   }
 
-  if (!pending && !sharing && !shiftApproval && !lifetimeApproval && !message) return null;
   const lifetimeOnly = inbox.lifetimeOnly === true || !!lifetimeApproval;
-  return (
+  const showRequest = pending && !reopensWithLifetime;
+  const showPanel = sharing || showRequest || shiftApproval || message;
+  const panel = showPanel ? (
     <section className="mt-4 rounded-xl border border-indigo-600 bg-indigo-950/50 p-3 text-sm" aria-label="Live screen sharing">
       {sharing ? (
         <>
           <p className="font-semibold">Live screen sharing</p>
           <p className="mt-1">Viewer {inbox.request?.requester_email ?? shiftApproval?.adminEmail}</p>
-          <button className="mt-2 rounded-lg bg-rose-600 px-3 py-2 font-semibold" onClick={() => stop('Screen sharing stopped.')}>
-            {shiftApproval ? 'Stop sharing and revoke approval' : 'Stop sharing'}
-          </button>
+          {sharing === 'session' && (
+            <button className="mt-2 rounded-lg bg-rose-600 px-3 py-2 font-semibold" onClick={() => stop()}>
+              {shiftApproval ? 'Stop sharing and revoke approval' : 'Stop sharing'}
+            </button>
+          )}
         </>
-      ) : pending && (
+      ) : showRequest && (
         <>
           <p className="font-semibold">Approve</p>
           <p className="mt-1">{pending.requester_email} would like to view your screen. Everything visible on the display you choose can be seen.</p>
@@ -249,14 +253,6 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
           </div>
         </>
       )}
-      {lifetimeApproval && (
-        <div className="mt-2">
-          <p>{lifetimeApproval.adminEmail} has lifetime approval for the selected display.</p>
-          <button className="mt-2 rounded-lg border border-zinc-500 px-3 py-2" onClick={() => void revokeLifetime()}>
-            Revoke lifetime approval
-          </button>
-        </div>
-      )}
       {!sharing && shiftApproval && (
         <div className="mt-2">
           <p>{shiftApproval.adminEmail} can reopen live view during this shift. No viewer is connected.</p>
@@ -267,5 +263,20 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
       )}
       {message && <p role="status">{message}</p>}
     </section>
+  ) : null;
+
+  return (
+    <>
+      {panel}
+      {lifetimeApproval && (
+        <details className="mt-3 text-xs text-zinc-300">
+          <summary className="cursor-pointer font-medium">Screen sharing settings</summary>
+          <p className="mt-2">{lifetimeApproval.adminEmail} has lifetime approval for the selected display.</p>
+          <button className="mt-2 rounded-lg border border-zinc-500 px-3 py-2" onClick={() => void revokeLifetime()}>
+            Revoke lifetime approval
+          </button>
+        </details>
+      )}
+    </>
   );
 }

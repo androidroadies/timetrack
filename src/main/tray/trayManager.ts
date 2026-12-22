@@ -37,7 +37,7 @@ export class TrayManager {
     this.update(initialState);
   }
 
-  update(state: MonitorRuntimeState, sharingScreen?: 'live' | 'ready'): void {
+  update(state: MonitorRuntimeState, sharingScreen?: 'live' | 'ready', lifetimeApproval = false): void {
     if (!this.tray) return;
 
     let iconKey = 'tray-idle.png';
@@ -83,7 +83,7 @@ export class TrayManager {
     }
 
     const minuteBucket = Math.floor(state.todayMonitoredSeconds / 60);
-    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}|${sharingScreen}`;
+    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}|${sharingScreen}|${lifetimeApproval}`;
     if (menuKey === this.lastMenuKey) {
       return;
     }
@@ -94,7 +94,7 @@ export class TrayManager {
       { label: `Today: ${duration}`, enabled: false },
       { type: 'separator' },
       { label: 'Open Dashboard', click: () => this.actions.onShowWindow() },
-      { label: 'Stop live screen access', visible: !!sharingScreen, click: () => this.actions.onStopLiveScreen?.() },
+      { label: 'Stop live screen access', visible: !!sharingScreen && !lifetimeApproval, click: () => this.actions.onStopLiveScreen?.() },
       { type: 'separator' },
       {
         label: 'Check In',

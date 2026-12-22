@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { Activity as ActivityIcon, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
 import type { Activity, ApplicationLog, Device, GalleryResponse, User } from './api';
 import { AdminLiveScreen } from './AdminLiveScreen';
+import { ZoomableScreenshot } from './ZoomableScreenshot';
 
 type Props = {
   user: User;
@@ -670,7 +671,8 @@ export function EmployeeDetailDrawer({
                     <ChevronLeft size={18} />
                   </button>
                   {selectedShot.url ? (
-                    <img
+                    <ZoomableScreenshot
+                      key={selectedShot.id}
                       src={selectedShot.url}
                       alt={`Screenshot from ${selectedShot.device_name}`}
                     />
