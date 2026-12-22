@@ -103,6 +103,7 @@ export type Settings = {
   working_hours_end: string;
   working_days: string[];
   enforce_working_hours: boolean;
+  blocked_urls?: string[];
 };
 
 export type Dashboard = {

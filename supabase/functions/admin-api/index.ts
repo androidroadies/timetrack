@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { normalizeBlockedUrls } from '../_shared/blockedUrls.ts'
 import { deleteDriveFile, ensureDriveFolderPath, fetchDriveDataUrl, isGoogleDriveConfigured, uploadDriveJpeg } from '../_shared/googleDrive.ts'
 
 const db = createClient(
@@ -883,6 +884,13 @@ async function handle(req: Request) {
       const days = ['mon','tue','wed','thu','fri','sat','sun']
       if (!Array.isArray(patch.working_days) || !patch.working_days.length || patch.working_days.some(d => !days.includes(d))) fail(400, 'Invalid working days')
       update.working_days = [...new Set(patch.working_days)]
+    }
+    if (patch.blocked_urls !== undefined) {
+      try {
+        update.blocked_urls = normalizeBlockedUrls(patch.blocked_urls)
+      } catch (error) {
+        fail(400, error instanceof Error ? error.message : 'Invalid blocked sites')
+      }
     }
     if (Object.keys(update).length === 0) fail(400, 'No settings provided')
     update.updated_at = new Date().toISOString()

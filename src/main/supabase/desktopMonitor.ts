@@ -15,6 +15,8 @@ import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
 import { WindowsMouseAudit, type MouseAuditEvent } from '../input/windowsMouseAudit';
 import { WindowsUsbAudit, type UsbAuditEvent } from '../input/windowsUsbAudit';
 import { AppUsageTracker, type AppLogEntry } from '../input/appUsageTracker';
+import { applyWindowsBrowserPolicy } from '../input/windowsBrowserPolicy';
+import { normalizeBlockedUrls } from '../../../supabase/functions/_shared/blockedUrls';
 
 type DesktopSession = { token: string; expires: string | null; user: { user_id: string; name: string; email: string } };
 const sessionFile = 'supabase-session.enc';
@@ -54,6 +56,8 @@ export class SupabaseDesktopMonitor {
   private readonly mouseAudit = new WindowsMouseAudit();
   private readonly usbAudit = new WindowsUsbAudit();
   private readonly appTracker = new AppUsageTracker();
+  private appliedBrowserPolicy: string | undefined;
+  private browserPolicyWarning: string | undefined;
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
@@ -107,6 +111,7 @@ export class SupabaseDesktopMonitor {
     const pendingEvents = await readJsonFile<typeof this.pendingActiveEvents>(eventsPath);
     const s = remote.settings;
     this.applySettings(s);
+    await this.syncBrowserPolicy(s.blocked_urls);
     await activity.loadOrCreateToday(session.user.user_id, this.settings.timezone);
     if (remember && session.expires === null) {
       await this.deps.crypto.encryptSecretJson(sessionFile, { url: supabaseDesktopConfig().url, session });
@@ -145,6 +150,21 @@ export class SupabaseDesktopMonitor {
       sensitive_app_exclusions: Array.isArray(s.sensitive_app_exclusions) ? s.sensitive_app_exclusions.map(String) : DEFAULT_GLOBAL_SETTINGS.sensitive_app_exclusions,
       local_queue_max_mb: Number(s.local_queue_max_mb), local_queue_retention_days: Number(s.local_queue_retention_days),
     };
+  }
+
+  private async syncBrowserPolicy(value: unknown) {
+    if (process.platform !== 'win32' || value === undefined) return;
+    try {
+      const rules = normalizeBlockedUrls(value);
+      const revision = JSON.stringify(rules);
+      if (revision === this.appliedBrowserPolicy) return;
+      const errors = await applyWindowsBrowserPolicy(rules);
+      this.appliedBrowserPolicy = errors.length ? undefined : revision;
+      this.browserPolicyWarning = errors.length ? `Website blocking could not be applied. ${errors.join(' · ')}` : undefined;
+    } catch {
+      this.appliedBrowserPolicy = undefined;
+      this.browserPolicyWarning = 'Website blocking could not be applied. Contact your workspace administrator.';
+    }
   }
   private startTimer() {
     if (!this.timer) this.timer = setInterval(() => {
@@ -294,6 +314,7 @@ export class SupabaseDesktopMonitor {
       const identity = { deviceId: device.device_id, deviceName: device.device_name, os: device.os };
       const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings');
       this.applySettings(remote.settings);
+      await this.syncBrowserPolicy(remote.settings.blocked_urls);
       const earliestDay = getLocalDateParts(new Date(Date.now() - this.retentionDays * 86400000), zone).dateKey;
       let deferredError: unknown;
       try {
@@ -375,7 +396,7 @@ export class SupabaseDesktopMonitor {
       idleSeconds: snap?.idle_seconds ?? 0, isIdle: this.status === 'monitoring' && this.isIdle,
       screenshots: snap?.screenshots_count ?? 0, screenshotIntervalSeconds: this.settings.screenshot_interval_seconds,
       pending: this.queue?.getPendingStats().count ?? 0,
-      message: this.message, macPermission: this.deps.capture.getMacScreenPermissionStatus(),
+      message: this.message, browserPolicyWarning: this.browserPolicyWarning, macPermission: this.deps.capture.getMacScreenPermissionStatus(),
       showCheckInReminder: this.checkInReminder() !== null, checkoutReasonRequired: this.checkoutReasonRequired() };
   }
   private checkoutReasonRequired(now = new Date()): boolean {

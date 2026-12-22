@@ -580,6 +580,9 @@ function App() {
       working_hours_end: f.get('working_hours_end'),
       working_days: f.getAll('working_days'),
       enforce_working_hours: f.has('enforce_working_hours'),
+      ...(f.has('blocked_urls') && {
+        blocked_urls: String(f.get('blocked_urls')).split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+      }),
     };
     await run(async () => {
       await call('save_settings', { settings });
@@ -1896,6 +1899,29 @@ function App() {
                     </label>
                   </div>
                 </section>
+
+                {data.settings.blocked_urls !== undefined && (
+                  <section className="settings-card full-span">
+                    <div className="settings-card-head">
+                      <h2>Website blocking</h2>
+                      <p>Applies to Chrome, Edge, and Firefox on Windows after Sky Track syncs. Firefox may need a restart.</p>
+                    </div>
+                    <label className="field">
+                      <span className="field-label">Blocked sites</span>
+                      <textarea
+                        className="input"
+                        name="blocked_urls"
+                        rows={5}
+                        style={{ minHeight: 120, resize: 'vertical' }}
+                        defaultValue={data.settings.blocked_urls.join('\n')}
+                        placeholder={'example.com\nhttps://example.org/games/'}
+                      />
+                      <span className="field-hint">
+                        Enter up to 40 lines. A domain includes its subdomains. An HTTP(S) URL blocks the matching path prefix on that host.
+                      </span>
+                    </label>
+                  </section>
+                )}
 
                 <section className="settings-card full-span">
                   <div className="settings-card-head">

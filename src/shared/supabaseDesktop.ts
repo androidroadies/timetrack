@@ -40,6 +40,7 @@ export type SupabaseDesktopState = {
   pending: number;
   message: string;
   macPermission: string;
+  browserPolicyWarning?: string;
   showCheckInReminder: boolean;
   checkoutReasonRequired: boolean;
 };

@@ -225,6 +225,9 @@ export function SupabaseEmployeePage() {
               </form>
             )}
 
+            {state.browserPolicyWarning && (
+              <p role="alert" className="mt-2 text-xs text-amber-300">{state.browserPolicyWarning}</p>
+            )}
             {state.message && (
               <p className={`text-xs ${
                 /fail|error|revoked|expired|denied|outside/i.test(state.message)
