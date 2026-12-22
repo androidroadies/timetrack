@@ -24,7 +24,7 @@ const BROWSER_APPS = new Set([
 function extractDomainFromTitle(appName: string, title: string): string | null {
   if (!BROWSER_APPS.has(appName.toLowerCase())) return null;
   const match = title.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/i);
-  return match ? match[1].toLowerCase() : null;
+  return match?.[1] ? match[1].toLowerCase() : null;
 }
 
 function getWindowBucket(nowMs: number): { startIso: string; endIso: string } {

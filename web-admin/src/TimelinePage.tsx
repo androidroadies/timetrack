@@ -8,7 +8,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import type { GalleryResponse, Segment, Shot, User } from './api';
+import type { ApplicationLog, GalleryResponse, Segment, Shot, User } from './api';
 
 type TimelinePageProps = {
   today: string;
@@ -22,7 +22,7 @@ type EmployeeDayData = {
   userId: string;
   shots: Shot[];
   segments: Segment[];
-  applicationLogs: NonNullable<Awaited<ReturnType<typeof api.employeeDetail>>['applicationLogs']>;
+  applicationLogs: ApplicationLog[];
   loading: boolean;
   error?: string;
 };
