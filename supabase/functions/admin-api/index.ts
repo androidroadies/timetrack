@@ -478,8 +478,51 @@ async function handle(req: Request) {
           })
         }
       }
+      const usbRows: Record<string, unknown>[] = []
+      if (Array.isArray(body.usbEvents)) {
+        if (body.usbEvents.length > 120) fail(400, 'Too many USB events')
+        for (const ev of body.usbEvents) {
+          if (!ev || typeof ev !== 'object' ||
+            (ev.eventType !== 'connected' && ev.eventType !== 'disconnected') ||
+            typeof ev.timestamp !== 'string' || ev.timestamp.length > 40 || !Number.isFinite(Date.parse(ev.timestamp))) {
+            fail(400, 'Invalid USB event')
+          }
+          const iso = new Date(ev.timestamp).toISOString()
+          const driveLetter = typeof ev.driveLetter === 'string' ? ev.driveLetter.slice(0, 16) : ''
+          const volumeLabel = typeof ev.volumeLabel === 'string' ? ev.volumeLabel.slice(0, 128) : 'USB Drive'
+          const serialNumber = typeof ev.serialNumber === 'string' ? ev.serialNumber.slice(0, 128) : ''
+          const sizeBytes = typeof ev.sizeBytes === 'number' && Number.isFinite(ev.sizeBytes) ? Math.max(0, Math.floor(ev.sizeBytes)) : 0
+          const eventId = await digest(user.user_id + ':' + deviceId + ':usb:' + ev.eventType + ':' + driveLetter + ':' + serialNumber + ':' + iso)
+          usbRows.push({
+            id: eventId,
+            timestamp: iso,
+            user_id: user.user_id,
+            organization_id: orgId,
+            device_id: deviceId,
+            device_name: deviceName,
+            event_type: ev.eventType,
+            drive_letter: driveLetter || null,
+            volume_label: volumeLabel || null,
+            serial_number: serialNumber || null,
+            size_bytes: sizeBytes,
+          })
+          const sizeGb = sizeBytes > 0 ? ` (${(sizeBytes / (1024 ** 3)).toFixed(1)} GB)` : ''
+          const serialText = serialNumber ? ` [SN: ${serialNumber}]` : ''
+          auditRows.push({
+            id: eventId,
+            timestamp: iso,
+            user_id: user.user_id,
+            organization_id: orgId,
+            device_id: deviceId,
+            device_name: deviceName,
+            action: ev.eventType === 'connected' ? 'usb_storage_connected' : 'usb_storage_disconnected',
+            details: `${driveLetter ? driveLetter + ' ' : ''}${volumeLabel}${sizeGb}${serialText}`.trim(),
+          })
+        }
+      }
       checked(await db.from('daily_activities').upsert(activity))
       if (segments.length) checked(await db.from('time_segments').upsert(segments))
+      if (usbRows.length) checked(await db.from('usb_events').upsert(usbRows, { onConflict: 'id', ignoreDuplicates: true }))
       if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
       if (historical) return { ok: true }
       if (!explicitCheckout && prevDevice && prevDevice.status !== 'idle' && status === 'idle') {

@@ -13,6 +13,7 @@ import type { CryptoService } from '../security/cryptoService';
 import type { ScreenshotCaptureService } from '../screenshot/captureService';
 import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
 import { WindowsMouseAudit, type MouseAuditEvent } from '../input/windowsMouseAudit';
+import { WindowsUsbAudit, type UsbAuditEvent } from '../input/windowsUsbAudit';
 
 type DesktopSession = { token: string; expires: string | null; user: { user_id: string; name: string; email: string } };
 const sessionFile = 'supabase-session.enc';
@@ -50,12 +51,14 @@ export class SupabaseDesktopMonitor {
   private eventsPath: string | null = null;
   private retentionDays = 7;
   private readonly mouseAudit = new WindowsMouseAudit();
+  private readonly usbAudit = new WindowsUsbAudit();
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
     getIdleSeconds?: () => number;
     validateAppVersion?: () => Promise<void>;
     windowsMouseScript?: string;
+    windowsUsbScript?: string;
   }) {}
 
   private async request<T>(action: string, payload: Record<string, unknown> = {}, token = this.session?.token): Promise<T> {
@@ -94,6 +97,7 @@ export class SupabaseDesktopMonitor {
     const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings', {}, session.token);
     const userDir = path.join(this.deps.dir, 'supabase', crypto.createHash('sha256').update(session.user.user_id).digest('hex'));
     await this.mouseAudit.load(userDir);
+    await this.usbAudit.load(userDir);
     const queue = new OfflineQueueService(userDir, this.deps.crypto);
     await queue.init();
     const activity = new ActivityStore(userDir, this.deps.device);
@@ -152,6 +156,7 @@ export class SupabaseDesktopMonitor {
       this.nextSync = Date.now() + 15000;
       if (this.accessRevoked && this.status !== 'idle' && this.session && this.activity) {
         this.mouseAudit.stop();
+        this.usbAudit.stop();
         this.status = 'paused_system';
         this.consent = false;
         void this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
@@ -166,6 +171,8 @@ export class SupabaseDesktopMonitor {
     if (this.accessRevoked) return;
     if (this.status === 'monitoring' && this.deps.windowsMouseScript) this.mouseAudit.start(this.deps.windowsMouseScript);
     else this.mouseAudit.stop();
+    if (this.status === 'monitoring' && this.deps.windowsUsbScript) this.usbAudit.start(this.deps.windowsUsbScript);
+    else this.usbAudit.stop();
     if (session.expires !== null && Date.parse(session.expires) <= Date.now()) {
       if (this.status !== 'idle') await activity.closeActiveSegment(session.user.user_id, this.settings.timezone);
       this.status = 'idle'; this.consent = false;
@@ -247,6 +254,7 @@ export class SupabaseDesktopMonitor {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) {
         this.status = 'paused_system';
         this.mouseAudit.stop();
+        this.usbAudit.stop();
         await activity.openSegment(session.user.user_id, zone, 'paused_system', 'outside_working_hours');
         this.message = 'Paused outside configured working hours.';
       }
@@ -309,8 +317,10 @@ export class SupabaseDesktopMonitor {
       if (snap) {
         const activeEventsToSend = this.pendingActiveEvents.slice(0, 120);
         const mouseEvents = this.mouseAudit.snapshot();
-        await this.syncRecord(snap, identity, false, activeEventsToSend, mouseEvents);
+        const usbEvents = this.usbAudit.snapshot();
+        await this.syncRecord(snap, identity, false, activeEventsToSend, mouseEvents, usbEvents);
         if (mouseEvents.length) await this.mouseAudit.acknowledge(mouseEvents);
+        if (usbEvents.length) await this.usbAudit.acknowledge(usbEvents);
         if (activeEventsToSend.length > 0) {
           this.pendingActiveEvents.splice(0, activeEventsToSend.length);
           if (this.eventsPath) await atomicWriteJson(this.eventsPath, this.pendingActiveEvents);
@@ -325,7 +335,8 @@ export class SupabaseDesktopMonitor {
   }
 
   private async syncRecord(record: DailyActivityRecord, identity: Record<string, unknown>, historical: boolean,
-    activeEvents: Array<{ minute: string; timestamp: string }> = [], mouseEvents: MouseAuditEvent[] = []) {
+    activeEvents: Array<{ minute: string; timestamp: string }> = [], mouseEvents: MouseAuditEvent[] = [],
+    usbEvents: UsbAuditEvent[] = []) {
     const now = Date.now();
     const segments = record.segments.map(seg => ({
       ...seg,
@@ -344,6 +355,7 @@ export class SupabaseDesktopMonitor {
         screenshotsCount: record.screenshots_count, segments: batches[index],
         activeEvents: live ? activeEvents : [],
         ...(live ? { injectedMouseEvents: mouseEvents } : {}),
+        ...(live && usbEvents.length ? { usbEvents } : {}),
       });
     }
   }

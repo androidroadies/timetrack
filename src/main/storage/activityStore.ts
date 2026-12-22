@@ -406,6 +406,37 @@ export class ActivityStore {
     await this.enqueueWrite(histPath, rec);
   }
 
+  async recordAppUsage(
+    userId: string,
+    timeZone: string,
+    name: string,
+    type: 'app' | 'url',
+    seconds: number,
+    category: 'productive' | 'neutral' | 'unproductive' = 'neutral',
+  ): Promise<void> {
+    if (seconds <= 0 || !name.trim()) return;
+    const rec = await this.loadOrCreateToday(userId, timeZone);
+    if (!rec.app_usage) {
+      rec.app_usage = [];
+    }
+    const normalized = name.trim();
+    const existing = rec.app_usage.find(
+      (item) => item.type === type && item.name.toLowerCase() === normalized.toLowerCase(),
+    );
+    if (existing) {
+      existing.duration_seconds += seconds;
+    } else {
+      rec.app_usage.push({
+        id: `${type}:${normalized.toLowerCase()}`,
+        name: normalized,
+        type,
+        duration_seconds: seconds,
+        category,
+      });
+    }
+    rec.updated_at = new Date().toISOString();
+  }
+
   async persistCurrent(): Promise<void> {
     if (!this.currentRecord) return;
     const snap = this.getSnapshot();

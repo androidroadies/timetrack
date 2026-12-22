@@ -96,3 +96,62 @@ export class SensitiveAppGuard {
     return matchExclusionRule(labels, exclusions);
   }
 }
+
+const BROWSER_PROCESS_NAMES: Record<string, string> = {
+  chrome: 'Google Chrome',
+  msedge: 'Microsoft Edge',
+  firefox: 'Mozilla Firefox',
+  brave: 'Brave',
+  opera: 'Opera',
+  vivaldi: 'Vivaldi',
+  arc: 'Arc',
+};
+
+const FRIENDLY_APP_NAMES: Record<string, string> = {
+  excel: 'Microsoft Excel',
+  winword: 'Microsoft Word',
+  powerpnt: 'Microsoft PowerPoint',
+  outlook: 'Microsoft Outlook',
+  teams: 'Microsoft Teams',
+  'ms-teams': 'Microsoft Teams',
+  explorer: 'Windows Explorer',
+  applicationframehost: 'Application Frame Host',
+  shellexperiencehost: 'Windows Shell Experience Host',
+  shellhost: 'ShellHost',
+  photos: 'Photos',
+  code: 'Visual Studio Code',
+  slack: 'Slack',
+  discord: 'Discord',
+  notion: 'Notion',
+  figma: 'Figma',
+  postman: 'Postman',
+};
+
+const DOMAIN_REGEX = /\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|co|dev|app|edu|gov|uk|in|de|fr|jp|au|ca))\b/i;
+
+export function parseForegroundAppOrUrl(rawLabel: string): { name: string; type: 'app' | 'url' } | null {
+  const sepIdx = rawLabel.indexOf('|');
+  const procRaw = (sepIdx >= 0 ? rawLabel.slice(0, sepIdx) : rawLabel).trim();
+  const titleRaw = (sepIdx >= 0 ? rawLabel.slice(sepIdx + 1) : '').trim();
+  if (!procRaw && !titleRaw) return null;
+
+  const procLower = procRaw.toLowerCase();
+  const browserName = BROWSER_PROCESS_NAMES[procLower];
+  if (browserName) {
+    const domainMatch = titleRaw.match(DOMAIN_REGEX);
+    if (domainMatch?.[1]) {
+      return { name: domainMatch[1].toLowerCase(), type: 'url' };
+    }
+    return { name: browserName, type: 'app' };
+  }
+
+  const friendlyName = FRIENDLY_APP_NAMES[procLower];
+  if (friendlyName) {
+    return { name: friendlyName, type: 'app' };
+  }
+
+  if (procRaw) {
+    return { name: procRaw, type: 'app' };
+  }
+  return null;
+}

@@ -21,6 +21,7 @@ import type {
   DailyActivityRecord,
   MonitorRuntimeState,
 } from '@shared/types';
+import { AllUsedAppsCard } from '../../components/AllUsedAppsCard';
 import { ConsentModal } from '../../components/ConsentModal';
 import { PermissionBanner } from '../../components/PermissionBanner';
 import { StatCard } from '../../components/StatCard';
@@ -250,6 +251,9 @@ export function EmployeeDashboardPage({
         Note: Monitored duration reflects active session time (excluding system sleep, screen lock,
         and manual pauses) and is not treated as a measurement of verified productivity.
       </p>
+
+      {/* All Used Apps & URLs */}
+      <AllUsedAppsCard items={todayActivity?.app_usage ?? []} />
 
       {/* Today's Session Timeline & Captures */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

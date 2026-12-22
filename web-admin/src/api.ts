@@ -1,5 +1,6 @@
 const projectUrl = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) || 'https://kiwiwaulrwquokzukdsn.supabase.co').replace(/\/$/, '');
 const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) || 'sb_publishable_HgJdi1L-ZoZAZjVV5Uca7w_NevX4RYH';
+const apiBase = import.meta.env.DEV && import.meta.env.VITE_SUPABASE_URL ? '' : projectUrl;
 const sessionKey = 'timetrack.admin.session';
 
 export const configured = Boolean(projectUrl && key);
@@ -36,7 +37,7 @@ export class ApiError extends Error {
 
 export async function api<T>(action: string, token?: string, data: Record<string, unknown> = {}): Promise<T> {
   if (!configured) throw new Error('Supabase configuration is missing.');
-  const response = await fetch(projectUrl + '/functions/v1/admin-api', {
+  const response = await fetch(apiBase + '/functions/v1/admin-api', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: key!, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     body: JSON.stringify({ ...data, action }),

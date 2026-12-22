@@ -12,7 +12,11 @@ import type { GoogleDriveClient } from '../google-drive/driveClient';
 import type { WorkspaceProvisioner } from '../google-drive/workspaceProvisioner';
 import { CryptoService } from '../security/cryptoService';
 import type { CapturedDisplayFrame } from '../screenshot/captureService';
-import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
+import {
+  parseForegroundAppOrUrl,
+  queryWindowsForegroundTitle,
+  type SensitiveAppGuard,
+} from '../screenshot/sensitiveAppGuard';
 import type { ActivityStore } from '../storage/activityStore';
 import type { DeviceIdentity } from '../storage/deviceIdentity';
 import type { OfflineQueueService } from '../storage/offlineQueue';
@@ -579,11 +583,31 @@ export class MonitoringEngine {
     this.tickTimer = setInterval(() => {
       this.tickCount += 1;
       void this.handleMidnightRolloverIfNeeded();
+      if (this.status === 'monitoring' && this.tickCount % 5 === 0) {
+        void this.sampleForegroundAppUsage();
+      }
       if (this.status === 'monitoring' && this.tickCount % 15 === 0) {
         void this.activityStore.persistCurrent();
       }
       this.emitState();
     }, 1000);
+  }
+
+  private async sampleForegroundAppUsage(): Promise<void> {
+    const ctx = this.auth.getActiveContext();
+    if (!ctx || this.status !== 'monitoring') return;
+    const raw = await queryWindowsForegroundTitle().catch(() => null);
+    if (!raw) return;
+    const parsed = parseForegroundAppOrUrl(raw);
+    if (!parsed) return;
+    const settings = this.settingsStore.getGlobalSettings();
+    await this.activityStore.recordAppUsage(
+      ctx.profile.user_id,
+      settings.timezone,
+      parsed.name,
+      parsed.type,
+      5,
+    );
   }
 
   private async handleMidnightRolloverIfNeeded(): Promise<void> {

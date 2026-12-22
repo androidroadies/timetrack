@@ -76,6 +76,14 @@ export interface TimeSegment {
   pause_reason?: string;
 }
 
+export interface AppUsageEntry {
+  id: string;
+  name: string;
+  type: 'app' | 'url';
+  duration_seconds: number;
+  category: 'productive' | 'neutral' | 'unproductive';
+}
+
 export interface DailyActivityRecord {
   date: string;
   timezone: string;
@@ -92,6 +100,7 @@ export interface DailyActivityRecord {
   screenshots_count: number;
   segments: TimeSegment[];
   screenshots: ScreenshotRecord[];
+  app_usage?: AppUsageEntry[];
   updated_at: string;
 }
 

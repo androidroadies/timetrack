@@ -231,6 +231,10 @@ async function bootstrap(): Promise<void> {
         ? path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), ...(app.isPackaged
           ? ['input', 'windowsMouseMonitor.ps1'] : ['src', 'main', 'input', 'windowsMouseMonitor.ps1']))
         : undefined,
+      windowsUsbScript: process.platform === 'win32'
+        ? path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), ...(app.isPackaged
+          ? ['input', 'windowsUsbMonitor.ps1'] : ['src', 'main', 'input', 'windowsUsbMonitor.ps1']))
+        : undefined,
     });
     supabaseMonitorRef = monitor;
     // Offline or invalid credentials should still allow a fresh login.

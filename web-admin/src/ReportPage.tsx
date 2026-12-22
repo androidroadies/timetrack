@@ -4,9 +4,10 @@ import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import type { Activity, User } from './api';
 import { employeeDailyActivity, reportCsv, validReportRange } from './reportUtils';
 
-export function ReportPage({ today, users, load }: {
+export function ReportPage({ today, users, load, onSelectEmployee }: {
   today: string; users: User[];
   load: (start: string, end: string, userId?: string) => Promise<Activity[]>;
+  onSelectEmployee?: (user: User) => void;
 }) {
   const [start, setStart] = useState(today);
   const [end, setEnd] = useState(today);
@@ -95,7 +96,11 @@ export function ReportPage({ today, users, load }: {
       {rows.length ? <TableFrame label="Activity report" pagination={page}><table>
         <thead><tr><th>Date</th><th>Employee</th>{byDevice && <th>Device</th>}<th>Active time</th><th>Idle time</th><th>Paused</th><th>Captures</th></tr></thead>
         <tbody>{page.items.map((row, i) => <tr key={`${row.local_date}-${row.user_id}-${row.device_id}-${i}`}>
-          <td>{row.local_date}</td><td>{row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id}</td>{byDevice && <td>{row.device_name ?? row.device_id ?? '—'}</td>}
+          <td>{row.local_date}</td><td>{names.get(row.user_id) && onSelectEmployee ? (
+            <button type="button" className="emp-link-btn" onClick={() => onSelectEmployee(names.get(row.user_id)!)}>
+              {row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id}
+            </button>
+          ) : (row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id)}</td>{byDevice && <td>{row.device_name ?? row.device_id ?? '—'}</td>}
           <td>{hours(row.monitored_seconds)}</td><td>{hours(row.idle_seconds ?? 0)}</td>
           <td>{hours(row.manual_pause_seconds + (row.system_pause_seconds ?? 0))}</td><td>{row.screenshots_count}</td>
         </tr>)}</tbody>

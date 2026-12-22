@@ -187,6 +187,14 @@ export const timeSegmentSchema = z.object({
   pause_reason: z.string().optional(),
 });
 
+export const appUsageEntrySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  type: z.enum(['app', 'url']),
+  duration_seconds: z.number().nonnegative(),
+  category: z.enum(['productive', 'neutral', 'unproductive']),
+});
+
 export const dailyActivityRecordSchema = z.object({
   date: dateKeySchema,
   timezone: z.string().min(1),
@@ -203,5 +211,6 @@ export const dailyActivityRecordSchema = z.object({
   screenshots_count: z.number().int().nonnegative(),
   segments: z.array(timeSegmentSchema),
   screenshots: z.array(screenshotRecordSchema),
+  app_usage: z.array(appUsageEntrySchema).optional(),
   updated_at: z.string(),
 });

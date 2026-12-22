@@ -1,6 +1,9 @@
 import { auditDevice, auditDeviceKey, filterAuditLogs, formatActionLabel } from './audit';
+import { DevicesPage } from './DevicesPage';
+import { EmployeeDetailDrawer } from './EmployeeDetailDrawer';
 import { ReportPage } from './ReportPage';
 import { SuperAdminPage } from './SuperAdminPage';
+import { TimelinePage } from './TimelinePage';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -56,7 +59,7 @@ import {
 import skyTrackLogo from './logo.svg';
 import './style.css';
 
-type Tab = 'Overview' | 'Employees' | 'Gallery' | 'Reports' | 'Settings' | 'Audit log';
+type Tab = 'Overview' | 'Employees' | 'Devices' | 'Timeline' | 'Gallery' | 'Reports' | 'Settings' | 'Audit log';
 type Theme = 'dark' | 'light';
 
 const THEME_KEY = 'skytrack.admin.theme';
@@ -79,6 +82,8 @@ function MacDownloadLinks({ armUrl, intelUrl }: { armUrl: string | null; intelUr
 const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'Employees', label: 'Employees', icon: Users },
+  { id: 'Devices', label: 'Devices', icon: Monitor },
+  { id: 'Timeline', label: 'Timeline', icon: Clock },
   { id: 'Gallery', label: 'Gallery', icon: Images },
   { id: 'Reports', label: 'Reports', icon: FileText },
   { id: 'Settings', label: 'Settings', icon: SettingsIcon },
@@ -268,6 +273,7 @@ function App() {
   const [session, setSession] = useState<Session | null>(readSession);
   const [selectedOrg, setSelectedOrg] = useState<import('./api').Organization | null>(null);
   const [tab, setTab] = useState<Tab>('Overview');
+  const [panelUser, setPanelUser] = useState<User | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [data, setData] = useState<Dashboard | null>(null);
   const [overviewDate, setOverviewDate] = useState('');
@@ -1410,8 +1416,26 @@ function App() {
             </>
           )}
 
+          {data && tab === 'Devices' && (
+            <DevicesPage
+              devices={devices}
+              users={users}
+              onlineWindow={onlineWindow}
+              deviceStatusInfo={deviceStatusInfo}
+              onSelectEmployee={setPanelUser}
+            />
+          )}
+          {data && tab === 'Timeline' && (
+            <TimelinePage
+              today={today}
+              users={users}
+              loadGallery={(userId, targetDate) => call<GalleryResponse>('gallery', { userId, date: targetDate, page: 0, page_size: 200 })}
+              onSelectEmployee={setPanelUser}
+            />
+          )}
           {data && tab === 'Reports' && <ReportPage today={today} users={users}
-            load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows} />}
+            load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
+            onSelectEmployee={setPanelUser} />}
 
           {data && tab === 'Employees' && (
             <section className="panel">
@@ -1483,7 +1507,7 @@ function App() {
                             <div className="user-cell">
                               <span className="avatar">{initials(u.name)}</span>
                               <div className="user-cell-text">
-                                <span className="user-cell-name">{u.name}</span>
+                                <button type="button" className="emp-link-btn user-cell-name" onClick={() => setPanelUser(u)}>{u.name}</button>
                                 <span className="user-cell-sub">{u.email}</span>
                               </div>
                             </div>
@@ -2038,7 +2062,7 @@ function App() {
                             <td>
                               {emp ? (
                                 <div className="user-cell-text">
-                                  <span className="user-cell-name">{emp.name}</span>
+                                  <button type="button" className="emp-link-btn user-cell-name" onClick={() => setPanelUser(emp)}>{emp.name}</button>
                                   <span className="user-cell-sub">{emp.email}</span>
                                 </div>
                               ) : (
@@ -2227,6 +2251,15 @@ function App() {
           </section>
         </div>
       )}
+      <EmployeeDetailDrawer
+        user={panelUser}
+        date={selectedOverviewDate}
+        devices={devices}
+        activities={data?.activities ?? []}
+        segments={segments}
+        loadGallery={(userId, targetDate) => call<GalleryResponse>('gallery', { userId, date: targetDate, page: 0, page_size: 100 })}
+        onClose={() => setPanelUser(null)}
+      />
       </div>
     </>
   );
