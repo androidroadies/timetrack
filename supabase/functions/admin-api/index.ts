@@ -125,6 +125,11 @@ function dateField(value: unknown) {
   }
   return value
 }
+function timestampField(value: unknown, label: string) {
+  const timestamp = Date.parse(stringField(value, label, 40))
+  if (!Number.isFinite(timestamp)) fail(400, 'Invalid ' + label)
+  return new Date(timestamp).toISOString()
+}
 async function provisionOrganization(params: {
   name: string
   slug: string
@@ -525,8 +530,8 @@ async function handle(req: Request) {
         user_id: user.user_id,
         device_id: deviceId,
         local_date: date,
-        window_start: iso(log.windowStart, 'windowStart'),
-        window_end: iso(log.windowEnd, 'windowEnd'),
+        window_start: timestampField(log.windowStart, 'windowStart'),
+        window_end: timestampField(log.windowEnd, 'windowEnd'),
         app_name: String(log.appName || 'Unknown').slice(0, 160),
         window_title: log.windowTitle ? String(log.windowTitle).slice(0, 300) : null,
         url: log.url ? String(log.url).slice(0, 500) : null,
