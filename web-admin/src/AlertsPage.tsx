@@ -76,8 +76,12 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const seen = new Set<string>();
     return alerts.filter((item) => {
       if (typeFilter !== 'all' && item.type !== typeFilter) return false;
+      const key = `${item.userId}:${item.type}:${item.title.toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
