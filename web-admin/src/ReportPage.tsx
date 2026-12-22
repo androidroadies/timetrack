@@ -7,7 +7,7 @@ import { employeeDailyActivity, reportCsv, validReportRange } from './reportUtil
 export function ReportPage({ today, users, load, onSelectEmployee }: {
   today: string; users: User[];
   load: (start: string, end: string, userId?: string) => Promise<Activity[]>;
-  onSelectEmployee?: (user: User) => void;
+  onSelectEmployee?: (user: User, date: string) => void;
 }) {
   const [start, setStart] = useState(today);
   const [end, setEnd] = useState(today);
@@ -61,7 +61,7 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
   }
 
   return <section className="panel report-panel">
-    <div className="panel-header"><div className="panel-title">
+    <div className="flex flex-wrap items-center justify-between gap-[12px]"><div className="panel-title">
       <h2>Employee activity report</h2><p>View daily active and idle time for the selected date range.</p>
     </div></div>
     <form className="report-filters" onSubmit={generate}>
@@ -97,7 +97,7 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
         <thead><tr><th>Date</th><th>Employee</th>{byDevice && <th>Device</th>}<th>Active time</th><th>Idle time</th><th>Paused</th><th>Captures</th></tr></thead>
         <tbody>{page.items.map((row, i) => <tr key={`${row.local_date}-${row.user_id}-${row.device_id}-${i}`}>
           <td>{row.local_date}</td><td>{names.get(row.user_id) && onSelectEmployee ? (
-            <button type="button" className="emp-link-btn" onClick={() => onSelectEmployee(names.get(row.user_id)!)}>
+            <button type="button" className="emp-link-btn" onClick={() => onSelectEmployee(names.get(row.user_id)!, row.local_date)}>
               {row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id}
             </button>
           ) : (row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id)}</td>{byDevice && <td>{row.device_name ?? row.device_id ?? '—'}</td>}

@@ -1,15 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Activity as ActivityIcon, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity as ActivityIcon, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
+import type { Activity, ApplicationLog, Device, GalleryResponse, User } from './api';
 import { AdminLiveScreen } from './AdminLiveScreen';
-import type { Activity, Device, GalleryResponse, Segment, Shot, User } from './api';
 
 type Props = {
-  user: User | null;
+  user: User;
   date: string;
   devices: Device[];
   activities: Activity[];
-  segments: Segment[];
-  loadGallery?: (userId: string, date: string) => Promise<GalleryResponse>;
+  loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
   liveScreenCall: <T>(action: string, payload?: Record<string, unknown>) => Promise<T>;
   onClose: () => void;
 };
@@ -23,6 +22,95 @@ function formatDurationHMS(totalSeconds: number): string {
     return `${hrs}h:${String(mins).padStart(2, '0')}m`;
   }
   return `${String(mins).padStart(2, '0')}m:${String(secs).padStart(2, '0')}s`;
+}
+
+function websiteHost(url: string | null) {
+  return url && /^https?:\/\//i.test(url) ? URL.parse(url)?.hostname : undefined;
+}
+
+type UsageDetail = { label: string; context: string; seconds: number };
+type UsageGroup = {
+  name: string;
+  type: 'App' | 'Website';
+  seconds: number;
+  details: Map<string, UsageDetail>;
+};
+
+function summarizeUsage(logs: ApplicationLog[], includeWindowDetails = false) {
+  const usage = new Map<string, UsageGroup>();
+  for (const log of logs) {
+    const url = log.url?.trim();
+    const website = websiteHost(url || null);
+    const name = website || log.app_name.trim() || 'Unknown app';
+    const type = website ? 'Website' : 'App';
+    const key = type + ':' + name.toLowerCase();
+    const item = usage.get(key) ?? { name, type, seconds: 0, details: new Map<string, UsageDetail>() };
+    const label = (website && url) || log.window_title?.trim() || name;
+    const context = includeWindowDetails && website
+      ? [log.app_name.trim(), log.window_title?.trim()].filter(Boolean).join(' · ')
+      : '';
+    const detailKey = JSON.stringify([label, context]);
+    const seconds = (item.details.get(detailKey)?.seconds ?? 0) + log.duration_seconds;
+    item.seconds += log.duration_seconds;
+    item.details.set(detailKey, { label, context, seconds });
+    usage.set(key, item);
+  }
+  return [...usage.entries()].sort(([, a], [, b]) => b.seconds - a.seconds || a.name.localeCompare(b.name));
+}
+
+function UsageTable({ usage, emptyState }: { usage: ReturnType<typeof summarizeUsage>; emptyState?: ReactNode }) {
+  const [expandedUsageKey, setExpandedUsageKey] = useState<string | null>(null);
+  return (
+    <table className="emp-drawer-table emp-usage-table">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Type</th>
+          <th scope="col">Time spent</th>
+        </tr>
+      </thead>
+      <tbody>
+        {usage.length === 0 ? (
+          <tr><td colSpan={3}>{emptyState}</td></tr>
+        ) : (
+          usage.map(([key, item]) => {
+            const isExpanded = expandedUsageKey === key;
+            const details = isExpanded
+              ? [...item.details].sort(([, a], [, b]) => b.seconds - a.seconds || a.label.localeCompare(b.label))
+              : [];
+            return (
+              <Fragment key={key}>
+                <tr className="emp-usage-summary">
+                  <td>
+                    <button
+                      type="button"
+                      className="emp-link-btn emp-usage-toggle"
+                      aria-expanded={isExpanded}
+                      onClick={() => setExpandedUsageKey(isExpanded ? null : key)}
+                    >
+                      {isExpanded ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+                      <span>{item.name}</span>
+                    </button>
+                  </td>
+                  <td>{item.type}</td>
+                  <td>{formatDurationHMS(item.seconds)}</td>
+                </tr>
+                {details.map(([detailKey, { label, context, seconds }]) => (
+                  <tr key={detailKey} className="emp-usage-detail">
+                    <td colSpan={2}>
+                      <span>{label}</span>
+                      {context && <span className="emp-usage-detail-context">{context}</span>}
+                    </td>
+                    <td>{formatDurationHMS(seconds)}</td>
+                  </tr>
+                ))}
+              </Fragment>
+            );
+          })
+        )}
+      </tbody>
+    </table>
+  );
 }
 
 function getInitials(name: string): string {
@@ -89,7 +177,7 @@ function DonutChart({
           cy="74"
           r={radius}
           fill="none"
-          stroke="var(--surface-2, rgba(148, 163, 184, 0.14))"
+          stroke="var(--border)"
           strokeWidth="16"
         />
         {arcs}
@@ -107,40 +195,52 @@ export function EmployeeDetailDrawer({
   date,
   devices,
   activities,
-  segments,
   loadGallery,
   liveScreenCall,
   onClose,
 }: Props) {
-  const [shots, setShots] = useState<Shot[]>([]);
-  const [shotsLoading, setShotsLoading] = useState(false);
+  const [gallery, setGallery] = useState<GalleryResponse | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [shotIndex, setShotIndex] = useState<number | null>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const userId = user.user_id;
+  const shots = gallery?.items ?? [];
+  const selectedShot = shotIndex === null ? undefined : shots[shotIndex];
+  const shotUsage = useMemo(() => {
+    if (!selectedShot?.device_id) return [];
+    const capturedAt = Date.parse(selectedShot.captured_at);
+    return (gallery?.applicationLogs ?? []).filter((log) =>
+      log.device_id === selectedShot.device_id &&
+      Date.parse(log.window_start) <= capturedAt &&
+      capturedAt < Date.parse(log.window_end)
+    );
+  }, [gallery, selectedShot]);
 
   useEffect(() => {
-    if (!user || !loadGallery) {
-      setShots([]);
-      setShotIndex(null);
-      return;
-    }
+    const trigger = document.activeElement;
+    closeButton.current?.focus();
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+    };
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
-    setShotsLoading(true);
-    loadGallery(user.user_id, date)
-      .then((res) => {
-        if (!cancelled) setShots(res.items ?? []);
+    setGallery(null);
+    setLoadFailed(false);
+    setShotIndex(null);
+    loadGallery(userId, date)
+      .then((result) => {
+        if (!cancelled) setGallery(result);
       })
       .catch(() => {
-        if (!cancelled) setShots([]);
-      })
-      .finally(() => {
-        if (!cancelled) setShotsLoading(false);
+        if (!cancelled) setLoadFailed(true);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [user, date, loadGallery]);
+    return () => { cancelled = true; };
+  }, [userId, date, loadGallery, retryCount]);
 
   useEffect(() => {
-    if (!user) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (shotIndex !== null) setShotIndex(null);
@@ -153,30 +253,17 @@ export function EmployeeDetailDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user, onClose, shotIndex, shots.length]);
+  }, [onClose, shotIndex, shots.length]);
 
-  const userDevices = useMemo(
-    () => (user ? devices.filter((d) => d.user_id === user.user_id) : []),
-    [user, devices]
+  const userDevices = useMemo(() => devices.filter((device) => device.user_id === userId), [userId, devices]);
+  const userActivities = useMemo(
+    () => gallery?.activities ?? activities.filter((activity) => activity.user_id === userId && activity.local_date === date),
+    [gallery, activities, userId, date]
   );
-
-  const userActivities = useMemo(() => {
-    if (!user) return [];
-    const forDate = activities.filter((a) => a.user_id === user.user_id && a.local_date === date);
-    if (forDate.length > 0) return forDate;
-    return activities.filter((a) => a.user_id === user.user_id);
-  }, [user, activities, date]);
-
-  const userSegments = useMemo(() => {
-    if (!user) return [];
-    const deviceIds = new Set(userDevices.map((d) => d.device_id));
-    const allForUser = segments.filter(
-      (s) => s.user_id === user.user_id || deviceIds.has(s.device_id)
-    );
-    const forDate = allForUser.filter((s) => s.start_at.slice(0, 10) === date);
-    const list = forDate.length > 0 ? forDate : allForUser;
-    return list.sort((a, b) => new Date(b.start_at).getTime() - new Date(a.start_at).getTime());
-  }, [user, userDevices, segments, date]);
+  const userSegments = useMemo(
+    () => [...(gallery?.segments ?? [])].sort((a, b) => Date.parse(b.start_at) - Date.parse(a.start_at)),
+    [gallery]
+  );
 
   const stats = useMemo(() => {
     let monitored = 0;
@@ -263,7 +350,8 @@ export function EmployeeDetailDrawer({
     return blocks;
   }, [date, userSegments, shots, stats.activityPct]);
 
-  if (!user) return null;
+  const screenshotUsage = useMemo(() => summarizeUsage(shotUsage, true), [shotUsage]);
+  const topUsage = useMemo(() => summarizeUsage(gallery?.applicationLogs ?? []), [gallery]);
 
   const deviceNameById = new Map(userDevices.map((d) => [d.device_id, d.device_name]));
   const onlineCount = userDevices.filter((d) => d.status === 'online').length;
@@ -286,6 +374,7 @@ export function EmployeeDetailDrawer({
           <button
             type="button"
             className="emp-drawer-close"
+            ref={closeButton}
             onClick={onClose}
             aria-label="Close employee panel"
           >
@@ -326,7 +415,7 @@ export function EmployeeDetailDrawer({
         {/* Scrollable body */}
         <div className="emp-drawer-body">
           {user.role === 'employee' && user.status === 'active' && (
-            <AdminLiveScreen employeeId={user.user_id} devices={userDevices} call={liveScreenCall} />
+            <AdminLiveScreen employeeId={userId} devices={userDevices} call={liveScreenCall} />
           )}
           {/* Minute / Hourly Break Down */}
           <section className="emp-card">
@@ -344,10 +433,9 @@ export function EmployeeDetailDrawer({
                   type="button"
                   className={`emp-bar-block emp-bar-${b.level}`}
                   title={`${String(b.hour).padStart(2, '0')}:00 (${b.shotCount} screenshots)`}
-                  onClick={() => {
-                    if (b.firstShotIdx >= 0) setShotIndex(b.firstShotIdx);
-                    else if (shots.length > 0) setShotIndex(0);
-                  }}
+                  disabled={b.firstShotIdx < 0}
+                  aria-label={String(b.hour).padStart(2, "0") + ":00, " + b.shotCount + " screenshots"}
+                  onClick={() => setShotIndex(b.firstShotIdx)}
                 />
               ))}
             </div>
@@ -455,6 +543,30 @@ export function EmployeeDetailDrawer({
             </section>
           </div>
 
+          {/* Top apps and websites */}
+          <section className="emp-card emp-table-card">
+            <div className="emp-card-head emp-table-head">
+              <h4>Top apps and websites</h4>
+              <span className="emp-info-icon" title="Most used applications and websites for selected date">
+                <Info size={15} />
+              </span>
+            </div>
+            <UsageTable key={gallery ? 'loaded' : 'pending'} usage={topUsage.slice(0, 15)} emptyState={
+              <div className="emp-empty-state" role="status">
+                {loadFailed ? (
+                  <>
+                    <span>Could not load activity for this day.</span>
+                    <button type="button" className="btn btn-secondary" onClick={() => setRetryCount((count) => count + 1)}>
+                      Retry
+                    </button>
+                  </>
+                ) : gallery ? (
+                  <><Inbox size={24} aria-hidden="true" />No app or website usage recorded</>
+                ) : 'Loading activity…'}
+              </div>
+            } />
+          </section>
+
           {/* Bottom table: Reason / Source / Time */}
           <section className="emp-card emp-table-card">
             <table className="emp-drawer-table">
@@ -471,7 +583,7 @@ export function EmployeeDetailDrawer({
                     <td colSpan={3}>
                       <div className="emp-empty-state">
                         <Inbox size={32} />
-                        <span>No data</span>
+                        <span>{loadFailed ? 'Activity unavailable' : gallery ? 'No data' : 'Loading activity…'}</span>
                       </div>
                     </td>
                   </tr>
@@ -499,41 +611,50 @@ export function EmployeeDetailDrawer({
       </aside>
 
       {/* Screenshot & Activity Detail Modal */}
-      {shotIndex !== null && shots[shotIndex] && (
-        <div className="emp-shot-modal-backdrop" onClick={() => setShotIndex(null)}>
-          <div className="emp-shot-modal" onClick={(e) => e.stopPropagation()}>
+      {shotIndex !== null && selectedShot && (
+        <div
+          className="emp-shot-modal-backdrop"
+          onClick={(event) => {
+            event.stopPropagation();
+            setShotIndex(null);
+          }}
+        >
+          <div className="emp-shot-modal" role="dialog" aria-label="Screenshot details" onClick={(e) => e.stopPropagation()}>
             <div className="emp-shot-modal-head">
               <div className="emp-shot-modal-title">
                 <strong>{user.name}</strong>
-                <span>|</span>
                 <span>
                   {date}{' '}
-                  {new Date(shots[shotIndex].captured_at).toLocaleTimeString([], {
+                  {new Date(selectedShot.captured_at).toLocaleTimeString([], {
                     hour: '2-digit',
                     minute: '2-digit',
                   })}
                 </span>
-                {shots[shotIndex].url && (
+              </div>
+              <div className="emp-shot-actions">
+                <span className="emp-shot-count" aria-live="polite">{shotIndex + 1} / {shots.length}</span>
+                {selectedShot.url && (
                   <a
-                    href={shots[shotIndex].url!}
+                    href={selectedShot.url}
                     download
                     target="_blank"
                     rel="noreferrer"
                     className="emp-shot-dl"
+                    aria-label="Download screenshot"
                     title="Download screenshot"
                   >
                     <Download size={15} />
                   </a>
                 )}
+                <button
+                  type="button"
+                  className="emp-drawer-close"
+                  onClick={() => setShotIndex(null)}
+                  aria-label="Close screenshot detail"
+                >
+                  <X size={18} />
+                </button>
               </div>
-              <button
-                type="button"
-                className="emp-drawer-close"
-                onClick={() => setShotIndex(null)}
-                aria-label="Close screenshot detail"
-              >
-                <X size={18} />
-              </button>
             </div>
 
             <div className="emp-shot-modal-body">
@@ -548,10 +669,10 @@ export function EmployeeDetailDrawer({
                   >
                     <ChevronLeft size={18} />
                   </button>
-                  {shots[shotIndex].url ? (
+                  {selectedShot.url ? (
                     <img
-                      src={shots[shotIndex].url!}
-                      alt={`Screenshot from ${shots[shotIndex].device_name}`}
+                      src={selectedShot.url}
+                      alt={`Screenshot from ${selectedShot.device_name}`}
                     />
                   ) : (
                     <div className="emp-empty-state">Image unavailable</div>
@@ -571,9 +692,9 @@ export function EmployeeDetailDrawer({
 
                 <div className="emp-shot-detail">
                   <div className="emp-shot-detail-head">
-                    <strong>Activity Detail</strong>
+                    <strong>Daily activity</strong>
                     <span>
-                      Activity Level : <strong>{stats.activityPct.toFixed(2)}%</strong>
+                      <strong>{stats.activityPct.toFixed(2)}%</strong> active
                     </span>
                   </div>
                   <div className="emp-shot-progress">
@@ -593,60 +714,22 @@ export function EmployeeDetailDrawer({
                     </div>
                     <div>
                       <span>Device</span>
-                      <strong>{shots[shotIndex].device_name}</strong>
+                      <strong>{selectedShot.device_name}</strong>
                     </div>
                   </div>
                 </div>
               </div>
 
-              <div className="emp-shot-modal-right">
-                <div className="emp-app-logs-head">Application &amp; Session Logs</div>
-                <div className="emp-app-logs-list">
-                  {userSegments.length > 0 ? (
-                    userSegments.slice(0, 10).map((seg) => (
-                      <div key={seg.id} className="emp-app-log-item">
-                        <div className="emp-app-log-icon">
-                          <Monitor size={16} />
-                        </div>
-                        <div className="emp-app-log-info">
-                          <strong>{seg.reason || seg.type}</strong>
-                          <span>{deviceNameById.get(seg.device_id) || seg.device_id}</span>
-                        </div>
-                        <div className="emp-app-log-time">
-                          {seg.duration_seconds != null
-                            ? formatDurationHMS(seg.duration_seconds)
-                            : new Date(seg.start_at).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                        </div>
-                      </div>
-                    ))
-                  ) : userDevices.length > 0 ? (
-                    userDevices.map((dev) => (
-                      <div key={dev.device_id} className="emp-app-log-item">
-                        <div className="emp-app-log-icon">
-                          <Monitor size={16} />
-                        </div>
-                        <div className="emp-app-log-info">
-                          <strong>{dev.device_name}</strong>
-                          <span>
-                            {dev.os} · {dev.status}
-                          </span>
-                        </div>
-                        <div className="emp-app-log-time">
-                          {formatDurationHMS(dev.monitored_seconds ?? 0)}
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="emp-empty-state">
-                      <Inbox size={26} />
-                      <span>No logs for this session</span>
-                    </div>
-                  )}
-                </div>
-              </div>
+              <section className="emp-shot-log-panel emp-shot-usage-panel" aria-label="Apps and websites">
+                <h4 className="emp-shot-log-heading">Apps and websites <span>{screenshotUsage.length}</span></h4>
+                <p className="emp-shot-usage-context">Recorded on {selectedShot.device_name} during this screenshot’s time window.</p>
+                {screenshotUsage.length > 0 ? (
+                  <UsageTable key={selectedShot.id} usage={screenshotUsage} />
+                ) : (
+                  <p className="emp-shot-usage-empty">No app or website usage recorded for this screenshot.</p>
+                )}
+              </section>
+
             </div>
           </div>
         </div>

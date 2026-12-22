@@ -15,7 +15,7 @@ type TimelinePageProps = {
   users: User[];
   loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
   onOpenLightbox?: (shot: Shot) => void;
-  onSelectEmployee?: (user: User) => void;
+  onSelectEmployee?: (user: User, date: string) => void;
 };
 
 type EmployeeDayData = {
@@ -332,7 +332,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
                       <button
                         type="button"
                         className="emp-link-btn timeline-emp-name"
-                        onClick={() => onSelectEmployee?.(user)}
+                        onClick={() => onSelectEmployee?.(user, date)}
                       >
                         {user.name}
                       </button>

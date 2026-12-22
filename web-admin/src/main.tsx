@@ -7,7 +7,7 @@ import { TimelinePage } from './TimelinePage';
 import { macWebsiteBlockProfile } from './macWebsiteBlockProfile';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity as ActivityIcon,
@@ -274,8 +274,22 @@ function App() {
   const [session, setSession] = useState<Session | null>(readSession);
   const [selectedOrg, setSelectedOrg] = useState<import('./api').Organization | null>(null);
   const [tab, setTab] = useState<Tab>('Overview');
-  const [panelUser, setPanelUser] = useState<User | null>(null);
+  const [panelUser, setPanelUser] = useState<{ user: User; date?: string } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const mobileNavToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMobileNavOpen(false);
+        mobileNavToggle.current?.focus();
+      }
+    }
+
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [mobileNavOpen]);
   const [data, setData] = useState<Dashboard | null>(null);
   const [overviewDate, setOverviewDate] = useState('');
   const dashboardRequest = useRef(0);
@@ -338,7 +352,7 @@ function App() {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
       localStorage.setItem(THEME_KEY, theme);
@@ -359,6 +373,12 @@ function App() {
       throw e;
     }
   }, [token, selectedOrg]);
+
+  const loadEmployeeGallery = useCallback(
+    (userId: string, targetDate: string) => call<GalleryResponse>('gallery', { userId, date: targetDate, page: 0 }),
+    [call],
+  );
+  const openEmployee = (user: User, date?: string) => setPanelUser({ user, date });
 
   const run = useCallback(async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -687,7 +707,7 @@ function App() {
   );
 
   const devicePage = useTablePage(filteredDevices, deviceQuery, deviceFilter);
-  const activityPage = useTablePage(data?.segments ?? []);
+  const activityPage = useTablePage(data?.segments ?? [], selectedOverviewDate);
   const userPage = useTablePage(filteredUsers, userQuery, userRoleFilter, userStatusFilter);
   const segmentPage = useTablePage(segments, selected, date);
   const logPage = useTablePage(filteredLogs, logQuery, logActionFilter, logDeviceKey);
@@ -841,12 +861,12 @@ function App() {
                   : 'Sign in with your administrator credentials to manage your workspace.'}
               </p>
               {!configured && (
-                <div className="banner banner-error" style={{ marginBottom: 16 }}>
+                <div className="banner banner-error mb-[16px]">
                   <span>Supabase configuration is missing. Set the web build environment variables.</span>
                 </div>
               )}
               {error && (
-                <div className="banner banner-error" role="alert" style={{ marginBottom: 16 }}>
+                <div className="banner banner-error mb-[16px]" role="alert">
                   <span className="banner-content"><AlertCircle size={16} /> {loginErrorMessage(error)}</span>
                 </div>
               )}
@@ -1072,14 +1092,16 @@ function App() {
           type="button"
           className="btn btn-secondary btn-icon"
           aria-label="Toggle navigation"
+          aria-controls="workspace-sidebar"
           aria-expanded={mobileNavOpen}
+          ref={mobileNavToggle}
           onClick={() => setMobileNavOpen(v => !v)}
         >
           {mobileNavOpen ? <X size={18} /> : <Menu size={18} />}
         </button>
       </div>
       {mobileNavOpen && <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} />}
-      <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
+      <aside id="workspace-sidebar" className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
           <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
           <div>
@@ -1094,6 +1116,7 @@ function App() {
               key={id}
               type="button"
               className={`nav-item ${tab === id ? 'active' : ''}`}
+              aria-current={tab === id ? 'page' : undefined}
               onClick={() => { navigate(id); setMobileNavOpen(false); }}
             >
               <Icon size={17} />
@@ -1132,18 +1155,18 @@ function App() {
       <main className="main-area">
         <div className="page-container">
           <header className="page-header">
-            <div className="page-title-group">
+            <div className="flex flex-col gap-[4px]">
               <p className="eyebrow">ADMIN WORKSPACE</p>
               <h1>{tab}</h1>
             </div>
 
-            <div className="header-actions">
-              <span className="pill-meta tabular">
-                <Clock size={14} />
-                <span>{today} · {zone}</span>
+            <div className="flex flex-wrap items-center gap-[8px] [@media(max-width:600px)]:grid [@media(max-width:600px)]:w-full [@media(max-width:600px)]:grid-cols-2">
+              <span className="pill-meta tabular col-span-2 [@media(min-width:361px)_and_(max-width:600px)]:col-span-1">
+                <Clock size={14} className="shrink-0" />
+                <span className="min-w-0 whitespace-normal wrap-anywhere">{today} · {zone}</span>
               </span>
               {(tab === 'Overview' || tab === 'Audit log') && (
-                <label className="auto-refresh-toggle">
+                <label className="auto-refresh-toggle col-span-2 [@media(min-width:361px)_and_(max-width:600px)]:col-span-1">
                   <input
                     type="checkbox"
                     checked={autoRefresh}
@@ -1209,7 +1232,13 @@ function App() {
           {data && tab === 'Overview' && (
             <>
               <div className="overview-date-bar">
-                <div><strong>Activity date</strong><p>Choose a day to review activity. Device connectivity remains live.</p></div>
+                <div className="flex min-w-0 items-start gap-[10px]">
+                  <span className="stat-icon shrink-0" aria-hidden="true"><Clock size={16} /></span>
+                  <div className="flex min-w-0 flex-col gap-[2px]">
+                    <strong>Activity date</strong>
+                    <p>Review daily activity while device connectivity stays live.</p>
+                  </div>
+                </div>
                 <div className="date-nav">
                   <button type="button" className="btn btn-secondary btn-icon" aria-label="Previous activity day" onClick={() => setOverviewDate(shiftDate(selectedOverviewDate, -1))}><ChevronLeft size={16} /></button>
                   <input className="input" type="date" aria-label="Activity date" value={selectedOverviewDate} max={today} onChange={e => setOverviewDate(e.target.value)} />
@@ -1264,7 +1293,7 @@ function App() {
               </section>
 
               <section className="panel">
-                <div className="panel-header">
+                <div className="flex flex-wrap items-center justify-between gap-[12px]">
                   <div className="panel-title">
                     <h2>Device status</h2>
                     <p>Live desktop client heartbeats, active/idle totals, and quick gallery access.</p>
@@ -1333,7 +1362,13 @@ function App() {
                                 <div className="user-cell">
                                   <span className="avatar">{initials(user?.name ?? d.user_id)}</span>
                                   <div className="user-cell-text">
-                                    <span className="user-cell-name">{user?.name ?? d.user_id}</span>
+                                    {user ? (
+                                      <button type="button" className="emp-link-btn user-cell-name" onClick={() => openEmployee(user)}>
+                                        {user.name}
+                                      </button>
+                                    ) : (
+                                      <span className="user-cell-name">{d.user_id}</span>
+                                    )}
                                     {user?.email && <span className="user-cell-sub">{user.email}</span>}
                                   </div>
                                 </div>
@@ -1363,7 +1398,7 @@ function App() {
                               <td className="num">{d.screenshots_today ?? 0}</td>
                               <td className="tabular">{stamp(d.last_seen, zone)}</td>
                               <td className="actions-col">
-                                <div className="row-actions">
+                                <div className="inline-flex items-center justify-end gap-[6px]">
                                   <button
                                     type="button"
                                     className="btn btn-secondary btn-sm"
@@ -1384,7 +1419,7 @@ function App() {
               </section>
 
               <section className="panel">
-                <div className="panel-header">
+                <div className="flex flex-wrap items-center justify-between gap-[12px]">
                   <div className="panel-title">
                     <h2>Activity &amp; idle log</h2>
                     <p>Active sessions and inactivity periods synced for {selectedOverviewDate}.</p>
@@ -1442,24 +1477,24 @@ function App() {
               users={users}
               onlineWindow={onlineWindow}
               deviceStatusInfo={deviceStatusInfo}
-              onSelectEmployee={setPanelUser}
+              onSelectEmployee={openEmployee}
             />
           )}
           {data && tab === 'Timeline' && (
             <TimelinePage
               today={today}
               users={users}
-              loadGallery={(userId, targetDate) => call<GalleryResponse>('gallery', { userId, date: targetDate, page: 0, page_size: 200 })}
-              onSelectEmployee={setPanelUser}
+              loadGallery={loadEmployeeGallery}
+              onSelectEmployee={openEmployee}
             />
           )}
           {data && tab === 'Reports' && <ReportPage today={today} users={users}
             load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
-            onSelectEmployee={setPanelUser} />}
+            onSelectEmployee={openEmployee} />}
 
           {data && tab === 'Employees' && (
             <section className="panel">
-              <div className="panel-header">
+              <div className="flex flex-wrap items-center justify-between gap-[12px]">
                 <div className="panel-title">
                   <h2>Workspace users</h2>
                   <p>{users.length} total accounts · {employees.length} employees</p>
@@ -1527,7 +1562,7 @@ function App() {
                             <div className="user-cell">
                               <span className="avatar">{initials(u.name)}</span>
                               <div className="user-cell-text">
-                                <button type="button" className="emp-link-btn user-cell-name" onClick={() => setPanelUser(u)}>{u.name}</button>
+                                <button type="button" className="emp-link-btn user-cell-name" onClick={() => openEmployee(u)}>{u.name}</button>
                                 <span className="user-cell-sub">{u.email}</span>
                               </div>
                             </div>
@@ -1544,7 +1579,7 @@ function App() {
                           </td>
                           <td className="tabular">{stamp(u.last_login_at, zone)}</td>
                           <td className="actions-col">
-                            <div className="row-actions">
+                            <div className="inline-flex items-center justify-end gap-[6px]">
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-sm"
@@ -1753,7 +1788,7 @@ function App() {
 
               {galleryLoaded && (
                 <section className="timeline-section">
-                  <div className="panel-header">
+                  <div className="flex flex-wrap items-center justify-between gap-[12px]">
                     <div className="panel-title">
                       <h2>Activity timeline</h2>
                       <p>Recorded check-in, idle, and pause segments for {date}.</p>
@@ -2030,7 +2065,7 @@ function App() {
                   </span>
                 </div>
               )}
-              <div className="panel-header">
+              <div className="flex flex-wrap items-center justify-between gap-[12px]">
                 <div className="panel-title">
                   <h2>Employee audit</h2>
                   <p>Search covers the latest 500 entries for the selected event. {filteredLogs.length} matches across all pages.</p>
@@ -2114,7 +2149,7 @@ function App() {
                             <td>
                               {emp ? (
                                 <div className="user-cell-text">
-                                  <button type="button" className="emp-link-btn user-cell-name" onClick={() => setPanelUser(emp)}>{emp.name}</button>
+                                  <button type="button" className="emp-link-btn user-cell-name" onClick={() => openEmployee(emp)}>{emp.name}</button>
                                   <span className="user-cell-sub">{emp.email}</span>
                                 </div>
                               ) : (
@@ -2303,16 +2338,18 @@ function App() {
           </section>
         </div>
       )}
-      <EmployeeDetailDrawer
-        liveScreenCall={call}
-        user={panelUser}
-        date={selectedOverviewDate}
-        devices={devices}
-        activities={data?.activities ?? []}
-        segments={segments}
-        loadGallery={(userId, targetDate) => call<GalleryResponse>('gallery', { userId, date: targetDate, page: 0, page_size: 100 })}
-        onClose={() => setPanelUser(null)}
-      />
+      {panelUser && data && (
+        <EmployeeDetailDrawer
+          key={JSON.stringify([data.settings.organization_id, panelUser.user.user_id, panelUser.date ?? selectedOverviewDate])}
+          user={panelUser.user}
+          date={panelUser.date ?? selectedOverviewDate}
+          devices={devices}
+          activities={data.activities}
+          loadGallery={loadEmployeeGallery}
+          liveScreenCall={call}
+          onClose={() => setPanelUser(null)}
+        />
+      )}
       </div>
     </>
   );

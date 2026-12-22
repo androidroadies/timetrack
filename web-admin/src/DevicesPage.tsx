@@ -56,7 +56,7 @@ export function DevicesPage({
   users,
   onlineWindow,
   deviceStatusInfo,
-  onSelectEmployee: _onSelectEmployee,
+  onSelectEmployee,
 }: DevicesPageProps) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -127,7 +127,7 @@ export function DevicesPage({
 
   return (
     <section className="panel">
-      <div className="panel-header">
+      <div className="flex flex-wrap items-center justify-between gap-[12px]">
         <div className="panel-title">
           <h2>Devices</h2>
           <p>
@@ -208,7 +208,17 @@ export function DevicesPage({
                         <div className="user-cell">
                           <span className="avatar">{initials(displayName)}</span>
                           <div className="user-cell-text">
-                            <span className="user-cell-name">{displayName}</span>
+                            {group.user && onSelectEmployee ? (
+                              <button
+                                type="button"
+                                className="emp-link-btn user-cell-name"
+                                onClick={() => onSelectEmployee(group.user!)}
+                              >
+                                {displayName}
+                              </button>
+                            ) : (
+                              <span className="user-cell-name">{displayName}</span>
+                            )}
                             {group.user?.email && (
                               <span className="user-cell-sub">{group.user.email}</span>
                             )}
