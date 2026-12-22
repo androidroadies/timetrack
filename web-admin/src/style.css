@@ -287,10 +287,6 @@ select:focus-visible {
   min-width: 0;
   transition: border-color 0.15s ease;
 }
-.select {
-  height: auto;
-  padding: 9px 12px;
-}
 
 .input:hover:not(:disabled),
 .select:hover:not(:disabled) {
@@ -1919,7 +1915,7 @@ td.actions-col {
 }
 .landing-page .login-card::before { content: ''; position: absolute; top: 0; left: 24px; right: 24px; height: 2px; background: linear-gradient(90deg, transparent, #7975ff, #37c9ab, transparent); }
 .auth-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 18px; border-radius: 12px; background: var(--bg-base); border: 1px solid var(--border); }
-.auth-mode-tab { height: 34px; border: 0; border-radius: 9px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .15s ease, color .15s ease; }
+.auth-mode-tab { min-height: 34px; padding: 6px 10px; white-space: nowrap; border: 0; border-radius: 9px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .15s ease, color .15s ease; }
 .auth-mode-tab:hover { color: var(--text); }
 .auth-mode-tab.active { background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 24%, transparent); }
 .login-icon { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 13px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 20%, transparent); }
@@ -1957,6 +1953,8 @@ td.actions-col {
   .preview-metrics { gap: 5px; }
   .preview-metrics > div { padding: 8px 6px; }
   .preview-metrics span { font-size: 10px; }
+  .download-banner .hero-actions { width: 100%; }
+  .download-banner .hero-actions .btn { width: 100%; justify-content: center; }
 }
 
 .overview-date-bar, .report-result-head {

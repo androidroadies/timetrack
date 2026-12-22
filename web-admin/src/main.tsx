@@ -831,7 +831,7 @@ function App() {
                 </div>
               )}
               {authMode === 'login' ? (
-                <form className="login-form" onSubmit={login}>
+                <form key="login" className="login-form" onSubmit={login}>
                   <label className="field">
                     <span className="field-label">Email</span>
                     <input className="input" name="email" type="email" autoComplete="username" placeholder="admin@company.com" required />
@@ -848,7 +848,7 @@ function App() {
                   </button>
                 </form>
               ) : (
-                <form className="login-form" onSubmit={signupOrganization}>
+                <form key="signup" className="login-form" onSubmit={signupOrganization}>
                   <label className="field">
                     <span className="field-label">Organization name</span>
                     <input

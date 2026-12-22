@@ -68,6 +68,27 @@ function formatDuration(seconds: number): string {
   return `${rem}s`;
 }
 
+function summarizeUsage(logs: ApplicationLog[]) {
+  const usage = new Map<string, { name: string; type: 'App' | 'Website'; seconds: number }>();
+  for (const log of logs) {
+    let website = log.url;
+    if (website && /^https?:\/\//i.test(website)) {
+      try {
+        website = new URL(website).hostname;
+      } catch {
+        website = null;
+      }
+    }
+    const name = website || log.app_name;
+    const type = website ? 'Website' : 'App';
+    const key = `${type}:${name.toLowerCase()}`;
+    const entry = usage.get(key);
+    if (entry) entry.seconds += log.duration_seconds;
+    else usage.set(key, { name, type, seconds: log.duration_seconds });
+  }
+  return [...usage.entries()].sort(([, a], [, b]) => b.seconds - a.seconds || a.name.localeCompare(b.name));
+}
+
 function shiftDate(dateStr: string, deltaDays: number): string {
   const ms = Date.parse(`${dateStr}T00:00:00Z`);
   if (Number.isNaN(ms)) return dateStr;
@@ -118,6 +139,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
   const [search, setSearch] = useState('');
   const [dayData, setDayData] = useState<Record<string, EmployeeDayData>>({});
   const [selectedCell, setSelectedCell] = useState<SelectedCell | null>(null);
+  const [usagePeriod, setUsagePeriod] = useState<'hour' | 'day'>('hour');
   const [previewShot, setPreviewShot] = useState<Shot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -202,14 +224,15 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
       else pausedSec += item.overlapSec;
     }
 
-    const appLogs = (empData?.applicationLogs ?? []).filter(log => {
+    const dayLogs = empData?.applicationLogs ?? [];
+    const appLogs = usagePeriod === 'day' ? dayLogs : dayLogs.filter(log => {
       const s = Date.parse(log.window_start);
       const e = Date.parse(log.window_end);
       return !Number.isNaN(s) && !Number.isNaN(e) && e > startMs && s < endMs;
     });
 
-    return { shots, segments, appLogs, activeSec, idleSec, pausedSec };
-  }, [selectedCell, dayData, date]);
+    return { shots, segments, appLogs, usage: summarizeUsage(appLogs), activeSec, idleSec, pausedSec };
+  }, [selectedCell, dayData, date, usagePeriod]);
 
   return (
     <div className="timeline-page">
@@ -431,21 +454,51 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
               </section>
 
               <section className="timeline-modal-section">
-                <h4>Application Logs ({modalDetails.appLogs.length})</h4>
+                <h4>Top apps and websites</h4>
+                <div role="group" aria-label="Usage report period">
+                  <button type="button" className="btn btn-secondary btn-sm" aria-pressed={usagePeriod === 'hour'} onClick={() => setUsagePeriod('hour')}>
+                    Selected hour
+                  </button>
+                  {' '}
+                  <button type="button" className="btn btn-secondary btn-sm" aria-pressed={usagePeriod === 'day'} onClick={() => setUsagePeriod('day')}>
+                    Full day
+                  </button>
+                </div>
                 {modalDetails.appLogs.length === 0 ? (
-                  <p className="muted-text">No application logs recorded in this hour.</p>
+                  <p className="muted-text">No app or website usage recorded for this period.</p>
                 ) : (
-                  <ul className="activity-segment-list">
-                    {modalDetails.appLogs.map(log => (
-                      <li key={log.id} className="activity-segment-item">
-                        <span className="segment-badge active">{log.app_name}</span>
-                        <span className="segment-time">
-                          {log.url ? `${log.url} · ` : ''}{log.window_title || 'Active window'}
-                        </span>
-                        <span className="segment-dur">{formatDuration(log.duration_seconds)}</span>
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Time spent</th></tr>
+                        </thead>
+                        <tbody>
+                          {modalDetails.usage.map(([key, item]) => (
+                            <tr key={key}>
+                              <td>{item.name}</td><td>{item.type}</td><td>{formatDuration(item.seconds)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <details>
+                      <summary>Usage details ({modalDetails.appLogs.length})</summary>
+                      <ul className="activity-segment-list">
+                        {modalDetails.appLogs.map(log => (
+                          <li key={log.id} className="activity-segment-item">
+                            <span className="segment-badge active">{log.app_name}</span>
+                            <span className="segment-time">{formatTime(log.window_start)} – {formatTime(log.window_end)}</span>
+                            <span className="segment-dur">{formatDuration(log.duration_seconds)}</span>
+                            <div className="segment-reason" style={{ overflowWrap: 'anywhere' }}>
+                              {log.window_title || 'Active window'}
+                              {log.url && <div>{log.url}</div>}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </>
                 )}
               </section>
 

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -16,15 +17,22 @@ export interface AppLogEntry {
 const POLL_MS = 5_000;
 const WINDOW_MS = 5 * 60_000;
 
-const BROWSER_APPS = new Set([
-  'chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'arc', 'safari',
-  'google chrome', 'microsoft edge',
-]);
+export function normalizeBrowserAddress(address: string): string | null {
+  const value = address.trim();
+  if (!value || /\s/.test(value)) return null;
 
-function extractDomainFromTitle(appName: string, title: string): string | null {
-  if (!BROWSER_APPS.has(appName.toLowerCase())) return null;
-  const match = title.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/i);
-  return match?.[1] ? match[1].toLowerCase() : null;
+  const hasWebScheme = /^https?:\/\//i.test(value);
+  if (!hasWebScheme && !/^(?:localhost|[^:/?#]+\.[^:/?#]+|\[[\da-f:]+\])(?::\d+)?(?:[/?#]|$)/i.test(value)) {
+    return null;
+  }
+  try {
+    const url = new URL(hasWebScheme ? value : `https://${value}`);
+    if (url.username || url.password) return null;
+    // Query strings and fragments may contain session tokens or other transient data.
+    return `${url.origin}${url.pathname}`.slice(0, 500);
+  } catch {
+    return null;
+  }
 }
 
 function getWindowBucket(nowMs: number): { startIso: string; endIso: string } {
@@ -54,14 +62,15 @@ export class AppUsageTracker {
   }
 
   snapshot(): AppLogEntry[] {
-    return Array.from(this.entries.values());
+    return Array.from(this.entries.values(), entry => ({ ...entry }));
   }
 
   acknowledge(sent: AppLogEntry[]) {
     const nowBucket = getWindowBucket(Date.now()).startIso;
-    for (const item of sent) {
-      if (item.windowStart !== nowBucket) {
-        this.entries.delete(item.id);
+    const sentDurations = new Map(sent.map(item => [item.id, item.durationSeconds]));
+    for (const [key, entry] of this.entries) {
+      if (entry.windowStart !== nowBucket && sentDurations.get(entry.id) === entry.durationSeconds) {
+        this.entries.delete(key);
       }
     }
   }
@@ -70,7 +79,9 @@ export class AppUsageTracker {
     if (this.polling || process.platform !== 'win32') return;
     this.polling = true;
     try {
+      const sampledAt = Date.now();
       const script = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -88,9 +99,38 @@ $sb = New-Object System.Text.StringBuilder 512
 $pidOut = 0
 [void][WinInfo]::GetWindowThreadProcessId($hwnd, [ref]$pidOut)
 $proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
-if ($proc) {
-  Write-Output "$($proc.ProcessName)|$($sb.ToString())"
+if (-not $proc) { exit 0 }
+$address = $null
+if ($proc.ProcessName -in @('chrome', 'msedge', 'firefox', 'brave', 'opera', 'opera_gx', 'vivaldi', 'arc', 'zen', 'chromium', 'waterfox', 'floorp', 'iexplore')) {
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $pending = [System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]]::new()
+    $pending.Enqueue($root)
+    for ($visited = 0; $pending.Count -gt 0 -and $visited -lt 180; $visited++) {
+      $element = $pending.Dequeue()
+      $current = $element.Current
+      if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { continue }
+      if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and -not $current.IsOffscreen -and (
+          $current.AutomationId -in @('addressEditBox', 'address-field', 'urlbar-input', 'urlbar', 'omnibox') -or
+          $current.Name -in @('Address and search bar', 'Address and search field', 'Address bar', 'Search or enter address'))) {
+        $pattern = $null
+        if (-not $current.HasKeyboardFocus -and $element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+          $address = $pattern.Current.Value
+        }
+        break
+      }
+      for ($child = $walker.GetFirstChild($element); $child -and $pending.Count -lt 180; $child = $walker.GetNextSibling($child)) {
+        $pending.Enqueue($child)
+      }
+    }
+  } catch {
+    # Keep the application sample when the browser does not expose its address bar.
+  }
 }
+if ([WinInfo]::GetForegroundWindow() -ne $hwnd) { exit 0 }
+@{ appName = $proc.ProcessName; windowTitle = $sb.ToString(); address = $address } | ConvertTo-Json -Compress
 `;
       const { stdout } = await execFileAsync(
         'powershell.exe',
@@ -98,20 +138,20 @@ if ($proc) {
         { timeout: 4000, windowsHide: true },
       );
       const line = stdout.trim();
-      if (!line) return;
-      const sep = line.indexOf('|');
-      const appName = (sep >= 0 ? line.slice(0, sep) : line).trim() || 'Unknown';
-      const windowTitle = (sep >= 0 ? line.slice(sep + 1) : '').trim() || null;
-      const url = windowTitle ? extractDomainFromTitle(appName, windowTitle) : null;
-      const { startIso, endIso } = getWindowBucket(Date.now());
-      const id = `${startIso}:${appName}:${url ?? windowTitle ?? ''}`.slice(0, 220);
+      if (!line || !this.timer) return;
+      const sample = JSON.parse(line) as { appName: string; windowTitle: string; address: string | null };
+      const appName = sample.appName;
+      const windowTitle = sample.windowTitle.trim().slice(0, 300) || null;
+      const url = sample.address ? normalizeBrowserAddress(sample.address) : null;
+      const { startIso, endIso } = getWindowBucket(sampledAt);
+      const key = JSON.stringify([startIso, appName, url, windowTitle]);
 
-      const existing = this.entries.get(id);
+      const existing = this.entries.get(key);
       if (existing) {
         existing.durationSeconds += Math.round(POLL_MS / 1000);
       } else {
-        this.entries.set(id, {
-          id,
+        this.entries.set(key, {
+          id: randomUUID(),
           windowStart: startIso,
           windowEnd: endIso,
           appName,
