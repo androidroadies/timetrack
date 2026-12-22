@@ -1582,6 +1582,18 @@ td.actions-col {
   background: #000;
 }
 
+.screenshot-zoom:fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+}
+
+.screenshot-zoom:fullscreen .screenshot-zoom-viewport {
+  flex: 1;
+  height: auto;
+}
+
 .screenshot-zoom-controls {
   display: flex;
   justify-content: center;
