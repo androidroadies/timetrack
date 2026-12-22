@@ -537,7 +537,10 @@ async function handle(req: Request) {
       if (segments.length) checked(await db.from('time_segments').upsert(segments))
       if (usbRows.length) checked(await db.from('usb_events').upsert(usbRows, { onConflict: 'id', ignoreDuplicates: true }))
       if (auditRows.length) checked(await db.from('employee_audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true }))
-      if (appLogRows.length) checked(await db.from('application_logs').upsert(appLogRows, { onConflict: 'id' }))
+      if (appLogRows.length) {
+        const appLogRes = await db.from('application_logs').upsert(appLogRows, { onConflict: 'id' })
+        if (appLogRes.error) console.error('application_logs upsert error:', appLogRes.error.message)
+      }
       if (historical) return { ok: true }
       if (!explicitCheckout && prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
         await employeeAudit({
