@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Monitor } from 'lucide-react';
+import { Maximize2, Monitor } from 'lucide-react';
 import { gatherScreenDescription } from '../../src/browser/liveScreenPeer';
 import type { Device } from './api';
 
@@ -138,7 +138,22 @@ export function AdminLiveScreen({ employeeId, devices, call }: Props) {
           </select>
         </label>
         {active
-          ? <button type="button" className="btn btn-secondary" onClick={() => stop('Live screen view closed.')}>{live ? 'End live view' : 'Cancel request'}</button>
+          ? (
+            <div className="flex items-center gap-[8px]">
+              {live && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  aria-label="Full screen"
+                  title="Full screen"
+                  onClick={() => void video.current?.requestFullscreen()}
+                >
+                  <Maximize2 size={16} />
+                </button>
+              )}
+              <button type="button" className="btn btn-secondary" onClick={() => stop('Live screen view closed.')}>{live ? 'End live view' : 'Cancel request'}</button>
+            </div>
+          )
           : <button type="button" className="btn btn-primary" onClick={() => void request()}>Open live view</button>}
       </div>
       {status && <p className="mt-[10px] wrap-anywhere text-[color:var(--text-secondary)]" role="status">{status}</p>}
