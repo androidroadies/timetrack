@@ -110,8 +110,8 @@ function ChartGrid({
         const y = padTop + plotH - (Math.min(t, maxVal) / Math.max(1, maxVal)) * plotH;
         return (
           <g key={t}>
-            <line x1={padLeft} y1={y} x2={width - 10} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" strokeWidth="1" />
-            <text x={padLeft - 6} y={y + 3} textAnchor="end" fontSize="10" fill="#64748b">
+            <line x1={padLeft} y1={y} x2={width - 10} y2={y} stroke="var(--border)" strokeDasharray="3 3" strokeWidth="1" />
+            <text x={padLeft - 6} y={y + 3} textAnchor="end" fontSize="10" fill="var(--muted)">
               {formatTick(t)}
             </text>
           </g>

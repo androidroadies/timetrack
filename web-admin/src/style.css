@@ -3443,7 +3443,7 @@ select option, .select option { background-color: var(--bg-elevated); color: var
   gap: 6px;
   padding: 4px;
   border-radius: 10px;
-  background: rgba(15, 23, 42, 0.55);
+  background: var(--surface, var(--panel));
   border: 1px solid var(--border);
 }
 
@@ -3461,7 +3461,7 @@ select option, .select option { background-color: var(--bg-elevated); color: var
 
 .overview-views button:hover {
   color: var(--text);
-  background: rgba(148, 163, 184, 0.12);
+  background: var(--panel);
 }
 
 .overview-views button[aria-pressed="true"] {
