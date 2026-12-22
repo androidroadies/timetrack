@@ -246,6 +246,7 @@ async function bootstrap(): Promise<void> {
       return monitor.login(email, password);
     });
     ipcMain.handle('supabase:logout', () => monitor.logout());
+    ipcMain.handle('supabase:browser-policy-apply', () => monitor.applyBrowserPolicyAsAdmin());
     ipcMain.handle('supabase:screen-permission', async () => {
       if (process.platform !== 'darwin') return;
       await capture.requestMacScreenPermission();

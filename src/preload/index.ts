@@ -73,6 +73,7 @@ const supabaseDesktop: SupabaseDesktopApi = {
   logout: () => ipcRenderer.invoke('supabase:logout'),
   control: (action, consent, reason) => ipcRenderer.invoke('supabase:control', action, consent, reason),
   openScreenPermission: () => ipcRenderer.invoke('supabase:screen-permission'),
+  applyBrowserPolicyAsAdmin: () => ipcRenderer.invoke('supabase:browser-policy-apply'),
   getUpdateState: () => ipcRenderer.invoke('supabase:update-state'),
   checkForUpdate: () => ipcRenderer.invoke('supabase:update-check'),
   applyUpdate: () => ipcRenderer.invoke('supabase:update-apply'),

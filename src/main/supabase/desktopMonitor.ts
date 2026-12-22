@@ -15,7 +15,7 @@ import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
 import { WindowsMouseAudit, type MouseAuditEvent } from '../input/windowsMouseAudit';
 import { WindowsUsbAudit, type UsbAuditEvent } from '../input/windowsUsbAudit';
 import { AppUsageTracker, type AppLogEntry } from '../input/appUsageTracker';
-import { applyWindowsBrowserPolicy } from '../input/windowsBrowserPolicy';
+import { applyWindowsBrowserPolicy, applyWindowsBrowserPolicyAsAdmin } from '../input/windowsBrowserPolicy';
 import { normalizeBlockedUrls } from '../../../supabase/functions/_shared/blockedUrls';
 
 type DesktopSession = { token: string; expires: string | null; user: { user_id: string; name: string; email: string } };
@@ -58,6 +58,7 @@ export class SupabaseDesktopMonitor {
   private readonly appTracker = new AppUsageTracker();
   private appliedBrowserPolicy: string | undefined;
   private browserPolicyWarning: string | undefined;
+  private browserPolicyNeedsAdmin = false;
   constructor(private readonly deps: {
     dir: string; crypto: CryptoService; device: DeviceIdentity;
     capture: ScreenshotCaptureService; guard: SensitiveAppGuard;
@@ -158,13 +159,34 @@ export class SupabaseDesktopMonitor {
       const rules = normalizeBlockedUrls(value);
       const revision = JSON.stringify(rules);
       if (revision === this.appliedBrowserPolicy) return;
-      const errors = await applyWindowsBrowserPolicy(rules);
-      this.appliedBrowserPolicy = errors.length ? undefined : revision;
-      this.browserPolicyWarning = errors.length ? `Website blocking could not be applied. ${errors.join(' · ')}` : undefined;
+      const result = await applyWindowsBrowserPolicy(rules);
+      this.appliedBrowserPolicy = result.problems.length ? undefined : revision;
+      this.browserPolicyNeedsAdmin = result.requiresAdmin;
+      this.browserPolicyWarning = result.problems.length ? `Website blocking could not be applied. ${result.problems.join(' · ')}` : undefined;
     } catch {
       this.appliedBrowserPolicy = undefined;
+      this.browserPolicyNeedsAdmin = false;
       this.browserPolicyWarning = 'Website blocking could not be applied. Contact your workspace administrator.';
     }
+  }
+
+  async applyBrowserPolicyAsAdmin() {
+    return this.runSessionAction(async () => {
+      if (!this.session || this.accessRevoked || !this.browserPolicyNeedsAdmin || process.platform !== 'win32') return this.state();
+      if (this.work) await this.work;
+      const { settings } = await this.request<{ settings: Record<string, unknown> }>('desktop_settings');
+      const rules = normalizeBlockedUrls(settings.blocked_urls);
+      await this.syncBrowserPolicy(rules);
+      if (!this.browserPolicyNeedsAdmin) return this.state();
+      try {
+        await applyWindowsBrowserPolicyAsAdmin(rules);
+      } catch {
+        throw new Error('Windows did not apply all browser policies. Approve the Windows prompt or contact your administrator.');
+      } finally {
+        await this.syncBrowserPolicy(rules);
+      }
+      return this.state();
+    });
   }
   private startTimer() {
     if (!this.timer) this.timer = setInterval(() => {
@@ -396,7 +418,8 @@ export class SupabaseDesktopMonitor {
       idleSeconds: snap?.idle_seconds ?? 0, isIdle: this.status === 'monitoring' && this.isIdle,
       screenshots: snap?.screenshots_count ?? 0, screenshotIntervalSeconds: this.settings.screenshot_interval_seconds,
       pending: this.queue?.getPendingStats().count ?? 0,
-      message: this.message, browserPolicyWarning: this.browserPolicyWarning, macPermission: this.deps.capture.getMacScreenPermissionStatus(),
+      message: this.message, browserPolicyWarning: this.browserPolicyWarning,
+      browserPolicyNeedsAdmin: this.browserPolicyNeedsAdmin, macPermission: this.deps.capture.getMacScreenPermissionStatus(),
       showCheckInReminder: this.checkInReminder() !== null, checkoutReasonRequired: this.checkoutReasonRequired() };
   }
   private checkoutReasonRequired(now = new Date()): boolean {

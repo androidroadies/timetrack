@@ -228,6 +228,11 @@ export function SupabaseEmployeePage() {
             {state.browserPolicyWarning && (
               <p role="alert" className="mt-2 text-xs text-amber-300">{state.browserPolicyWarning}</p>
             )}
+            {state.browserPolicyNeedsAdmin && (
+              <button type="button" className={secondaryBtn} disabled={busy} onClick={() => void run(() => bridge.applyBrowserPolicyAsAdmin())}>
+                Apply device-wide rules as administrator
+              </button>
+            )}
             {state.message && (
               <p className={`text-xs ${
                 /fail|error|revoked|expired|denied|outside/i.test(state.message)

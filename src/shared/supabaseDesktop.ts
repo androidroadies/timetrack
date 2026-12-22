@@ -41,6 +41,7 @@ export type SupabaseDesktopState = {
   message: string;
   macPermission: string;
   browserPolicyWarning?: string;
+  browserPolicyNeedsAdmin?: boolean;
   showCheckInReminder: boolean;
   checkoutReasonRequired: boolean;
 };
@@ -52,6 +53,7 @@ export type SupabaseDesktopApi = {
   logout(): Promise<SupabaseDesktopState>;
   control(action: 'start' | 'pause' | 'resume' | 'stop', consent?: boolean, reason?: string): Promise<SupabaseDesktopState>;
   openScreenPermission(): Promise<void>;
+  applyBrowserPolicyAsAdmin(): Promise<SupabaseDesktopState>;
   getUpdateState(): Promise<AppUpdateState>;
   checkForUpdate(): Promise<AppUpdateState>;
   applyUpdate(): Promise<AppUpdateState>;
