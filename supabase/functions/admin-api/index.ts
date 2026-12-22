@@ -814,7 +814,7 @@ async function handle(req: Request) {
       ...row,
       url: row.storage_bucket === 'screenshots' ? signedUrls.get(row.storage_path) ?? null : driveUrls[index],
     }))
-    return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments), applicationLogs: checked(appLogs) ?? [] }
+    return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments), applicationLogs: appLogs.error ? [] : (appLogs.data ?? []) }
   }
   if (action === 'users') return { users: checked(await db.from('approved_users').select(userFields).eq('organization_id', orgId).order('name').limit(1000)) }
   if (action === 'save_user') {
