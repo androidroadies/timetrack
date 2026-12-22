@@ -122,13 +122,20 @@ Avoid placing sensitive data or privileged keys in the repository.
 Apply the live screen migration, deploy the updated `admin-api` function, and
 publish the updated admin website and Electron app. In the employee detail
 panel, choose a device under **Live screen** and select **Open live view**.
-The employee can choose **Approve once** or, while checked in, **Approve for
-this shift**, then select a display. Shift approval lets the same admin reopen
+On macOS, the employee can choose **Approve once** or, while checked in, **Approve
+for this shift**, then select a display. Shift approval lets the same admin reopen
 the selected display without another prompt. Sky Track holds the selected
 capture open and disables its video track between viewers. The employee can
 revoke approval from the dashboard or the tray. Approval also ends on pause,
 checkout, sign-out, lock, sleep, app exit, or loss of contact with the server.
 Requests expire after two minutes and individual views last up to 15 minutes.
+
+On Windows, **Approve for lifetime** saves approval for the same admin and
+selected display on that device. Approval carries across shifts and app
+restarts. Viewing can reopen while the employee is checked in and the device
+is unlocked. The employee can use **Revoke lifetime approval** in Sky Track
+to end access. If the selected display is unavailable, the employee can
+revoke the approval and choose a display again.
 
 WebRTC sends video between the two clients, directly or through a TURN relay.
 The app carries no audio and saves no recording. Everything visible on the

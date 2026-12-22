@@ -189,6 +189,8 @@ async function desktopLiveScreen(user: LiveScreenActor, orgId: string, body: Rec
     approve: 'Approved this live screen request',
     approve_shift: 'Approved live screen requests for this shift',
     approve_with_shift: 'Used existing shift approval for live screen viewing',
+    approve_lifetime: 'Granted lifetime approval for live screen viewing',
+    approve_with_lifetime: 'Used existing lifetime approval for live screen viewing',
     decline: 'Declined this live screen request',
   }
   if (typeof body.operation !== 'string' || !Object.hasOwn(approvalDetails, body.operation)) fail(400, 'Unknown live screen operation')

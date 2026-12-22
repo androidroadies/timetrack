@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gatherScreenDescription } from '../browser/liveScreenPeer';
-import type { LiveScreenInbox, LiveScreenRequest } from '@shared/liveScreen';
+import type { LiveScreenInbox, LiveScreenOperation, LiveScreenRequest } from '@shared/liveScreen';
 import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
 
 type Share = {
@@ -16,14 +16,18 @@ type ShiftApproval = {
   stream: MediaStream;
 };
 
+type ApprovalOperation = Exclude<LiveScreenOperation, 'poll' | 'decline' | 'end'>;
+
 export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesktopApi; checkedIn: boolean }) {
   const [inbox, setInbox] = useState<LiveScreenInbox>({ request: null });
   const [sharing, setSharing] = useState(false);
   const [shiftApproval, setShiftApproval] = useState<ShiftApproval | null>(null);
+  const [lifetimeApproval, setLifetimeApproval] = useState<LiveScreenInbox['lifetimeApproval']>();
   const [message, setMessage] = useState('');
   const current = useRef<Share | null>(null);
   const shift = useRef<ShiftApproval | null>(null);
   const mounted = useRef(false);
+  const attemptedLifetime = useRef<string | undefined>(undefined);
 
   const stop = useCallback((notice = '', revoke = true) => {
     const share = current.current;
@@ -68,8 +72,10 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
         lastPoll = Date.now();
         nextPoll = lastPoll + (result.request ? 2500 : 10000);
         const share = current.current;
-        if (share && result.request?.id !== share.id) stop('The viewer disconnected.', false);
+        if (result.unavailable && (share || shift.current)) stop('Screen sharing stopped because access could not be verified.');
+        else if (share && result.request?.id !== share.id) stop('The viewer disconnected.', false);
         setInbox(result);
+        if (result.lifetimeAvailable) setLifetimeApproval(result.lifetimeApproval);
       } catch {
         if (!disposed && (current.current || shift.current)) stop('Screen sharing stopped because access could not be verified.');
         nextPoll = Date.now() + 10000;
@@ -95,7 +101,7 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
   const approve = useCallback(async (
     request: LiveScreenRequest | null,
     iceServers: LiveScreenInbox['iceServers'],
-    operation: 'approve' | 'approve_shift' | 'approve_with_shift',
+    operation: ApprovalOperation,
   ) => {
     if (!request?.offer || current.current) return;
     const existing = shift.current;
@@ -105,7 +111,16 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
     setSharing(true);
     setMessage('');
     try {
-      const stream = existing?.stream ?? await navigator.mediaDevices.getDisplayMedia({
+      let stream = existing?.stream;
+      if (!stream && operation === 'approve_with_lifetime') {
+        const sourceId = await bridge.prepareLifetimeScreen(request.id);
+        if (current.current !== share) return;
+        // Electron accepts a desktop source ID in its desktop-specific media constraints.
+        const video = { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: 15,
+          maxWidth: 1280, maxHeight: 720 } } as MediaTrackConstraints;
+        stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+      }
+      stream ??= await navigator.mediaDevices.getDisplayMedia({
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 12, max: 15 } },
         audio: false,
       });
@@ -117,16 +132,10 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
       share.stream = stream;
       const peer = new RTCPeerConnection({ iceServers });
       share.peer = peer;
-      for (const track of stream.getVideoTracks()) {
-        track.enabled = false;
-        if (!existing) track.addEventListener('ended', () => {
-          if (current.current?.stream === stream || shift.current?.stream === stream) stop('Screen access ended.');
-        }, { once: true });
-        peer.addTrack(track, stream);
-      }
-      peer.onconnectionstatechange = () => {
+      let authorized = false;
+      const updateConnection = () => {
         if (current.current !== share) return;
-        if (peer.connectionState === 'connected') {
+        if (authorized && peer.connectionState === 'connected') {
           share.connected = true;
           bridge.setLiveScreenViewer(true);
           stream.getVideoTracks().forEach(track => { track.enabled = true; });
@@ -135,6 +144,14 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
           stop('The live screen connection was lost.', false);
         }
       };
+      for (const track of stream.getVideoTracks()) {
+        track.enabled = false;
+        if (!existing) track.addEventListener('ended', () => {
+          if (current.current?.stream === stream || shift.current?.stream === stream) stop('Screen access ended.');
+        }, { once: true });
+        peer.addTrack(track, stream);
+      }
+      peer.onconnectionstatechange = updateConnection;
       await peer.setRemoteDescription({ type: 'offer', sdp: request.offer });
       const answer = await gatherScreenDescription(peer, await peer.createAnswer());
       if (current.current !== share) return;
@@ -147,6 +164,11 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
         shift.current = { adminId: request.requester_id, adminEmail: request.requester_email, stream };
         setShiftApproval(shift.current);
       }
+      if (operation === 'approve_lifetime') {
+        setLifetimeApproval({ adminId: request.requester_id, adminEmail: request.requester_email });
+      }
+      authorized = true;
+      updateConnection();
       window.setTimeout(() => {
         if (current.current === share && !share.connected) stop('The viewer could not connect.');
       }, 20000);
@@ -154,7 +176,9 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
       if (current.current === share) {
         const notice = error instanceof DOMException && error.name === 'NotAllowedError'
           ? 'Screen selection was canceled or screen recording permission was denied.'
-          : 'Could not start screen sharing.';
+          : operation === 'approve_with_lifetime'
+            ? 'Could not reopen the approved display. To select another display, revoke lifetime approval and approve again.'
+            : 'Could not start screen sharing.';
         stop(notice);
       }
     }
@@ -164,8 +188,23 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
   useEffect(() => {
     if (checkedIn && shiftApproval && pending?.requester_id === shiftApproval.adminId) {
       void approve(pending, inbox.iceServers, 'approve_with_shift');
+    } else if (checkedIn && !shiftApproval && pending && pending.requester_id === lifetimeApproval?.adminId &&
+        pending.id !== attemptedLifetime.current) {
+      attemptedLifetime.current = pending.id;
+      void approve(pending, inbox.iceServers, 'approve_with_lifetime');
     }
-  }, [approve, checkedIn, inbox.iceServers, pending, shiftApproval]);
+  }, [approve, checkedIn, inbox.iceServers, lifetimeApproval, pending, shiftApproval]);
+
+  async function revokeLifetime() {
+    stop();
+    try {
+      await bridge.revokeLifetimeScreen();
+      setLifetimeApproval(undefined);
+      setMessage('Lifetime approval revoked.');
+    } catch {
+      setMessage('Could not remove the saved approval. Try revoking it again.');
+    }
+  }
 
   async function decline() {
     const id = inbox.request?.id;
@@ -176,7 +215,8 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
     catch { setMessage('The live screen request could no longer be declined.'); }
   }
 
-  if (!pending && !sharing && !shiftApproval && !message) return null;
+  if (!pending && !sharing && !shiftApproval && !lifetimeApproval && !message) return null;
+  const lifetimeOnly = inbox.lifetimeOnly === true || !!lifetimeApproval;
   return (
     <section className="mt-4 rounded-xl border border-indigo-600 bg-indigo-950/50 p-3 text-sm" aria-label="Live screen sharing">
       {sharing ? (
@@ -189,17 +229,33 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
         </>
       ) : pending && (
         <>
-          <p className="font-semibold">Live screen request</p>
+          <p className="font-semibold">Approve</p>
           <p className="mt-1">{pending.requester_email} would like to view your screen. Everything visible on the display you choose can be seen.</p>
-          {checkedIn && !shiftApproval && <p className="mt-1">Shift approval lets this admin reopen the selected display until you revoke access, pause, check out, sign out, or lock your device.</p>}
-          <div className="mt-2 flex gap-2">
-            {!shiftApproval && <button className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
+          {!lifetimeOnly && checkedIn && !shiftApproval && <p className="mt-1">Shift approval lets this admin reopen the selected display until you revoke access, pause, check out, sign out, or lock your device.</p>}
+          {checkedIn && inbox.lifetimeAvailable && !shiftApproval && !lifetimeApproval && (
+            <p className="mt-1">Lifetime approval lets this admin reopen the selected display across shifts while you’re checked in. You can revoke it anytime.</p>
+          )}
+          {lifetimeOnly && !checkedIn && <p className="mt-1">Check in to approve live screen access.</p>}
+          {lifetimeOnly && checkedIn && !inbox.lifetimeAvailable && <p className="mt-1">Secure Windows storage is required to save approval.</p>}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {!lifetimeOnly && !shiftApproval && <button className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
               onClick={() => void approve(pending, inbox.iceServers, 'approve')}>Approve once</button>}
-            {checkedIn && !shiftApproval && <button className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
+            {!lifetimeOnly && checkedIn && !shiftApproval && <button className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
               onClick={() => void approve(pending, inbox.iceServers, 'approve_shift')}>Approve for this shift</button>}
+            {checkedIn && inbox.lifetimeAvailable && !shiftApproval && !lifetimeApproval && <button
+              className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
+              onClick={() => void approve(pending, inbox.iceServers, 'approve_lifetime')}>Approve for lifetime</button>}
             <button className="rounded-lg border border-zinc-500 px-3 py-2" onClick={() => void decline()}>Decline</button>
           </div>
         </>
+      )}
+      {lifetimeApproval && (
+        <div className="mt-2">
+          <p>{lifetimeApproval.adminEmail} has lifetime approval for the selected display.</p>
+          <button className="mt-2 rounded-lg border border-zinc-500 px-3 py-2" onClick={() => void revokeLifetime()}>
+            Revoke lifetime approval
+          </button>
+        </div>
       )}
       {!sharing && shiftApproval && (
         <div className="mt-2">

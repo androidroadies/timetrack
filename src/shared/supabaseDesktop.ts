@@ -47,6 +47,8 @@ export type SupabaseDesktopState = {
 };
 export type SupabaseDesktopApi = {
   pollLiveScreen(): Promise<import('./liveScreen').LiveScreenInbox>;
+  prepareLifetimeScreen(requestId: string): Promise<string>;
+  revokeLifetimeScreen(): Promise<void>;
   respondToLiveScreen(operation: Exclude<import('./liveScreen').LiveScreenOperation, 'poll'>, id: string, answer?: string): Promise<void>;
   setLiveScreenViewer(active: boolean): void;
   clearLiveScreenIndicator(): void;

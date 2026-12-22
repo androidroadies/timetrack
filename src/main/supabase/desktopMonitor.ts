@@ -94,6 +94,12 @@ export class SupabaseDesktopMonitor {
     });
   }
 
+  lifetimeScreenFile() {
+    if (!this.session) return null;
+    const owner = JSON.stringify([supabaseDesktopConfig().url, this.session.user.user_id, this.deps.device.device_id]);
+    return 'live-screen-' + crypto.createHash('sha256').update(owner).digest('hex') + '.enc';
+  }
+
   async login(email: string, password: string) {
     if (this.session) throw new Error('Sign out first.');
     const session = await this.request<DesktopSession>('desktop_login', {

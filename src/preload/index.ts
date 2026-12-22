@@ -68,6 +68,8 @@ contextBridge.exposeInMainWorld('electronAPI', desktopApi);
 const supabaseDesktop: SupabaseDesktopApi = {
   getStartup: () => ipcRenderer.invoke('supabase:startup-get'),
   pollLiveScreen: () => ipcRenderer.invoke('supabase:live-screen-poll'),
+  prepareLifetimeScreen: (requestId) => ipcRenderer.invoke('supabase:live-screen-lifetime-prepare', requestId),
+  revokeLifetimeScreen: () => ipcRenderer.invoke('supabase:live-screen-lifetime-revoke'),
   respondToLiveScreen: (operation, id, answer) => ipcRenderer.invoke('supabase:live-screen-respond', operation, id, answer),
   clearLiveScreenIndicator: () => ipcRenderer.send('supabase:live-screen-clear'),
   setLiveScreenViewer: (active) => ipcRenderer.send('supabase:live-screen-viewer', active),

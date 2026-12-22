@@ -7,6 +7,7 @@ import {
   ipcMain,
   powerMonitor,
   safeStorage,
+  screen,
   session,
   shell,
 } from 'electron';
@@ -252,16 +253,37 @@ async function bootstrap(): Promise<void> {
     let sharingScreen = false;
     let viewerActive = false;
     let captureRequestId: string | undefined;
+    let captureDisplay: { id: string; label: string } | undefined;
+    let lifetimeRequestId: string | undefined;
+    let lifetimePermissionUntil = 0;
     let shiftRequesterId: string | undefined;
     let choosingScreen = false;
     let screenLocked = false;
     let sleeping = false;
     let captureGeneration = 0;
+    type LifetimeApproval = { adminId: string; adminEmail: string; display: { id: string; label: string } };
+    const blockedLifetimeFiles = new Set<string>();
+    let lifetimeWrite = Promise.resolve();
+    const lifetimeAvailable = process.platform === 'win32' && safeStorage.isEncryptionAvailable();
+    async function readLifetimeApproval(file: string | null) {
+      await lifetimeWrite;
+      return lifetimeAvailable && file && !blockedLifetimeFiles.has(file)
+        ? cryptoService.decryptSecretJson<LifetimeApproval>(file).catch(() => null)
+        : null;
+    }
+    function writeLifetimeApproval(action: () => Promise<void>) {
+      const write = lifetimeWrite.then(action);
+      lifetimeWrite = write.catch(() => undefined);
+      return write;
+    }
     function clearLiveScreen() {
       captureGeneration++;
       sharingScreen = false;
       viewerActive = false;
       captureRequestId = undefined;
+      captureDisplay = undefined;
+      lifetimeRequestId = undefined;
+      lifetimePermissionUntil = 0;
       shiftRequesterId = undefined;
       screenRequest = null;
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -283,10 +305,15 @@ async function bootstrap(): Promise<void> {
     ipcMain.handle('supabase:live-screen-poll', async (event) => {
       if (!isMainFrame(event) || screenLocked || sleeping) return { request: null };
       const generation = captureGeneration;
-      const inbox = await monitor.liveScreen('poll');
+      const file = monitor.lifetimeScreenFile();
+      const [inbox, lifetime] = await Promise.all([
+        monitor.liveScreen('poll').catch(() => null),
+        readLifetimeApproval(file),
+      ]);
       if (generation !== captureGeneration) return { request: null };
-      screenRequest = inbox.request;
+      screenRequest = inbox?.request ?? null;
       if (screenRequest?.status === 'pending' && screenRequest.requester_id !== shiftRequesterId &&
+          (screenRequest.requester_id !== lifetime?.adminId || monitor.state().status !== 'monitoring') &&
           screenRequest.id !== announcedRequest && Notification.isSupported()) {
         announcedRequest = screenRequest.id;
         const notification = new Notification({
@@ -296,10 +323,44 @@ async function bootstrap(): Promise<void> {
         notification.on('click', showOrFocusWindow);
         notification.show();
       }
-      return inbox;
+      return {
+        ...inbox, request: screenRequest, unavailable: !inbox, lifetimeAvailable, lifetimeOnly: process.platform === 'win32',
+        lifetimeApproval: lifetime ? { adminId: lifetime.adminId, adminEmail: lifetime.adminEmail } : undefined,
+      };
+    });
+    ipcMain.handle('supabase:live-screen-lifetime-prepare', async (event, id: unknown) => {
+      const pending = screenRequest;
+      const generation = captureGeneration;
+      const file = monitor.lifetimeScreenFile();
+      if (!isMainFrame(event) || !pending || pending.id !== id || sharingScreen || choosingScreen ||
+          !canSelectScreen() || monitor.state().status !== 'monitoring') throw new Error('Lifetime approval is unavailable');
+      const lifetime = await readLifetimeApproval(file);
+      if (!lifetime || lifetime.adminId !== pending.requester_id) throw new Error('This admin has no lifetime approval');
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      const display = screen.getAllDisplays().find(item => String(item.id) === lifetime.display.id && item.label === lifetime.display.label);
+      const source = display && sources.find(item => item.display_id === lifetime.display.id);
+      if (!source) throw new Error('The approved display is unavailable');
+      if (generation !== captureGeneration || screenRequest?.id !== id || file !== monitor.lifetimeScreenFile() ||
+          sharingScreen || choosingScreen || !canSelectScreen() || monitor.state().status !== 'monitoring') {
+        throw new Error('Lifetime approval is unavailable');
+      }
+      sharingScreen = true;
+      lifetimeRequestId = pending.id;
+      lifetimePermissionUntil = Date.now() + 5000;
+      mainWindow?.webContents.setBackgroundThrottling(false);
+      return source.id;
+    });
+    ipcMain.handle('supabase:live-screen-lifetime-revoke', async (event) => {
+      const file = monitor.lifetimeScreenFile();
+      if (!isMainFrame(event) || !file) throw new Error('Lifetime approval is unavailable');
+      blockedLifetimeFiles.add(file);
+      stopLiveScreen();
+      await writeLifetimeApproval(() => cryptoService.deleteSecretFile(file));
+      blockedLifetimeFiles.delete(file);
     });
     ipcMain.handle('supabase:live-screen-respond', async (event, operation: unknown, id: unknown, answer: unknown) => {
-      const approving = operation === 'approve' || operation === 'approve_shift' || operation === 'approve_with_shift';
+      const approving = operation === 'approve' || operation === 'approve_shift' || operation === 'approve_with_shift' ||
+        operation === 'approve_lifetime' || operation === 'approve_with_lifetime';
       if (!isMainFrame(event) || typeof id !== 'string' || id.length !== 36 ||
           (!approving && operation !== 'decline' && operation !== 'end')) throw new Error('Invalid live screen response');
       if (!approving) {
@@ -309,12 +370,28 @@ async function bootstrap(): Promise<void> {
       const pending = screenRequest;
       const generation = captureGeneration;
       const duringShift = monitor.state().status === 'monitoring';
+      const file = monitor.lifetimeScreenFile();
+      const selectedDisplay = captureDisplay;
       const allowed = operation === 'approve_with_shift'
         ? duringShift && !!shiftRequesterId && pending?.requester_id === shiftRequesterId
-        : captureRequestId === id && (operation === 'approve' || duringShift);
+        : operation === 'approve_with_lifetime'
+          ? duringShift && lifetimeRequestId === id
+          : captureRequestId === id && (operation === 'approve' || duringShift);
       if (!allowed || !sharingScreen || !canSelectScreen() || pending?.id !== id ||
           typeof answer !== 'string' || answer.length > 12000) throw new Error('The live screen request has ended');
+      if (operation === 'approve_lifetime' && (!lifetimeAvailable || !file || !selectedDisplay ||
+          blockedLifetimeFiles.has(file) || !pending.requester_id)) throw new Error('Unable to save approval for this display');
       await monitor.liveScreen(operation, id, answer);
+      lifetimePermissionUntil = 0;
+      if (operation === 'approve_lifetime') {
+        if (generation !== captureGeneration || !file || !selectedDisplay || monitor.state().status !== 'monitoring') {
+          throw new Error('The live screen request has ended');
+        }
+        await writeLifetimeApproval(() => cryptoService.encryptSecretJson(file, {
+          adminId: pending.requester_id, adminEmail: pending.requester_email, display: selectedDisplay,
+        }));
+        lifetimeRequestId = generation === captureGeneration ? id : undefined;
+      }
       if (operation === 'approve_shift' && generation === captureGeneration && monitor.state().status === 'monitoring') {
         shiftRequesterId = pending.requester_id;
       }
@@ -322,7 +399,7 @@ async function bootstrap(): Promise<void> {
     ipcMain.on('supabase:live-screen-viewer', (event, active: unknown) => {
       if (!isMainFrame(event) || typeof active !== 'boolean' || !sharingScreen || viewerActive === active) return;
       viewerActive = active;
-      if (active && shiftRequesterId && Notification.isSupported()) {
+      if (active && (shiftRequesterId || lifetimeRequestId) && Notification.isSupported()) {
         const notification = new Notification({
           title: 'Live screen viewing started',
           body: `${screenRequest?.requester_email ?? 'Your approved admin'} is viewing your screen. Stop sharing from Sky Track or the tray.`,
@@ -334,9 +411,11 @@ async function bootstrap(): Promise<void> {
     ipcMain.on('supabase:live-screen-clear', (event) => {
       if (isMainFrame(event)) clearLiveScreen();
     });
+    const canCaptureLifetime = () => Date.now() < lifetimePermissionUntil && lifetimeRequestId === screenRequest?.id &&
+      canSelectScreen() && monitor.state().status === 'monitoring';
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
       callback(contents === mainWindow?.webContents && permission === 'display-capture' &&
-        details.isMainFrame && canSelectScreen() && !sharingScreen);
+        details.isMainFrame && ((!sharingScreen && canSelectScreen()) || canCaptureLifetime()));
     });
     session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
       contents === mainWindow?.webContents && permission === 'display-capture' &&
@@ -370,6 +449,8 @@ async function bootstrap(): Promise<void> {
               !canSelectScreen() || win.isDestroyed()) return callback({});
           sharingScreen = true;
           captureRequestId = pending?.id;
+          const identity = screen.getAllDisplays().find(item => String(item.id) === display.display_id && item.label);
+          captureDisplay = identity ? { id: display.display_id, label: identity.label } : undefined;
           win.webContents.setBackgroundThrottling(false);
           callback({ video: display });
         } catch {
@@ -478,10 +559,13 @@ async function bootstrap(): Promise<void> {
     trayManagerRef = tray;
     const trayTimer = setInterval(() => {
       const state = monitor.trayState();
-      if (shiftRequesterId && state.status !== 'monitoring') stopLiveScreen();
+      if ((shiftRequesterId || lifetimeRequestId) && state.status !== 'monitoring') stopLiveScreen();
       tray.update(state, sharingScreen ? (viewerActive ? 'live' : 'ready') : undefined);
     }, 1000);
     app.once('will-quit', () => clearInterval(trayTimer));
+    screen.on('display-removed', () => {
+      if (lifetimeRequestId) stopLiveScreen();
+    });
     powerMonitor.on('suspend', () => {
       sleeping = true;
       stopLiveScreen();
