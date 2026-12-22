@@ -10,6 +10,7 @@ export interface TrayActions {
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
+  onStopLiveScreen?: () => void;
   onQuit: () => void;
 }
 
@@ -36,7 +37,7 @@ export class TrayManager {
     this.update(initialState);
   }
 
-  update(state: MonitorRuntimeState): void {
+  update(state: MonitorRuntimeState, sharingScreen?: 'live' | 'ready'): void {
     if (!this.tray) return;
 
     let iconKey = 'tray-idle.png';
@@ -60,9 +61,15 @@ export class TrayManager {
       macTitle = '❚❚';
     }
 
-    if (iconKey !== this.lastIconKey) {
+    if (sharingScreen) {
+      iconKey = 'tray-monitoring.png';
+      statusLabel = sharingScreen === 'live' ? 'Sharing screen live' : 'Live screen access ready';
+      macTitle = sharingScreen === 'live' ? 'LIVE' : 'SHARE';
+    }
+    const appearance = `${iconKey}|${macTitle}`;
+    if (appearance !== this.lastIconKey) {
       this.tray.setImage(this.loadIcon(iconKey));
-      this.lastIconKey = iconKey;
+      this.lastIconKey = appearance;
       if (process.platform === 'darwin') {
         this.tray.setTitle(macTitle);
       }
@@ -76,7 +83,7 @@ export class TrayManager {
     }
 
     const minuteBucket = Math.floor(state.todayMonitoredSeconds / 60);
-    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}`;
+    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}|${sharingScreen}`;
     if (menuKey === this.lastMenuKey) {
       return;
     }
@@ -87,6 +94,7 @@ export class TrayManager {
       { label: `Today: ${duration}`, enabled: false },
       { type: 'separator' },
       { label: 'Open Dashboard', click: () => this.actions.onShowWindow() },
+      { label: 'Stop live screen access', visible: !!sharingScreen, click: () => this.actions.onStopLiveScreen?.() },
       { type: 'separator' },
       {
         label: 'Check In',

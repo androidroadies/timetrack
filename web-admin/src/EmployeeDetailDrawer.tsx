@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Activity as ActivityIcon, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
+import { AdminLiveScreen } from './AdminLiveScreen';
 import type { Activity, Device, GalleryResponse, Segment, Shot, User } from './api';
 
 type Props = {
@@ -9,6 +10,7 @@ type Props = {
   activities: Activity[];
   segments: Segment[];
   loadGallery?: (userId: string, date: string) => Promise<GalleryResponse>;
+  liveScreenCall: <T>(action: string, payload?: Record<string, unknown>) => Promise<T>;
   onClose: () => void;
 };
 
@@ -107,6 +109,7 @@ export function EmployeeDetailDrawer({
   activities,
   segments,
   loadGallery,
+  liveScreenCall,
   onClose,
 }: Props) {
   const [shots, setShots] = useState<Shot[]>([]);
@@ -322,6 +325,9 @@ export function EmployeeDetailDrawer({
 
         {/* Scrollable body */}
         <div className="emp-drawer-body">
+          {user.role === 'employee' && user.status === 'active' && (
+            <AdminLiveScreen employeeId={user.user_id} devices={userDevices} call={liveScreenCall} />
+          )}
           {/* Minute / Hourly Break Down */}
           <section className="emp-card">
             <div className="emp-card-head">

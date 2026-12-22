@@ -3,6 +3,7 @@ import skyTrackLogo from '../Group.svg';
 import { loginErrorMessage } from '@shared/loginError';
 import { ACTIVITY_REASON_MAX_LENGTH, CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
 import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
+import { EmployeeLiveScreen } from './EmployeeLiveScreen';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
 
@@ -118,6 +119,7 @@ export function SupabaseEmployeePage() {
           )}
         </div>
 
+        {state?.user && <EmployeeLiveScreen key={state.user.email} bridge={bridge} checkedIn={checkedIn} />}
         {error && (
           <p role="alert" className="mt-4 rounded-xl border border-red-900/70 bg-red-950/60 px-3.5 py-2.5 text-xs text-red-200">
             {state?.user ? error : loginErrorMessage(error)}

@@ -2304,6 +2304,7 @@ function App() {
         </div>
       )}
       <EmployeeDetailDrawer
+        liveScreenCall={call}
         user={panelUser}
         date={selectedOverviewDate}
         devices={devices}

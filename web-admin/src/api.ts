@@ -42,6 +42,7 @@ export async function api<T>(action: string, token?: string, data: Record<string
     headers: { 'Content-Type': 'application/json', apikey: key!, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     body: JSON.stringify({ ...data, action }),
     cache: 'no-store',
+    signal: action === 'live_screen' ? AbortSignal.timeout(10000) : undefined,
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(result.error ?? 'Request failed', response.status);

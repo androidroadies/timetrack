@@ -3158,3 +3158,10 @@ select option, .select option { background-color: var(--bg-elevated); color: var
   color: var(--muted, #64748b);
   white-space: nowrap;
 }
+
+.live-screen-video {
+  width: 100%;
+  max-height: 65vh;
+  object-fit: contain;
+  background: #000;
+}

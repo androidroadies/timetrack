@@ -2,6 +2,7 @@ import {
   BrowserWindow,
   Notification,
   app,
+  desktopCapturer,
   dialog,
   ipcMain,
   powerMonitor,
@@ -11,6 +12,7 @@ import {
 } from 'electron';
 import path from 'node:path';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
+import type { LiveScreenRequest } from '@shared/liveScreen';
 import { CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED } from '@shared/supabaseDesktop';
 import { AuthorizationService } from './auth/authorizationService';
 import { OAuthService } from './auth/oauthService';
@@ -245,7 +247,143 @@ async function bootstrap(): Promise<void> {
         throw new Error('Invalid credentials.');
       return monitor.login(email, password);
     });
-    ipcMain.handle('supabase:logout', () => monitor.logout());
+    let screenRequest: LiveScreenRequest | null = null;
+    let announcedRequest: string | undefined;
+    let sharingScreen = false;
+    let viewerActive = false;
+    let captureRequestId: string | undefined;
+    let shiftRequesterId: string | undefined;
+    let choosingScreen = false;
+    let screenLocked = false;
+    let sleeping = false;
+    let captureGeneration = 0;
+    function clearLiveScreen() {
+      captureGeneration++;
+      sharingScreen = false;
+      viewerActive = false;
+      captureRequestId = undefined;
+      shiftRequesterId = undefined;
+      screenRequest = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.setBackgroundThrottling(true);
+      }
+    }
+    function stopLiveScreen() {
+      clearLiveScreen();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('supabase:live-screen-stop');
+      }
+    }
+    function canSelectScreen() {
+      return screenRequest?.status === 'pending' && !!monitor.state().user && !screenLocked && !sleeping;
+    }
+    function isMainFrame(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
+      return !!event.senderFrame && event.senderFrame === mainWindow?.webContents.mainFrame;
+    }
+    ipcMain.handle('supabase:live-screen-poll', async (event) => {
+      if (!isMainFrame(event) || screenLocked || sleeping) return { request: null };
+      const generation = captureGeneration;
+      const inbox = await monitor.liveScreen('poll');
+      if (generation !== captureGeneration) return { request: null };
+      screenRequest = inbox.request;
+      if (screenRequest?.status === 'pending' && screenRequest.requester_id !== shiftRequesterId &&
+          screenRequest.id !== announcedRequest && Notification.isSupported()) {
+        announcedRequest = screenRequest.id;
+        const notification = new Notification({
+          title: 'Live screen request',
+          body: `${screenRequest.requester_email} is asking to view your screen. Open Sky Track to respond.`,
+        });
+        notification.on('click', showOrFocusWindow);
+        notification.show();
+      }
+      return inbox;
+    });
+    ipcMain.handle('supabase:live-screen-respond', async (event, operation: unknown, id: unknown, answer: unknown) => {
+      const approving = operation === 'approve' || operation === 'approve_shift' || operation === 'approve_with_shift';
+      if (!isMainFrame(event) || typeof id !== 'string' || id.length !== 36 ||
+          (!approving && operation !== 'decline' && operation !== 'end')) throw new Error('Invalid live screen response');
+      if (!approving) {
+        await monitor.liveScreen(operation as 'decline' | 'end', id);
+        return;
+      }
+      const pending = screenRequest;
+      const generation = captureGeneration;
+      const duringShift = monitor.state().status === 'monitoring';
+      const allowed = operation === 'approve_with_shift'
+        ? duringShift && !!shiftRequesterId && pending?.requester_id === shiftRequesterId
+        : captureRequestId === id && (operation === 'approve' || duringShift);
+      if (!allowed || !sharingScreen || !canSelectScreen() || pending?.id !== id ||
+          typeof answer !== 'string' || answer.length > 12000) throw new Error('The live screen request has ended');
+      await monitor.liveScreen(operation, id, answer);
+      if (operation === 'approve_shift' && generation === captureGeneration && monitor.state().status === 'monitoring') {
+        shiftRequesterId = pending.requester_id;
+      }
+    });
+    ipcMain.on('supabase:live-screen-viewer', (event, active: unknown) => {
+      if (!isMainFrame(event) || typeof active !== 'boolean' || !sharingScreen || viewerActive === active) return;
+      viewerActive = active;
+      if (active && shiftRequesterId && Notification.isSupported()) {
+        const notification = new Notification({
+          title: 'Live screen viewing started',
+          body: `${screenRequest?.requester_email ?? 'Your approved admin'} is viewing your screen. Stop sharing from Sky Track or the tray.`,
+        });
+        notification.on('click', showOrFocusWindow);
+        notification.show();
+      }
+    });
+    ipcMain.on('supabase:live-screen-clear', (event) => {
+      if (isMainFrame(event)) clearLiveScreen();
+    });
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(contents === mainWindow?.webContents && permission === 'display-capture' &&
+        details.isMainFrame && canSelectScreen() && !sharingScreen);
+    });
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
+      contents === mainWindow?.webContents && permission === 'display-capture' &&
+      details.isMainFrame && canSelectScreen(),
+    );
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      const win = mainWindow;
+      if (!win || !request.frame || request.frame !== win.webContents.mainFrame || !request.userGesture ||
+          request.audioRequested || !request.videoRequested || !canSelectScreen() || choosingScreen || sharingScreen) {
+        callback({});
+        return;
+      }
+      const generation = captureGeneration;
+      const pending = screenRequest;
+      choosingScreen = true;
+      void (async () => {
+        try {
+          const displays = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+          if (!displays.length || win.isDestroyed() || generation !== captureGeneration) return callback({});
+          const cancel = displays.length;
+          const { response } = await dialog.showMessageBox(win, {
+            title: 'Share your screen',
+            message: `Choose a display to share with ${pending?.requester_email}.`,
+            detail: 'Everything visible on the selected display can be seen. You can stop sharing from Sky Track or its tray menu.',
+            buttons: [...displays.map(source => `Share ${source.name}`), 'Cancel'],
+            defaultId: cancel,
+            cancelId: cancel,
+          });
+          const display = displays[response];
+          if (!display || generation !== captureGeneration || pending?.id !== screenRequest?.id ||
+              !canSelectScreen() || win.isDestroyed()) return callback({});
+          sharingScreen = true;
+          captureRequestId = pending?.id;
+          win.webContents.setBackgroundThrottling(false);
+          callback({ video: display });
+        } catch {
+          clearLiveScreen();
+          callback({});
+        } finally {
+          choosingScreen = false;
+        }
+      })();
+    });
+    ipcMain.handle('supabase:logout', () => {
+      stopLiveScreen();
+      return monitor.logout();
+    });
     ipcMain.handle('supabase:browser-policy-apply', () => monitor.applyBrowserPolicyAsAdmin());
     ipcMain.handle('supabase:screen-permission', async () => {
       if (process.platform !== 'darwin') return;
@@ -257,6 +395,7 @@ async function bootstrap(): Promise<void> {
     ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown, reason: unknown) => {
       if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
         throw new Error('Invalid action.');
+      if (action === 'stop' || action === 'pause') stopLiveScreen();
       return monitor.control(action, consent === true, reason);
     });
     try {
@@ -296,7 +435,12 @@ async function bootstrap(): Promise<void> {
     ipcMain.handle('supabase:update-state', () => appUpdater?.getState() ?? fallbackUpdateState);
     ipcMain.handle('supabase:update-check', () => appUpdater?.checkForUpdates() ?? fallbackUpdateState);
     ipcMain.handle('supabase:update-apply', () => appUpdater?.applyUpdate() ?? fallbackUpdateState);
-    createWindow = () => createMainWindow(assetsDir, settingsStore, true);
+    createWindow = () => {
+      const win = createMainWindow(assetsDir, settingsStore, true);
+      win.webContents.on('render-process-gone', clearLiveScreen);
+      win.on('closed', clearLiveScreen);
+      return win;
+    };
     mainWindow = createWindow();
     if (app.isPackaged && appUpdater) {
       const updaterRef = appUpdater;
@@ -305,6 +449,7 @@ async function bootstrap(): Promise<void> {
       });
     }
     const controlFromTray = (action: 'start' | 'pause' | 'resume' | 'stop') => {
+      if (action === 'stop' || action === 'pause') stopLiveScreen();
       void monitor.control(action).catch((error: unknown) => {
         showOrFocusWindow();
         if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -326,14 +471,29 @@ async function bootstrap(): Promise<void> {
       onPause: () => controlFromTray('pause'),
       onResume: () => controlFromTray('resume'),
       onStop: () => controlFromTray('stop'),
+      onStopLiveScreen: stopLiveScreen,
       onQuit: () => app.quit(),
     });
     tray.init(monitor.trayState());
     trayManagerRef = tray;
-    const trayTimer = setInterval(() => tray.update(monitor.trayState()), 1000);
+    const trayTimer = setInterval(() => {
+      const state = monitor.trayState();
+      if (shiftRequesterId && state.status !== 'monitoring') stopLiveScreen();
+      tray.update(state, sharingScreen ? (viewerActive ? 'live' : 'ready') : undefined);
+    }, 1000);
     app.once('will-quit', () => clearInterval(trayTimer));
-    powerMonitor.on('suspend', () => void monitor.systemPause());
-    powerMonitor.on('lock-screen', () => void monitor.systemPause());
+    powerMonitor.on('suspend', () => {
+      sleeping = true;
+      stopLiveScreen();
+      void monitor.systemPause();
+    });
+    powerMonitor.on('resume', () => { sleeping = false; });
+    powerMonitor.on('lock-screen', () => {
+      screenLocked = true;
+      stopLiveScreen();
+      void monitor.systemPause();
+    });
+    powerMonitor.on('unlock-screen', () => { screenLocked = false; });
     app.on('activate', showOrFocusWindow);
     void startWindowsCheckInReminder(monitor, userDataDir).catch(error => {
       console.warn('Could not start the check-in reminder:', error);

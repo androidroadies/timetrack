@@ -33,13 +33,15 @@ function checked<T>(result: { data: T; error: unknown }): T {
   return result.data
 }
 type AuthUser = { user_id: string; email: string; role: string; status: string; organization_id: string | null }
-async function authenticate(req: Request, allowedRoles: string[] = ['admin', 'super_admin']): Promise<AuthUser> {
+async function authenticate(req: Request, allowedRoles: string[] = ['admin', 'super_admin']) {
   const token = req.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]
   if (!token) fail(401, 'Please sign in')
+  const sessionKey = await digest(token)
   const session = checked(await db.from('user_sessions')
-    .select('client_type,expires_at,revoked_at,user:approved_users!user_sessions_user_id_fkey(user_id,email,role,status,organization_id,org:organizations(status))')
-    .eq('token_hash', await digest(token)).maybeSingle().overrideTypes<{
+    .select('client_type,device_id,expires_at,revoked_at,user:approved_users!user_sessions_user_id_fkey(user_id,email,role,status,organization_id,org:organizations(status))')
+    .eq('token_hash', sessionKey).maybeSingle().overrideTypes<{
       client_type: string
+      device_id: string | null
       expires_at: string | null
       revoked_at: string | null
       user: (AuthUser & { org: { status: string } | null }) | null
@@ -56,7 +58,7 @@ async function authenticate(req: Request, allowedRoles: string[] = ['admin', 'su
     if (!org || org.status !== 'active') fail(403, 'Organization is inactive')
   }
   const { user_id, email, role, status, organization_id } = user
-  return { user_id, email, role, status, organization_id }
+  return { user_id, email, role, status, organization_id, sessionKey, deviceId: session.device_id }
 }
 async function adminAudit(entry: {
   actor_user_id: string; actor_email: string; actor_role: string;
@@ -85,6 +87,127 @@ function resolveOrgId(actor: AuthUser, requestedOrgId: unknown): string {
   }
   return actor.organization_id
 }
+type LiveScreenActor = Awaited<ReturnType<typeof authenticate>>
+
+function liveScreenIceServers() {
+  const configured = Deno.env.get('LIVE_SCREEN_ICE_SERVERS')
+  return configured ? JSON.parse(configured) : [{ urls: 'stun:stun.cloudflare.com:3478' }]
+}
+
+function liveScreenId(value: unknown) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+    fail(400, 'Invalid live screen request')
+  }
+  return value
+}
+
+function liveScreenSdp(value: unknown) {
+  if (typeof value !== 'string' || !value.startsWith('v=0\r\n') || value.length > 12000) {
+    fail(400, 'Invalid screen connection description')
+  }
+  return value
+}
+
+async function adminLiveScreen(admin: LiveScreenActor, orgId: string, body: Record<string, unknown>) {
+  const now = new Date().toISOString()
+  const viewerUntil = new Date(Date.now() + 20000).toISOString()
+  if (body.operation === 'request') {
+    const employeeId = stringField(body.employeeId, 'employee ID', 64)
+    const deviceId = stringField(body.deviceId, 'device ID', 64)
+    const offer = liveScreenSdp(body.offer)
+    const [employee, device] = await Promise.all([
+      db.from('approved_users').select('user_id').eq('organization_id', orgId)
+        .eq('user_id', employeeId).eq('role', 'employee').eq('status', 'active').maybeSingle(),
+      db.from('device_status').select('device_id').eq('organization_id', orgId)
+        .eq('user_id', employeeId).eq('device_id', deviceId).maybeSingle(),
+    ])
+    if (!checked(employee) || !checked(device)) fail(404, 'Employee device unavailable')
+    const expired = await db.from('live_screen_sessions').delete().eq('organization_id', orgId)
+      .eq('employee_id', employeeId).eq('device_id', deviceId)
+      .or(`expires_at.lte.${now},viewer_until.lte.${now}`)
+    checked(expired)
+    const result = await db.from('live_screen_sessions').insert({
+      organization_id: orgId, employee_id: employeeId, device_id: deviceId,
+      admin_session: admin.sessionKey, requester_email: admin.email, offer, viewer_until: viewerUntil,
+    }).select('id').single()
+    if (result.error?.code === '23505') fail(409, 'This device already has a live screen request')
+    const row = checked(result)
+    await adminAudit({
+      actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+      organization_id: orgId, action: 'live_screen_requested', target_id: employeeId,
+      metadata: { device_id: deviceId, request_id: row!.id },
+    })
+    return { id: row!.id }
+  }
+  if (body.operation === 'ice') return { iceServers: liveScreenIceServers() }
+  const id = liveScreenId(body.id)
+  const owned = () => db.from('live_screen_sessions').update(body.operation === 'end'
+    ? { status: 'ended', offer: null, answer: null }
+    : { viewer_until: viewerUntil })
+    .eq('organization_id', orgId).eq('admin_session', admin.sessionKey).eq('id', id)
+  if (body.operation === 'end') {
+    checked(await owned().in('status', ['pending', 'approved']))
+    return { status: 'ended' }
+  }
+  if (body.operation !== 'poll') fail(400, 'Unknown live screen operation')
+  const active = checked(await owned().in('status', ['pending', 'approved'])
+    .gt('expires_at', now).gt('viewer_until', now).select('status,answer').maybeSingle())
+  if (active) return active
+  const declined = checked(await db.from('live_screen_sessions').select('id').eq('organization_id', orgId)
+    .eq('admin_session', admin.sessionKey).eq('id', id).eq('status', 'declined').maybeSingle())
+  return { status: declined ? 'declined' : 'ended' }
+}
+
+async function desktopLiveScreen(user: LiveScreenActor, orgId: string, body: Record<string, unknown>) {
+  const now = new Date().toISOString()
+  const deviceId = stringField(body.deviceId, 'device ID', 64)
+  if (!user.deviceId) {
+    // Existing persistent desktop sessions predate device binding.
+    const binding = checked(await db.from('user_sessions').update({ device_id: deviceId })
+      .eq('token_hash', user.sessionKey).is('device_id', null).select('device_id').maybeSingle())
+    if (!binding) return { request: null }
+  } else if (user.deviceId !== deviceId) {
+    fail(409, 'Live screen session belongs to a different device')
+  }
+  const scope = { organization_id: orgId, employee_id: user.user_id, device_id: deviceId }
+  if (body.operation === 'poll') {
+    const row = checked(await db.from('live_screen_sessions').select('id,status,requester_email,offer,admin:user_sessions!live_screen_sessions_admin_session_fkey(user_id)')
+      .match(scope).gt('expires_at', now).gt('viewer_until', now)
+      .or(`status.eq.pending,and(status.eq.approved,employee_session.eq.${user.sessionKey})`).maybeSingle()
+      .overrideTypes<{ id: string; status: string; requester_email: string; offer: string | null; admin: { user_id: string } | null }, { merge: false }>())
+    if (!row?.admin) return { request: null }
+    const request = { id: row.id, status: row.status, requester_email: row.requester_email, requester_id: row.admin.user_id, offer: row.offer }
+    return { request, ...(row.status === 'pending' ? { iceServers: liveScreenIceServers() } : {}) }
+  }
+  const id = liveScreenId(body.id)
+  if (body.operation === 'end') {
+    checked(await db.from('live_screen_sessions').update({ status: 'ended', offer: null, answer: null })
+      .match(scope).eq('id', id).eq('employee_session', user.sessionKey).eq('status', 'approved'))
+    return { status: 'ended' }
+  }
+  const approvalDetails: Record<string, string> = {
+    approve: 'Approved this live screen request',
+    approve_shift: 'Approved live screen requests for this shift',
+    approve_with_shift: 'Used existing shift approval for live screen viewing',
+    decline: 'Declined this live screen request',
+  }
+  if (typeof body.operation !== 'string' || !Object.hasOwn(approvalDetails, body.operation)) fail(400, 'Unknown live screen operation')
+  const status = body.operation === 'decline' ? 'declined' : 'approved'
+  const row = checked(await db.from('live_screen_sessions').update({
+    status, offer: null, answer: status === 'approved' ? liveScreenSdp(body.answer) : null,
+    employee_session: user.sessionKey,
+    expires_at: new Date(Date.now() + (status === 'approved' ? 15 * 60000 : 20000)).toISOString(),
+  }).match(scope).eq('id', id).eq('status', 'pending').gt('expires_at', now).gt('viewer_until', now)
+    .select('id').maybeSingle())
+  if (!row) fail(409, 'The live screen request has ended')
+  await employeeAudit({
+    user_id: user.user_id, organization_id: orgId, device_id: deviceId,
+    action: status === 'approved' ? 'live_screen_approved' : 'live_screen_declined',
+    details: approvalDetails[body.operation],
+  })
+  return { status }
+}
+
 function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }, pauseReason: string | null) {
   if (segment.reason === 'day_rollover') return null
   if (segment.type === 'idle') return { action: 'idle_started', details: 'No mouse/keyboard activity' }
@@ -222,6 +345,7 @@ async function handle(req: Request) {
     checked(await db.from('user_sessions').insert({
       user_id: user.user_id, organization_id: user.organization_id,
       token_hash: await digest(token), client_type: action === 'login' ? 'web' : 'desktop', expires_at: expires,
+      device_id: action === 'desktop_login' && typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : null,
     }))
     if (user.role === 'employee') {
       checked(await db.from('approved_users').update({ last_login_at: new Date().toISOString() }).eq('user_id', user.user_id))
@@ -289,6 +413,7 @@ async function handle(req: Request) {
   if (typeof action === 'string' && action.startsWith('desktop_')) {
     const user = await authenticate(req, ['employee'])
     const orgId = user.organization_id!
+    if (action === 'desktop_live_screen') return desktopLiveScreen(user, orgId, body)
     if (action === 'desktop_logout') {
       const token = req.headers.get('authorization')!.slice(7)
       checked(await db.from('user_sessions').update({ revoked_at: new Date().toISOString() }).eq('token_hash', await digest(token)))
@@ -722,6 +847,7 @@ async function handle(req: Request) {
 
   // --- Organization-Scoped Admin Actions ---
   const orgId = resolveOrgId(admin, body.organizationId)
+  if (action === 'live_screen') return adminLiveScreen(admin, orgId, body)
 
   if (action === 'dashboard') {
     const settings = checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single())

@@ -46,6 +46,11 @@ export type SupabaseDesktopState = {
   checkoutReasonRequired: boolean;
 };
 export type SupabaseDesktopApi = {
+  pollLiveScreen(): Promise<import('./liveScreen').LiveScreenInbox>;
+  respondToLiveScreen(operation: Exclude<import('./liveScreen').LiveScreenOperation, 'poll'>, id: string, answer?: string): Promise<void>;
+  setLiveScreenViewer(active: boolean): void;
+  clearLiveScreenIndicator(): void;
+  onStopLiveScreen(listener: () => void): () => void;
   getStartup(): Promise<{ enabled: boolean; supported: boolean }>;
   setStartup(enabled: boolean): Promise<{ enabled: boolean; supported: boolean }>;
   state(): Promise<SupabaseDesktopState>;

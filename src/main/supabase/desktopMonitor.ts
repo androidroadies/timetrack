@@ -4,6 +4,7 @@ import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
 import { getLocalDateParts, isWithinWorkingSchedule, startOfLocalDay } from '@shared/time';
 import { ACTIVITY_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
 import type { SupabaseDesktopState } from '@shared/supabaseDesktop';
+import type { LiveScreenInbox, LiveScreenOperation } from '@shared/liveScreen';
 import type { DailyActivityRecord, GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
 import { ActivityStore } from '../storage/activityStore';
 import { OfflineQueueService } from '../storage/offlineQueue';
@@ -73,7 +74,8 @@ export class SupabaseDesktopMonitor {
     const response = await fetch(url + '/functions/v1/admin-api', {
       method: 'POST', headers: { 'Content-Type': 'application/json', apikey: key,
         ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-      body: JSON.stringify({ ...payload, action }), signal: AbortSignal.timeout(action === 'desktop_settings' ? 10000 : 60000),
+      body: JSON.stringify({ ...payload, action }), signal: AbortSignal.timeout(
+        action === 'desktop_live_screen' ? 8000 : action === 'desktop_settings' ? 10000 : 60000),
     });
     const result = await response.json() as T & { error?: string };
     if (!response.ok) {
@@ -85,6 +87,13 @@ export class SupabaseDesktopMonitor {
     }
     return result;
   }
+  async liveScreen(operation: LiveScreenOperation, id?: string, answer?: string) {
+    if (!this.session || this.accessRevoked) return { request: null };
+    return this.request<LiveScreenInbox>('desktop_live_screen', {
+      operation, id, answer, deviceId: this.deps.device.device_id,
+    });
+  }
+
   async login(email: string, password: string) {
     if (this.session) throw new Error('Sign out first.');
     const session = await this.request<DesktopSession>('desktop_login', {

@@ -117,6 +117,31 @@ The static site is public. Data access requires an active admin session.
 The browser stores its session in session storage until sign-out or expiry.
 Avoid placing sensitive data or privileged keys in the repository.
 
+## Live screen viewing
+
+Apply the live screen migration, deploy the updated `admin-api` function, and
+publish the updated admin website and Electron app. In the employee detail
+panel, choose a device under **Live screen** and select **Open live view**.
+The employee can choose **Approve once** or, while checked in, **Approve for
+this shift**, then select a display. Shift approval lets the same admin reopen
+the selected display without another prompt. Sky Track holds the selected
+capture open and disables its video track between viewers. The employee can
+revoke approval from the dashboard or the tray. Approval also ends on pause,
+checkout, sign-out, lock, sleep, app exit, or loss of contact with the server.
+Requests expire after two minutes and individual views last up to 15 minutes.
+
+WebRTC sends video between the two clients, directly or through a TURN relay.
+The app carries no audio and saves no recording. Everything visible on the
+selected display can be shared, including windows excluded from periodic
+screenshots.
+
+The default ICE configuration uses Cloudflare STUN. If users cannot connect
+from separate networks, set the `LIVE_SCREEN_ICE_SERVERS` Edge Function secret
+to a JSON array of WebRTC ICE server objects. For TURN, provide a
+`urls` field with one or more TURN URLs and the relay's `username` and
+`credential`. The API sends this configuration to the authenticated
+participants, so use credentials scoped to the relay's client access.
+
 ## 4. Configure employee desktops
 
 For development, add these values to the local, ignored `.env` file.
