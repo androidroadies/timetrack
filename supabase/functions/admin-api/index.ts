@@ -1080,12 +1080,14 @@ async function handle(req: Request) {
       appRows = checked(await appQuery.order('window_start', { ascending: false }).limit(200)) ?? []
     }
 
+    const seen = new Set<string>()
     const alerts = [
       ...usbRows.map(row => {
         const emp = userMap.get(row.user_id)
         const label = row.volume_label || row.device_name || 'USB Drive'
         const parts = [row.drive_letter ? `Drive ${row.drive_letter}` : '', row.device_name && row.device_name !== label ? row.device_name : '', row.serial_number ? `SN: ${row.serial_number}` : ''].filter(Boolean)
         return {
+          dedupeKey: `${row.user_id}:usb:${(row.serial_number || row.device_id || row.device_name || label).toLowerCase()}`,
           id: `usb_${row.id}`,
           type: 'usb_connected' as const,
           timestamp: row.timestamp,
@@ -1107,6 +1109,7 @@ async function handle(req: Request) {
           host = new URL(row.url!.startsWith('http') ? row.url! : `https://${row.url}`).hostname.replace(/^www\./, '')
         } catch { /* keep raw url */ }
         return {
+          dedupeKey: `${row.user_id}:web:${host.toLowerCase()}`,
           id: `web_${row.id}`,
           type: 'new_website' as const,
           timestamp: row.window_start || row.created_at,
@@ -1121,7 +1124,15 @@ async function handle(req: Request) {
           deviceName: null as string | null,
         }
       }),
-    ].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, 300)
+    ]
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .filter(item => {
+        if (seen.has(item.dedupeKey)) return false
+        seen.add(item.dedupeKey)
+        return true
+      })
+      .map(({ dedupeKey: _dedupeKey, ...rest }) => rest)
+      .slice(0, 300)
 
     return { alerts }
   }
