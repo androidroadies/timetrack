@@ -92,6 +92,7 @@ export type Activity = {
 };
 
 export type Settings = {
+  organization_id: string;
   screenshot_interval_seconds: number;
   screenshot_quality: number;
   screenshot_max_width: number;

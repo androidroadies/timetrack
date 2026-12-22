@@ -4,6 +4,7 @@ import { EmployeeDetailDrawer } from './EmployeeDetailDrawer';
 import { ReportPage } from './ReportPage';
 import { SuperAdminPage } from './SuperAdminPage';
 import { TimelinePage } from './TimelinePage';
+import { macWebsiteBlockProfile } from './macWebsiteBlockProfile';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -588,6 +589,22 @@ function App() {
       await call('save_settings', { settings });
       await refresh();
       setNotice('Workspace settings updated.');
+    });
+  }
+
+  async function downloadMacWebsiteBlockProfile() {
+    await run(async () => {
+      const { settings } = await call<{ settings: Dashboard['settings'] }>('settings');
+      if (!settings.blocked_urls) throw new Error('The workspace blocklist is unavailable.');
+      const profile = await macWebsiteBlockProfile(settings.organization_id, settings.blocked_urls);
+      const url = URL.createObjectURL(new Blob([profile], { type: 'application/x-apple-aspen-config' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'sky-track-website-blocking.mobileconfig';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
   }
 
@@ -1904,7 +1921,7 @@ function App() {
                   <section className="settings-card full-span">
                     <div className="settings-card-head">
                       <h2>Website blocking</h2>
-                      <p>Applies to Chrome, Edge, and Firefox on Windows after Sky Track syncs. Firefox may need a restart.</p>
+                      <p>Windows applies the saved rules to Chrome, Edge, and Firefox after Sky Track syncs. Firefox may need a restart.</p>
                     </div>
                     <label className="field">
                       <span className="field-label">Blocked sites</span>
@@ -1920,6 +1937,15 @@ function App() {
                         Enter up to 40 lines. A domain includes its subdomains. An HTTP(S) URL blocks the matching path prefix on that host.
                       </span>
                     </label>
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void downloadMacWebsiteBlockProfile()}>
+                      <Download size={15} />
+                      Download macOS profile
+                    </button>
+                    <p className="field-hint">
+                      Deploy the profile to managed Macs on macOS 15.2 or later for Chrome, Edge, Firefox, and Safari.
+                      Save your changes before downloading and redeploy the profile after edits. Safari’s filter can also block adult content.
+                      For Safari, add non-www subdomains as separate entries. If Macs already have an Apple web filter profile, combine the rules in MDM.
+                    </p>
                   </section>
                 )}
 
