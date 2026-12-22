@@ -1,4 +1,5 @@
 import { auditDevice, auditDeviceKey, filterAuditLogs, formatActionLabel } from './audit';
+import { AlertsPage } from './AlertsPage';
 import { DailyOverview } from './DailyOverview';
 import { DevicesPage } from './DevicesPage';
 import { EmployeeDetailDrawer } from './EmployeeDetailDrawer';
@@ -15,6 +16,7 @@ import {
   Activity as ActivityIcon,
   AlertCircle,
   ArrowRight,
+  Bell,
   Camera,
   CheckCircle2,
   ChevronLeft,
@@ -60,7 +62,7 @@ import {
 import skyTrackLogo from './logo.svg';
 import './style.css';
 
-type Tab = 'Overview' | 'Employees' | 'Devices' | 'Timeline' | 'Gallery' | 'Reports' | 'Settings' | 'Audit log';
+type Tab = 'Overview' | 'Employees' | 'Devices' | 'Timeline' | 'Gallery' | 'Reports' | 'Alerts' | 'Settings' | 'Audit log';
 type Theme = 'dark' | 'light';
 
 const THEME_KEY = 'skytrack.admin.theme';
@@ -97,6 +99,7 @@ const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Timeline', label: 'Timeline', icon: Clock },
   { id: 'Gallery', label: 'Gallery', icon: Images },
   { id: 'Reports', label: 'Reports', icon: FileText },
+  { id: 'Alerts', label: 'Alerts', icon: Bell },
   { id: 'Settings', label: 'Settings', icon: SettingsIcon },
   { id: 'Audit log', label: 'Employee audit', icon: FileText },
 ];
@@ -1474,6 +1477,7 @@ function App() {
           {data && tab === 'Reports' && <ReportPage today={today} users={users}
             load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
             onSelectEmployee={openEmployee} />}
+          {data && tab === 'Alerts' && <AlertsPage users={users} today={today} call={call} />}
 
           {data && tab === 'Employees' && (
             <section className="panel">

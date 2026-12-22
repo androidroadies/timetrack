@@ -1039,6 +1039,92 @@ async function handle(req: Request) {
     }
     return { logs: checked(await query.order('timestamp', { ascending: false }).limit(500)) }
   }
+  if (action === 'alerts') {
+    const userId = body.userId ? stringField(body.userId, 'user', 128) : undefined
+    const date = body.date ? dateField(body.date) : undefined
+    const orgUsers = checked(
+      await db.from('approved_users').select('user_id,name,email').eq('organization_id', orgId),
+    ) ?? []
+    const userMap = new Map(orgUsers.map(u => [u.user_id, u]))
+    const orgUserIds = userId ? (userMap.has(userId) ? [userId] : []) : orgUsers.map(u => u.user_id)
+
+    let usbQuery = db.from('usb_events')
+      .select('id,timestamp,user_id,device_id,device_name,drive_letter,volume_label,serial_number')
+      .eq('organization_id', orgId)
+      .eq('event_type', 'connected')
+    if (userId) usbQuery = usbQuery.eq('user_id', userId)
+    if (date) {
+      usbQuery = usbQuery.gte('timestamp', `${date}T00:00:00.000Z`).lte('timestamp', `${date}T23:59:59.999Z`)
+    }
+
+    const usbRows = checked(await usbQuery.order('timestamp', { ascending: false }).limit(200)) ?? []
+
+    let appRows: Array<{
+      id: string
+      user_id: string
+      device_id: string
+      local_date: string
+      window_start: string
+      app_name: string
+      window_title: string | null
+      url: string | null
+      created_at: string
+    }> = []
+    if (orgUserIds.length > 0) {
+      let appQuery = db.from('application_logs')
+        .select('id,user_id,device_id,local_date,window_start,app_name,window_title,url,created_at')
+        .in('user_id', orgUserIds)
+        .not('url', 'is', null)
+        .neq('url', '')
+      if (date) appQuery = appQuery.eq('local_date', date)
+      appRows = checked(await appQuery.order('window_start', { ascending: false }).limit(200)) ?? []
+    }
+
+    const alerts = [
+      ...usbRows.map(row => {
+        const emp = userMap.get(row.user_id)
+        const label = row.volume_label || row.device_name || 'USB Drive'
+        const parts = [row.drive_letter ? `Drive ${row.drive_letter}` : '', row.device_name && row.device_name !== label ? row.device_name : '', row.serial_number ? `SN: ${row.serial_number}` : ''].filter(Boolean)
+        return {
+          id: `usb_${row.id}`,
+          type: 'usb_connected' as const,
+          timestamp: row.timestamp,
+          userId: row.user_id,
+          employeeName: emp?.name || row.user_id,
+          employeeEmail: emp?.email || '',
+          title: `USB Connected: ${label}`,
+          detail: parts.join(' • ') || 'USB storage device connected',
+          appName: null as string | null,
+          url: null as string | null,
+          driveLetter: row.drive_letter,
+          deviceName: row.device_name,
+        }
+      }),
+      ...appRows.map(row => {
+        const emp = userMap.get(row.user_id)
+        let host = row.url || ''
+        try {
+          host = new URL(row.url!.startsWith('http') ? row.url! : `https://${row.url}`).hostname.replace(/^www\./, '')
+        } catch { /* keep raw url */ }
+        return {
+          id: `web_${row.id}`,
+          type: 'new_website' as const,
+          timestamp: row.window_start || row.created_at,
+          userId: row.user_id,
+          employeeName: emp?.name || row.user_id,
+          employeeEmail: emp?.email || '',
+          title: `Website Opened: ${host}`,
+          detail: row.window_title ? `${row.app_name} — ${row.window_title}` : row.app_name,
+          appName: row.app_name,
+          url: row.url,
+          driveLetter: null as string | null,
+          deviceName: null as string | null,
+        }
+      }),
+    ].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, 300)
+
+    return { alerts }
+  }
   fail(400, 'Unknown action')
 }
 
