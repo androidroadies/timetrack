@@ -3721,4 +3721,12 @@ select option, .select option { background-color: var(--bg-elevated); color: var
 .gallery-main {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gallery-main .gallery-filters,
+.gallery-main .summary-strip {
+  margin: 0;
 }
