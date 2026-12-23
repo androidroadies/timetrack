@@ -1785,6 +1785,20 @@ td.actions-col {
   z-index: 50;
 }
 
+dialog.overlay {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: none;
+  color: inherit;
+}
+
+dialog.overlay::backdrop {
+  background: transparent;
+}
+
 .dialog {
   width: 100%;
   max-width: 460px;

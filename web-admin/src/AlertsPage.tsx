@@ -150,7 +150,8 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
             />
 
             <select
-              className="select w-auto min-w-[160px]"
+              className="select"
+              style={{ width: 'auto', minWidth: 160 }}
               value={userFilter}
               onChange={(e) => setUserFilter(e.target.value)}
               aria-label="Filter by employee"
@@ -165,7 +166,8 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
 
             <input
               type="date"
-              className="input w-auto"
+              className="input"
+              style={{ width: 'auto' }}
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
               aria-label="Filter by date"

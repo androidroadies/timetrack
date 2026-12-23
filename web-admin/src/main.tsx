@@ -509,6 +509,15 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   const [logs, setLogs] = useState<Log[]>([]);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const lightboxDialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = lightboxDialogRef.current;
+    if (previewIndex === null || !dialog) return;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, [previewIndex]);
   const [lightboxUserId, setLightboxUserId] = useState<string | null>(null);
   const [appDownload, setAppDownload] = useState<{ url: string; version: string | null; armUrl: string | null; intelUrl: string | null }>({
     url: LATEST_RELEASE_PAGE,
@@ -2623,12 +2632,15 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
       )}
 
       {previewShot && previewIndex !== null && (
-        <div className="overlay" onClick={() => setPreviewIndex(null)}>
+        <dialog
+          ref={lightboxDialogRef}
+          className="overlay"
+          aria-label="Screenshot preview"
+          onCancel={e => { e.preventDefault(); setPreviewIndex(null); }}
+          onClick={e => { if (e.target === e.currentTarget) setPreviewIndex(null); }}
+        >
           <section
             className="lightbox"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Screenshot preview"
             onClick={e => e.stopPropagation()}
           >
             <div className="dialog-head">
@@ -2854,7 +2866,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               </div>
             </div>
           </section>
-        </div>
+        </dialog>
       )}
       {panelUser && data && (
         <EmployeeDetailDrawer
