@@ -49,10 +49,10 @@ async function authenticate(req: Request, allowedRoles: string[] = ['admin', 'su
     }, { merge: false }>())
   if (!session || session.revoked_at ||
     (session.expires_at !== null && !(Date.parse(session.expires_at) > Date.now()))) fail(401, 'Session expired')
-  const expectedClient = allowedRoles.includes('employee') ? 'desktop' : 'web'
-  if (session.client_type !== expectedClient) fail(403, 'Access denied')
   const user = session.user
   if (!user || user.status !== 'active' || !allowedRoles.includes(user.role)) fail(403, 'Access denied')
+  const expectedClient = user.role === 'employee' ? 'desktop' : 'web'
+  if (session.client_type !== expectedClient) fail(403, 'Access denied')
   if (user.role !== 'super_admin') {
     if (!user.organization_id) fail(403, 'No organization assigned')
     const org = user.org
