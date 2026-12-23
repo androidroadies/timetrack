@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Download, Printer, RotateCcw } from 'lucide-react';
 import { api } from '../api';
-import { AlertBanner, Badge, Modal, Pagination, PanelHeader, SearchInput, StatCard } from '../components';
+import { useTablePage } from '../../../src/shared/TableFrame';
+import { AlertBanner, Badge, EmptyState, LoadingState, Modal, Pagination, PanelHeader, SearchInput, SegmentedControl, StatCard } from '../components';
 import { exportToCsv, exportToExcel, printReport } from './exportUtils';
 
 interface DailyRow {
@@ -41,7 +42,37 @@ interface DailySummary {
 interface Props {
   token: string;
   organizationId?: string | null;
-  initialView?: 'daily' | 'monthly' | 'checkin';
+  timezone: string;
+  initialView?: 'daily' | 'monthly' | 'checkin' | 'overtime';
+}
+
+interface MonthlyData {
+  daysInMonth: number;
+  weeklyOffs: string[];
+  employees: Array<{ user_id: string; name: string }>;
+  records: Array<{ user_id: string; attendance_date: string; status: string; check_in_at: string | null; check_out_at: string | null }>;
+  holidays: Array<{ holiday_date: string; name: string }>;
+  leaves: Array<{ user_id: string; from_date: string; to_date: string; is_half_day: boolean }>;
+}
+
+const MONTHLY_STATUS = {
+  P: 'Present',
+  A: 'Absent',
+  HD: 'Half Day',
+  L: 'Approved Leave',
+  WO: 'Weekly Off',
+  H: 'Holiday',
+  MC: 'Missing Check-Out',
+  '—': 'No Record',
+};
+const RECORD_STATUS: Partial<Record<string, keyof typeof MONTHLY_STATUS>> = {
+  present: 'P', absent: 'A', half_day: 'HD', leave: 'L', missing_checkout: 'MC',
+};
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+function attendanceDate(timezone: string) {
+  const parts = new Intl.DateTimeFormat('en', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts();
+  return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value).join('-');
 }
 
 function fmtMins(m: number) {
@@ -49,103 +80,127 @@ function fmtMins(m: number) {
   return `${Math.floor(safe / 60)}h ${String(safe % 60).padStart(2, '0')}m`;
 }
 
-function fmtTime(iso: string | null) {
+function fmtTime(iso: string | null, timezone: string) {
   if (!iso) return '—';
-  return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' }).format(new Date(iso));
+  return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: timezone }).format(new Date(iso));
 }
 
-export function AttendanceReportsPage({ token, organizationId, initialView = 'daily' }: Props) {
-  const [view, setView] = useState<'daily' | 'monthly' | 'checkin'>(initialView);
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [year, setYear] = useState(new Date().getFullYear());
-  const [month, setMonth] = useState(new Date().getMonth() + 1);
+export function AttendanceReportsPage({ token, organizationId, timezone, initialView = 'daily' }: Props) {
+  const today = attendanceDate(timezone);
+  const [view, setView] = useState<NonNullable<Props['initialView']>>(initialView);
+  const [date, setDate] = useState(today);
+  const [year, setYear] = useState(today.slice(0, 4));
+  const [month, setMonth] = useState(today.slice(5, 7));
+  const period = `${year}-${month}`;
   const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [page, setPage] = useState(1);
-  const pageSize = 20;
 
   const [dailySummary, setDailySummary] = useState<DailySummary | null>(null);
   const [dailyRows, setDailyRows] = useState<DailyRow[]>([]);
-  const [monthlyData, setMonthlyData] = useState<{
-    daysInMonth: number;
-    weeklyOffs: string[];
-    employees: Array<{ user_id: string; name: string; email: string; department?: string }>;
-    records: Array<Record<string, unknown>>;
-    holidays: Array<{ holiday_date: string; name: string }>;
-    leaves: Array<{ user_id: string; from_date: string; to_date: string; is_half_day: boolean }>;
-  } | null>(null);
+  const [monthlyData, setMonthlyData] = useState<MonthlyData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [refresh, setRefresh] = useState(0);
 
-  // Manual override modal
   const [overrideRow, setOverrideRow] = useState<DailyRow | null>(null);
   const [overrideStatus, setOverrideStatus] = useState('present');
   const [overrideReason, setOverrideReason] = useState('');
+  const [overrideError, setOverrideError] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  async function loadDaily() {
-    setError('');
-    try {
-      const res = await api<{ summary: DailySummary; rows: DailyRow[] }>('daily_attendance_report', token, {
-        organization_id: organizationId,
-        date,
-      });
-      setDailySummary(res.summary);
-      setDailyRows(res.rows);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load daily attendance');
-    }
-  }
-
-  async function loadMonthly() {
-    setError('');
-    try {
-      const res = await api<NonNullable<typeof monthlyData>>('monthly_attendance_report', token, {
-        organization_id: organizationId,
-        year,
-        month,
-      });
-      setMonthlyData(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load monthly attendance');
-    }
-  }
-
+  const monthly = view === 'monthly';
+  const dayOrPeriod = monthly ? period : date;
   useEffect(() => {
-    if (view === 'daily') void loadDaily();
-    else void loadMonthly();
-  }, [view, date, year, month, token, organizationId]);
+    let active = true;
+    setLoading(true);
+    setError('');
+    setDailySummary(null);
+    setDailyRows([]);
+    setMonthlyData(null);
+    if ((monthly && !/^\d{4}-\d{2}$/.test(dayOrPeriod)) || !dayOrPeriod) {
+      setLoading(false);
+      return;
+    }
+    async function load() {
+      try {
+        if (monthly) {
+          const [year, month] = dayOrPeriod.split('-').map(Number);
+          const result = await api<MonthlyData>('monthly_attendance_report', token, { organization_id: organizationId, year, month });
+          if (active) setMonthlyData(result);
+        } else {
+          const result = await api<{ summary: DailySummary; rows: DailyRow[] }>('daily_attendance_report', token, { organization_id: organizationId, date: dayOrPeriod });
+          if (active) {
+            setDailySummary(result.summary);
+            setDailyRows(result.rows);
+          }
+        }
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : 'Failed to load attendance');
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [monthly, dayOrPeriod, refresh, token, organizationId]);
 
   const filteredDaily = useMemo(() => {
     return dailyRows.filter(r => {
+      if (view === 'overtime' && r.overtime_minutes <= 0) return false;
       if (search && !r.name.toLowerCase().includes(search.toLowerCase()) && !r.email.toLowerCase().includes(search.toLowerCase())) return false;
-      if (deptFilter && r.department !== deptFilter) return false;
       if (statusFilter && r.status !== statusFilter) return false;
       return true;
     });
-  }, [dailyRows, search, deptFilter, statusFilter]);
-
-  const paginatedDaily = filteredDaily.slice((page - 1) * pageSize, page * pageSize);
+  }, [dailyRows, search, statusFilter, view]);
+  const dailyPage = useTablePage(filteredDaily, search, statusFilter, view, date);
+  const monthlyPage = useTablePage(monthlyData?.employees ?? [], period);
+  const calendar = useMemo(() => {
+    if (!monthlyData) return null;
+    const days = Array.from({ length: monthlyData.daysInMonth }, (_, index) => {
+      const number = index + 1;
+      const date = `${period}-${String(number).padStart(2, '0')}`;
+      const weeklyOff = monthlyData.weeklyOffs.includes(WEEKDAYS[new Date(date).getUTCDay()] ?? '');
+      return { number, date, weeklyOff };
+    });
+    const records = new Map(monthlyData.records.map(record => [JSON.stringify([record.user_id, record.attendance_date]), record]));
+    const holidays = new Set(monthlyData.holidays.map(holiday => holiday.holiday_date));
+    const leaves = new Map<string, MonthlyData['leaves']>();
+    for (const leave of monthlyData.leaves) {
+      const employeeLeaves = leaves.get(leave.user_id) ?? [];
+      employeeLeaves.push(leave);
+      leaves.set(leave.user_id, employeeLeaves);
+    }
+    return { days, records, holidays, leaves };
+  }, [monthlyData, period]);
 
   async function submitOverride(e: FormEvent) {
     e.preventDefault();
-    if (!overrideRow) return;
-    setError('');
+    if (!overrideRow || saving) return;
+    const reason = overrideReason.trim();
+    if (!reason) {
+      setOverrideError('Enter a reason for the attendance correction.');
+      return;
+    }
+    setOverrideError('');
     setSuccess('');
+    setSaving(true);
     try {
       await api('override_attendance', token, {
         organization_id: organizationId,
         user_id: overrideRow.user_id,
         attendance_date: date,
         status: overrideStatus,
-        reason: overrideReason,
+        reason,
       });
       setOverrideRow(null);
       setOverrideReason('');
       setSuccess('Attendance corrected and logged in audit trail.');
-      await loadDaily();
+      setRefresh(current => current + 1);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Override failed');
+      setOverrideError(e instanceof Error ? e.message : 'Override failed');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -155,8 +210,8 @@ export function AttendanceReportsPage({ token, organizationId, initialView = 'da
       r.name,
       r.department,
       r.shift_name,
-      fmtTime(r.check_in_at),
-      fmtTime(r.check_out_at),
+      fmtTime(r.check_in_at, timezone),
+      fmtTime(r.check_out_at, timezone),
       fmtMins(r.gross_minutes),
       fmtMins(r.total_break_minutes),
       fmtMins(r.net_minutes),
@@ -174,27 +229,24 @@ export function AttendanceReportsPage({ token, organizationId, initialView = 'da
         title="Attendance Reports"
         subtitle="Daily attendance, monthly attendance matrix, and check-in/check-out logs."
         actions={
-          <div className="flex flex-wrap gap-2">
-            {(['daily', 'monthly', 'checkin'] as const).map(v => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => setView(v)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize ${
-                  view === v ? 'bg-blue-600 text-white' : 'border border-slate-300 dark:border-slate-700'
-                }`}
-              >
-                {v === 'checkin' ? 'Check-In / Out' : `${v} Report`}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            ariaLabel="Attendance report view"
+            options={[
+              { value: 'daily', label: 'Daily Report' },
+              { value: 'monthly', label: 'Monthly Report' },
+              { value: 'checkin', label: 'Check-In / Out' },
+              { value: 'overtime', label: 'Overtime Report' },
+            ]}
+            value={view}
+            onChange={next => { setView(next); setSuccess(''); }}
+          />
         }
       />
 
       {error && <AlertBanner tone="error">{error}</AlertBanner>}
       {success && <AlertBanner tone="success">{success}</AlertBanner>}
 
-      {view === 'daily' && (
+      {view !== 'monthly' && (
         <>
           {dailySummary && (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -210,71 +262,77 @@ export function AttendanceReportsPage({ token, organizationId, initialView = 'da
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-            <input type="date" value={date} onChange={e => setDate(e.target.value)} className="rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
+          <div className="toolbar">
+            <input aria-label="Attendance date" type="date" value={date} onChange={e => setDate(e.target.value)} className="input toolbar-select" />
             <SearchInput value={search} onChange={setSearch} placeholder="Search employee..." />
-            <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950">
+            <select aria-label="Attendance status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="select toolbar-select">
               <option value="">All Statuses</option>
               <option value="present">Present</option>
               <option value="absent">Absent</option>
               <option value="leave">On Leave</option>
               <option value="missing_checkout">Missing Check-Out</option>
             </select>
-            <button type="button" onClick={() => { setSearch(''); setDeptFilter(''); setStatusFilter(''); }} className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs">
+            <button type="button" onClick={() => { setSearch(''); setStatusFilter(''); }} className="btn btn-secondary btn-sm">
               <RotateCcw size={13} /> Reset
             </button>
-            <div className="ml-auto flex gap-2">
-              <button type="button" onClick={() => handleExport('csv')} className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs"><Download size={13} /> CSV</button>
-              <button type="button" onClick={() => handleExport('excel')} className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs"><Download size={13} /> Excel</button>
-              <button type="button" onClick={printReport} className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs"><Printer size={13} /> Print / PDF</button>
+            <div className="ml-auto flex flex-wrap gap-2">
+              <button type="button" onClick={() => handleExport('csv')} className="btn btn-secondary btn-sm"><Download size={13} /> CSV</button>
+              <button type="button" onClick={() => handleExport('excel')} className="btn btn-secondary btn-sm"><Download size={13} /> Excel</button>
+              <button type="button" onClick={printReport} className="btn btn-secondary btn-sm"><Printer size={13} /> Print / PDF</button>
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
+          {dailySummary && (dailyPage.total === 0 ? <EmptyState title="No matching attendance records" /> : <>
+          <div className="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <th className="p-3">Employee</th>
-                  <th className="p-3">Dept</th>
-                  <th className="p-3">Shift</th>
-                  <th className="p-3">Check-In</th>
-                  <th className="p-3">Check-Out</th>
-                  <th className="p-3">Gross</th>
-                  <th className="p-3">Break</th>
-                  <th className="p-3">Net</th>
-                  <th className="p-3">Late / Early</th>
-                  <th className="p-3">OT</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Actions</th>
+                  <th>Employee</th>
+                  <th>Dept</th>
+                  <th>Shift</th>
+                  <th>Check-In</th>
+                  <th>Check-Out</th>
+                  <th>Gross</th>
+                  <th>Break</th>
+                  <th>Net</th>
+                  <th>Late / Early</th>
+                  <th>OT</th>
+                  <th>Status</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {paginatedDaily.map(r => (
-                  <tr key={r.user_id} className="border-b border-slate-100 dark:border-slate-800/60">
-                    <td className="p-3 font-medium">{r.name}</td>
-                    <td className="p-3">{r.department}</td>
-                    <td className="p-3">{r.shift_name}</td>
-                    <td className="p-3">{fmtTime(r.check_in_at)}</td>
-                    <td className="p-3">{fmtTime(r.check_out_at)}</td>
-                    <td className="p-3">{fmtMins(r.gross_minutes)}</td>
-                    <td className="p-3">{fmtMins(r.total_break_minutes)}</td>
-                    <td className="p-3 font-medium">{fmtMins(r.net_minutes)}</td>
-                    <td className="p-3">
+                {dailyPage.items.map(r => (
+                  <tr key={r.user_id}>
+                    <td className="font-medium">{r.name}</td>
+                    <td>{r.department}</td>
+                    <td>{r.shift_name}</td>
+                    <td>{fmtTime(r.check_in_at, timezone)}</td>
+                    <td>{fmtTime(r.check_out_at, timezone)}</td>
+                    <td>{fmtMins(r.gross_minutes)}</td>
+                    <td>{fmtMins(r.total_break_minutes)}</td>
+                    <td className="font-medium">{fmtMins(r.net_minutes)}</td>
+                    <td>
                       {r.is_late && <Badge tone="warning">LT {r.late_minutes}m</Badge>}
                       {r.is_early_departure && <Badge tone="warning">ED {r.early_departure_minutes}m</Badge>}
                       {!r.is_late && !r.is_early_departure && '—'}
                     </td>
-                    <td className="p-3">{fmtMins(r.overtime_minutes)}</td>
-                    <td className="p-3 capitalize">
+                    <td>{fmtMins(r.overtime_minutes)}</td>
+                    <td className="capitalize">
                       <Badge tone={r.status === 'present' ? 'positive' : r.status === 'absent' ? 'danger' : 'accent'}>
                         {r.status.replace('_', ' ')}
                       </Badge>
                     </td>
-                    <td className="p-3">
+                    <td>
                       <button
                         type="button"
-                        onClick={() => { setOverrideRow(r); setOverrideStatus(r.status); }}
-                        className="text-blue-600 hover:underline"
+                        onClick={() => {
+                          setOverrideRow(r);
+                          setOverrideStatus(r.status === 'missing_checkout' ? 'present' : r.status);
+                          setOverrideReason('');
+                          setOverrideError('');
+                        }}
+                        className="btn btn-secondary btn-sm"
                       >
                         Correct
                       </button>
@@ -284,58 +342,72 @@ export function AttendanceReportsPage({ token, organizationId, initialView = 'da
               </tbody>
             </table>
           </div>
-          <Pagination page={page} totalPages={Math.max(1, Math.ceil(filteredDaily.length / pageSize))} totalItems={filteredDaily.length} onPageChange={setPage} />
+          <Pagination page={dailyPage.page} totalPages={dailyPage.pages} totalItems={dailyPage.total} onPageChange={dailyPage.goTo} />
+          </>)}
         </>
       )}
 
-      {(view === 'monthly' || view === 'checkin') && monthlyData && (
+      {monthly && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-            <select value={month} onChange={e => setMonth(Number(e.target.value))} className="rounded-lg border p-2 text-xs dark:border-slate-700 dark:bg-slate-950">
+          <div className="toolbar">
+            <select aria-label="Attendance month" value={month} onChange={e => setMonth(e.target.value)} className="select toolbar-select">
               {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
-                <option key={m} value={m}>{new Date(2000, m - 1, 1).toLocaleString('en-US', { month: 'long' })}</option>
+                <option key={m} value={String(m).padStart(2, '0')}>{new Date(2000, m - 1, 1).toLocaleString('en-US', { month: 'long' })}</option>
               ))}
             </select>
-            <input type="number" value={year} onChange={e => setYear(Number(e.target.value))} className="w-24 rounded-lg border p-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
-            <div className="ml-auto flex gap-2 text-xs text-slate-500">
-              <span>P: Present · A: Absent · L: Leave · WO: Weekly Off · H: Holiday · MC: Missing Out</span>
-            </div>
+            <input aria-label="Attendance year" type="number" value={year} onChange={e => setYear(e.target.value)} className="input toolbar-select" />
+            <ul role="list" aria-label="Attendance status legend" className="m-0 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-xs muted">
+              {Object.entries(MONTHLY_STATUS).map(([code, label]) => <li key={code}>{code} · {label}</li>)}
+            </ul>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <table className="w-full text-left text-[11px]">
-              <thead className="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
+          {calendar && (monthlyPage.total === 0 ? <EmptyState title="No employees in this report" /> : <>
+          <div tabIndex={0} role="region" aria-label="Monthly attendance calendar" className="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <th className="p-2">Employee</th>
-                  {Array.from({ length: monthlyData.daysInMonth }, (_, i) => i + 1).map(d => (
-                    <th key={d} className="p-1.5 text-center">{d}</th>
+                  <th scope="col" className="sticky left-0 bg-[var(--bg-elevated)] p-2">Employee</th>
+                  {calendar.days.map(day => (
+                    <th scope="col" key={day.date} className="p-1.5 text-center">{day.number}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {monthlyData.employees.map(emp => (
-                  <tr key={emp.user_id} className="border-b border-slate-100 dark:border-slate-800/60">
-                    <td className="whitespace-nowrap p-2 font-medium">{emp.name}</td>
-                    {Array.from({ length: monthlyData.daysInMonth }, (_, i) => i + 1).map(d => {
-                      const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                      const rec = monthlyData.records.find(r => r.user_id === emp.user_id && r.attendance_date === dateStr);
-                      const isHoliday = monthlyData.holidays.some(h => h.holiday_date === dateStr);
-                      const code = rec ? (rec.status === 'present' ? 'P' : rec.status === 'half_day' ? 'HD' : 'MC') : isHoliday ? 'H' : '—';
-                      return <td key={d} className="p-1.5 text-center">{code}</td>;
+                {monthlyPage.items.map(emp => (
+                  <tr key={emp.user_id}>
+                    <th scope="row" className="attendance-calendar-employee sticky left-0 bg-[var(--bg-surface)] p-2">
+                      <span className="block w-24 sm:w-40">{emp.name}</span>
+                    </th>
+                    {calendar.days.map(day => {
+                      const record = calendar.records.get(JSON.stringify([emp.user_id, day.date]));
+                      const leave = calendar.leaves.get(emp.user_id)?.find(item => item.from_date <= day.date && item.to_date >= day.date);
+                      let code: keyof typeof MONTHLY_STATUS = '—';
+                      if (record) {
+                        code = record.status === 'present' && record.check_in_at && !record.check_out_at && day.date < today
+                          ? 'MC' : RECORD_STATUS[record.status] ?? '—';
+                      } else if (calendar.holidays.has(day.date)) code = 'H';
+                      else if (day.weeklyOff) code = 'WO';
+                      else if (leave) code = leave.is_half_day ? 'HD' : 'L';
+                      else if (day.date < today) code = 'A';
+                      return <td key={day.date} aria-label={MONTHLY_STATUS[code]} title={MONTHLY_STATUS[code]} className="p-1.5 text-center">{code}</td>;
                     })}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          <Pagination page={monthlyPage.page} totalPages={monthlyPage.pages} totalItems={monthlyPage.total} onPageChange={monthlyPage.goTo} />
+          </>)}
         </div>
       )}
 
-      <Modal open={Boolean(overrideRow)} onClose={() => setOverrideRow(null)} title={`Correct Attendance: ${overrideRow?.name || ''}`}>
+      {loading && <LoadingState message="Loading attendance…" />}
+
+      <Modal open={Boolean(overrideRow)} onClose={() => { if (!saving) setOverrideRow(null); }} title={`Correct Attendance: ${overrideRow?.name || ''}`}>
         <form onSubmit={submitOverride} className="space-y-3 text-xs">
           <div>
-            <label className="mb-1 block font-medium">Status</label>
-            <select value={overrideStatus} onChange={e => setOverrideStatus(e.target.value)} className="w-full rounded-lg border p-2 dark:border-slate-700 dark:bg-slate-950">
+            <label htmlFor="correction-status" className="mb-1 block font-medium">Status</label>
+            <select id="correction-status" value={overrideStatus} onChange={e => setOverrideStatus(e.target.value)} disabled={saving} className="select">
               <option value="present">Present</option>
               <option value="half_day">Half Day</option>
               <option value="absent">Absent</option>
@@ -343,19 +415,22 @@ export function AttendanceReportsPage({ token, organizationId, initialView = 'da
             </select>
           </div>
           <div>
-            <label className="mb-1 block font-medium">Mandatory Reason</label>
+            <label htmlFor="correction-reason" className="mb-1 block font-medium">Mandatory Reason</label>
             <textarea
+              id="correction-reason"
               value={overrideReason}
               onChange={e => setOverrideReason(e.target.value)}
               placeholder="Reason for manual attendance correction..."
-              className="w-full rounded-lg border p-2 dark:border-slate-700 dark:bg-slate-950"
+              className="input"
               required
+              disabled={saving}
             />
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setOverrideRow(null)} className="rounded-lg border px-3 py-1.5">Cancel</button>
-            <button type="submit" className="rounded-lg bg-blue-600 px-4 py-1.5 font-semibold text-white">Save Correction</button>
+            <button type="button" disabled={saving} onClick={() => setOverrideRow(null)} className="btn btn-secondary btn-sm">Cancel</button>
+            <button type="submit" disabled={saving} className="btn btn-primary btn-sm">{saving ? 'Saving…' : 'Save Correction'}</button>
           </div>
+          {overrideError && <AlertBanner tone="error">{overrideError}</AlertBanner>}
         </form>
       </Modal>
     </div>

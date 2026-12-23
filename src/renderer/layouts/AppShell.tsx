@@ -1,10 +1,13 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   Activity,
   Camera,
+  ChevronDown,
+  ChevronRight,
   Clock,
   LogOut,
   Moon,
+  PieChart,
   Settings,
   Shield,
   Sun,
@@ -46,38 +49,76 @@ export function AppShell({
   const isAdmin = auth.driveRoleVerified === 'admin';
   const user = auth.user;
 
-  const navItems: Array<{ id: AppRoute; label: string; icon: ReactNode; adminOnly?: boolean }> = [
+  type NavItem = { id: AppRoute; label: string; icon: ReactNode; adminOnly?: boolean };
+  type NavEntry =
+    | { type: 'item'; item: NavItem }
+    | { type: 'group'; id: string; label: string; icon: ReactNode; items: NavItem[] };
+
+  const navEntries: NavEntry[] = [
     {
-      id: 'employee_dashboard',
-      label: 'My Monitoring',
-      icon: <Activity className="h-4 w-4" />,
+      type: 'item',
+      item: {
+        id: 'employee_dashboard',
+        label: 'My Monitoring',
+        icon: <Activity className="h-4 w-4" />,
+      },
     },
     {
-      id: 'admin_overview',
-      label: 'Admin Overview',
-      icon: <Shield className="h-4 w-4" />,
-      adminOnly: true,
+      type: 'group',
+      id: 'reports',
+      label: 'Reports',
+      icon: <PieChart className="h-4 w-4" />,
+      items: [
+        {
+          id: 'admin_overview',
+          label: 'Admin Overview',
+          icon: <Shield className="h-4 w-4" />,
+          adminOnly: true,
+        },
+        {
+          id: 'admin_gallery',
+          label: 'Screenshot Gallery',
+          icon: <Camera className="h-4 w-4" />,
+          adminOnly: true,
+        },
+      ],
     },
     {
-      id: 'admin_gallery',
-      label: 'Screenshot Gallery',
-      icon: <Camera className="h-4 w-4" />,
-      adminOnly: true,
+      type: 'item',
+      item: {
+        id: 'admin_management',
+        label: 'Users & Security',
+        icon: <Users className="h-4 w-4" />,
+        adminOnly: true,
+      },
     },
     {
-      id: 'admin_management',
-      label: 'Users & Security',
-      icon: <Users className="h-4 w-4" />,
-      adminOnly: true,
-    },
-    {
-      id: 'settings',
-      label: 'Settings',
-      icon: <Settings className="h-4 w-4" />,
+      type: 'item',
+      item: {
+        id: 'settings',
+        label: 'Settings',
+        icon: <Settings className="h-4 w-4" />,
+      },
     },
   ];
 
-  const visibleNav = navItems.filter((item) => !item.adminOnly || isAdmin);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
+    reports: true,
+  });
+
+  const toggleGroup = (groupId: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  };
+
+  const visibleEntries = navEntries
+    .map((entry) => {
+      if (entry.type === 'item') {
+        return !entry.item.adminOnly || isAdmin ? entry : null;
+      }
+      const items = entry.items.filter((item) => !item.adminOnly || isAdmin);
+      return items.length > 0 ? { ...entry, items } : null;
+    })
+    .filter((entry): entry is NavEntry => entry !== null);
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -94,23 +135,76 @@ export function AppShell({
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
-          {visibleNav.map((item) => {
-            const active = activeRoute === item.id;
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+          {visibleEntries.map((entry) => {
+            if (entry.type === 'item') {
+              const { item } = entry;
+              const active = activeRoute === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.id)}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                    active
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                  }`}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              );
+            }
+
+            const isExpanded = Boolean(expandedGroups[entry.id]);
+            const hasActiveChild = entry.items.some((item) => item.id === activeRoute);
+
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onNavigate(item.id)}
-                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
-                  active
-                    ? 'bg-sky-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
-                }`}
-              >
-                {item.icon}
-                {item.label}
-              </button>
+              <div key={entry.id} className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(entry.id)}
+                  className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                    hasActiveChild && !isExpanded
+                      ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    {entry.icon}
+                    {entry.label}
+                  </span>
+                  {isExpanded ? (
+                    <ChevronDown className="h-4 w-4 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-slate-400" />
+                  )}
+                </button>
+
+                {isExpanded && (
+                  <div className="space-y-1 pl-4">
+                    {entry.items.map((item) => {
+                      const active = activeRoute === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onNavigate(item.id)}
+                          className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-sm font-medium transition ${
+                            active
+                              ? 'bg-sky-600 text-white shadow-sm'
+                              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                          }`}
+                        >
+                          {item.icon}
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             );
           })}
         </nav>

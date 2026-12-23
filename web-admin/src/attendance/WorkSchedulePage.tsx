@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Calendar, Clock, Plus, Trash2, Users } from 'lucide-react';
 import { api, type User } from '../api';
-import { AlertBanner, Badge, EmptyState, Modal, PanelHeader } from '../components';
+import { AlertBanner, Badge, EmptyState, Modal, PanelHeader, SegmentedControl } from '../components';
 
 interface WorkShift {
   id: string;
@@ -172,20 +172,16 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
         title="Work Schedule Management"
         subtitle="Configure shifts, employee shift assignments, and organization holidays."
         actions={
-          <div className="flex gap-2">
-            {(['shifts', 'assignments', 'holidays'] as const).map(t => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTab(t)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize ${
-                  tab === t ? 'bg-blue-600 text-white' : 'border border-slate-300 dark:border-slate-700'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            ariaLabel="Work schedule view"
+            options={[
+              { value: 'shifts', label: 'Shifts' },
+              { value: 'assignments', label: 'Assignments' },
+              { value: 'holidays', label: 'Holidays' },
+            ]}
+            value={tab}
+            onChange={setTab}
+          />
         }
       />
 
@@ -213,7 +209,7 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                 });
                 setShiftModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+              className="btn btn-primary btn-sm"
             >
               <Plus size={14} /> Create Custom Shift
             </button>
@@ -221,28 +217,28 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
 
           <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
             {shifts.map(s => (
-              <div key={s.id} className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-start justify-between">
-                  <div>
+              <div key={s.id} className="panel">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <Clock size={15} className="text-blue-500" />
-                      <h4 className="font-semibold">{s.name}</h4>
+                      <Clock size={15} className="shrink-0 text-[var(--accent-text)]" />
+                      <h4 className="m-0 font-semibold wrap-anywhere">{s.name}</h4>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 mb-0 text-xs muted">
                       {formatTime12h(s.start_time)} – {formatTime12h(s.end_time)} ({Math.round(s.scheduled_duration_minutes / 60)}h)
                     </p>
                   </div>
                   {s.is_default && <Badge tone="accent">Default</Badge>}
                 </div>
-                <div className="mt-3 space-y-1 text-xs text-slate-600 dark:text-slate-400">
+                <div className="space-y-1 text-xs muted">
                   <div>Break: {s.break_duration_minutes}m (Unpaid: {s.unpaid_break_minutes}m, Paid: {s.paid_break_minutes}m)</div>
                   <div>Grace: Late {s.late_grace_minutes}m · Early {s.early_departure_grace_minutes}m</div>
                 </div>
-                <div className="mt-3 flex gap-2">
+                <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() => { setEditingShift(s); setShiftModalOpen(true); }}
-                    className="rounded border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="btn btn-secondary btn-sm"
                   >
                     Edit
                   </button>
@@ -256,18 +252,18 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
 
       {tab === 'assignments' && (
         <div className="space-y-4">
-          <form onSubmit={assignShift} className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <form onSubmit={assignShift} className="panel">
             <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
               <Users size={15} /> Assign Shift to Employees
             </h4>
             <div className="grid gap-3 md:grid-cols-4">
-              <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-medium">Employees (hold Ctrl/Cmd for multiple)</label>
-                <select
+              <div className="field md:col-span-2">
+                <label htmlFor="shift-employees" className="field-label">Employees (hold Ctrl/Cmd for multiple)</label>
+                <select id="shift-employees"
                   multiple
                   value={selectedUserIds}
                   onChange={e => setSelectedUserIds(Array.from(e.target.selectedOptions, o => o.value))}
-                  className="h-28 w-full rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  className="select"
                   required
                 >
                   {employees.filter(u => u.role === 'employee').map(emp => (
@@ -276,37 +272,37 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                 </select>
               </div>
               <div className="space-y-2">
-                <label className="block text-xs font-medium">Shift</label>
-                <select
+                <label htmlFor="shift-assignment" className="field-label">Shift</label>
+                <select id="shift-assignment"
                   value={assignShiftId}
                   onChange={e => setAssignShiftId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  className="select"
                   required
                 >
                   {shifts.map(s => (
                     <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
                 </select>
-                <label className="block text-xs font-medium">Effective From</label>
-                <input
+                <label htmlFor="shift-effective-from" className="field-label">Effective From</label>
+                <input id="shift-effective-from"
                   type="date"
                   value={effectiveFrom}
                   onChange={e => setEffectiveFrom(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  className="input"
                   required
                 />
               </div>
               <div className="space-y-2">
-                <label className="block text-xs font-medium">Effective To (optional)</label>
-                <input
+                <label htmlFor="shift-effective-to" className="field-label">Effective To (optional)</label>
+                <input id="shift-effective-to"
                   type="date"
                   value={effectiveTo}
                   onChange={e => setEffectiveTo(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  className="input"
                 />
                 <button
                   type="submit"
-                  className="mt-4 w-full rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+                  className="btn btn-primary btn-sm btn-full mt-4"
                 >
                   Assign Shift
                 </button>
@@ -314,160 +310,167 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
             </div>
           </form>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
-                <tr>
-                  <th className="p-3">Employee</th>
-                  <th className="p-3">Shift</th>
-                  <th className="p-3">Effective From</th>
-                  <th className="p-3">Effective To</th>
-                  <th className="p-3">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {assignments.map(a => (
-                  <tr key={a.id} className="border-b border-slate-100 dark:border-slate-800/60">
-                    <td className="p-3 font-medium">{a.user?.name || a.user_id}</td>
-                    <td className="p-3">{a.shift?.name || '—'}</td>
-                    <td className="p-3">{a.effective_from}</td>
-                    <td className="p-3">{a.effective_to || 'Ongoing'}</td>
-                    <td className="p-3">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api('delete_shift_assignment', token, { id: a.id, organization_id: organizationId });
-                          await loadAll();
-                        }}
-                        className="text-rose-600 hover:underline"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
+          {!loading && !error && assignments.length === 0 ? <EmptyState title="No shift assignments" /> : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Shift</th>
+                    <th>Effective From</th>
+                    <th>Effective To</th>
+                    <th>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {assignments.map(a => (
+                    <tr key={a.id}>
+                      <td className="font-medium">{a.user?.name || a.user_id}</td>
+                      <td>{a.shift?.name || '—'}</td>
+                      <td>{a.effective_from}</td>
+                      <td>{a.effective_to || 'Ongoing'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api('delete_shift_assignment', token, { id: a.id, organization_id: organizationId });
+                            await loadAll();
+                          }}
+                          className="btn btn-danger btn-icon btn-sm"
+                          aria-label="Remove shift assignment"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
       {tab === 'holidays' && (
         <div className="space-y-4">
-          <form onSubmit={saveHoliday} className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-            <div>
-              <label className="mb-1 block text-xs font-medium">Date</label>
-              <input type="date" value={holidayDate} onChange={e => setHolidayDate(e.target.value)} className="rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950" required />
+          <form onSubmit={saveHoliday} className="panel">
+            <div className="report-filters">
+              <div className="field">
+                <label htmlFor="holiday-date" className="field-label">Date</label>
+                <input id="holiday-date" type="date" value={holidayDate} onChange={e => setHolidayDate(e.target.value)} className="input" required />
+              </div>
+              <div className="field">
+                <label htmlFor="holiday-name" className="field-label">Holiday Name</label>
+                <input id="holiday-name" type="text" value={holidayName} onChange={e => setHolidayName(e.target.value)} placeholder="e.g. Republic Day" className="input" required />
+              </div>
+              <div className="field">
+                <label htmlFor="holiday-type" className="field-label">Type</label>
+                <select id="holiday-type" value={holidayType} onChange={e => setHolidayType(e.target.value)} className="select">
+                  <option value="public">Public Holiday</option>
+                  <option value="company">Company Holiday</option>
+                </select>
+              </div>
+              <button type="submit" className="btn btn-primary btn-sm">
+                Add Holiday
+              </button>
             </div>
-            <div className="flex-1">
-              <label className="mb-1 block text-xs font-medium">Holiday Name</label>
-              <input type="text" value={holidayName} onChange={e => setHolidayName(e.target.value)} placeholder="e.g. Republic Day" className="w-full rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950" required />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Type</label>
-              <select value={holidayType} onChange={e => setHolidayType(e.target.value)} className="rounded-lg border border-slate-300 p-2 text-xs dark:border-slate-700 dark:bg-slate-950">
-                <option value="public">Public Holiday</option>
-                <option value="company">Company Holiday</option>
-              </select>
-            </div>
-            <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500">
-              Add Holiday
-            </button>
           </form>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
-                <tr>
-                  <th className="p-3">Date</th>
-                  <th className="p-3">Holiday</th>
-                  <th className="p-3">Type</th>
-                  <th className="p-3">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {holidays.map(h => (
-                  <tr key={h.id} className="border-b border-slate-100 dark:border-slate-800/60">
-                    <td className="p-3 font-medium"><Calendar size={13} className="mr-1 inline" />{h.holiday_date}</td>
-                    <td className="p-3">{h.name}</td>
-                    <td className="p-3 capitalize">{h.holiday_type}</td>
-                    <td className="p-3">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api('delete_holiday', token, { id: h.id, organization_id: organizationId });
-                          await loadAll();
-                        }}
-                        className="text-rose-600 hover:underline"
-                      >
-                        Delete
-                      </button>
-                    </td>
+          {!loading && !error && holidays.length === 0 ? <EmptyState title="No holidays configured" /> : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Holiday</th>
+                    <th>Type</th>
+                    <th>Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {holidays.map(h => (
+                    <tr key={h.id}>
+                      <td className="font-medium"><Calendar size={13} className="mr-1 inline" />{h.holiday_date}</td>
+                      <td>{h.name}</td>
+                      <td className="capitalize">{h.holiday_type}</td>
+                      <td>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api('delete_holiday', token, { id: h.id, organization_id: organizationId });
+                            await loadAll();
+                          }}
+                          className="btn btn-danger btn-sm"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
       <Modal open={shiftModalOpen} onClose={() => setShiftModalOpen(false)} title={editingShift.id ? 'Edit Shift' : 'Create Shift'}>
         <form onSubmit={saveShift} className="space-y-3 text-xs">
-          <div>
-            <label className="mb-1 block font-medium">Shift Name</label>
-            <input
+          <div className="field">
+            <label htmlFor="shift-name" className="field-label">Shift Name</label>
+            <input id="shift-name"
               type="text"
               value={editingShift.name || ''}
               onChange={e => setEditingShift({ ...editingShift, name: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 p-2 dark:border-slate-700 dark:bg-slate-950"
+              className="input"
               required
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block font-medium">Start Time</label>
-              <input
+          <div className="fields-grid">
+            <div className="field">
+              <label htmlFor="shift-start" className="field-label">Start Time</label>
+              <input id="shift-start"
                 type="time"
                 value={(editingShift.start_time || '10:30').slice(0, 5)}
                 onChange={e => setEditingShift({ ...editingShift, start_time: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 p-2 dark:border-slate-700 dark:bg-slate-950"
+                className="input"
                 required
               />
             </div>
-            <div>
-              <label className="mb-1 block font-medium">End Time</label>
-              <input
+            <div className="field">
+              <label htmlFor="shift-end" className="field-label">End Time</label>
+              <input id="shift-end"
                 type="time"
                 value={(editingShift.end_time || '19:30').slice(0, 5)}
                 onChange={e => setEditingShift({ ...editingShift, end_time: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 p-2 dark:border-slate-700 dark:bg-slate-950"
+                className="input"
                 required
               />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block font-medium">Scheduled Duration (mins)</label>
-              <input
+          <div className="fields-grid">
+            <div className="field">
+              <label htmlFor="shift-duration" className="field-label">Scheduled Duration (mins)</label>
+              <input id="shift-duration"
                 type="number"
                 value={editingShift.scheduled_duration_minutes ?? 540}
                 onChange={e => setEditingShift({ ...editingShift, scheduled_duration_minutes: Number(e.target.value) })}
-                className="w-full rounded-lg border border-slate-300 p-2 dark:border-slate-700 dark:bg-slate-950"
+                className="input"
               />
             </div>
-            <div>
-              <label className="mb-1 block font-medium">Unpaid Break (mins)</label>
-              <input
+            <div className="field">
+              <label htmlFor="shift-break" className="field-label">Unpaid Break (mins)</label>
+              <input id="shift-break"
                 type="number"
                 value={editingShift.unpaid_break_minutes ?? 60}
                 onChange={e => setEditingShift({ ...editingShift, unpaid_break_minutes: Number(e.target.value) })}
-                className="w-full rounded-lg border border-slate-300 p-2 dark:border-slate-700 dark:bg-slate-950"
+                className="input"
               />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShiftModalOpen(false)} className="rounded-lg border px-3 py-1.5">Cancel</button>
-            <button type="submit" className="rounded-lg bg-blue-600 px-4 py-1.5 font-semibold text-white">Save Shift</button>
+            <button type="button" onClick={() => setShiftModalOpen(false)} className="btn btn-secondary btn-sm">Cancel</button>
+            <button type="submit" className="btn btn-primary btn-sm">Save Shift</button>
           </div>
         </form>
       </Modal>

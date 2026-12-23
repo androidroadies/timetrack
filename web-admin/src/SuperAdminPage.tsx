@@ -4,6 +4,7 @@ import {
   RefreshCw, Search, Shield, Trash2, UserPlus, Users, XCircle,
 } from 'lucide-react';
 import { AdminAuditLog, ApiError, Organization, Session, SuperDashboard, api } from './api';
+import { AlertBanner, ConfirmDialog, Modal, StatCard } from './components';
 import skyTrackLogo from './logo.svg';
 
 function formatBytes(bytes?: number) {
@@ -246,39 +247,21 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
       </header>
 
       <main className="sa-main">
-        {error && <div className="sa-alert sa-alert-error">{error}</div>}
+        {error && !showCreate && !editingOrg && !adminOrg && !confirmToggle && !confirmDelete && <AlertBanner>{error}</AlertBanner>}
         {notice && (
-          <div className="sa-alert sa-alert-ok">
+          <AlertBanner tone="success" className="justify-between">
             <span>{notice}</span>
             <button type="button" onClick={() => setNotice(null)} className="btn btn-ghost btn-sm">Dismiss</button>
-          </div>
+          </AlertBanner>
         )}
 
         <div className="sa-stats">
-          <div className="sa-stat-card">
-            <div className="sa-stat-label"><Building2 size={15} /> Total Organizations</div>
-            <div className="sa-stat-value">{summary?.total_organizations ?? '—'}</div>
-          </div>
-          <div className="sa-stat-card">
-            <div className="sa-stat-label"><CheckCircle2 size={15} /> Active Organizations</div>
-            <div className="sa-stat-value">{summary?.active_organizations ?? '—'}</div>
-          </div>
-          <div className="sa-stat-card">
-            <div className="sa-stat-label"><XCircle size={15} /> Inactive Organizations</div>
-            <div className="sa-stat-value">{summary?.inactive_organizations ?? '—'}</div>
-          </div>
-          <div className="sa-stat-card">
-            <div className="sa-stat-label"><Users size={15} /> Total Employees</div>
-            <div className="sa-stat-value">{summary?.total_employees ?? '—'}</div>
-          </div>
-          <div className="sa-stat-card">
-            <div className="sa-stat-label"><Power size={15} /> Active Tracking Users</div>
-            <div className="sa-stat-value">{summary?.active_tracking_users ?? '—'}</div>
-          </div>
-          <div className="sa-stat-card">
-            <div className="sa-stat-label"><HardDrive size={15} /> Storage Used</div>
-            <div className="sa-stat-value">{summary ? formatBytes(summary.total_storage_bytes) : '—'}</div>
-          </div>
+          <StatCard label="Total Organizations" icon={<Building2 size={15} />} value={summary?.total_organizations ?? '—'} />
+          <StatCard label="Active Organizations" icon={<CheckCircle2 size={15} />} value={summary?.active_organizations ?? '—'} />
+          <StatCard label="Inactive Organizations" icon={<XCircle size={15} />} value={summary?.inactive_organizations ?? '—'} />
+          <StatCard label="Total Employees" icon={<Users size={15} />} value={summary?.total_employees ?? '—'} />
+          <StatCard label="Active Tracking Users" icon={<Power size={15} />} value={summary?.active_tracking_users ?? '—'} />
+          <StatCard label="Storage Used" icon={<HardDrive size={15} />} value={summary ? formatBytes(summary.total_storage_bytes) : '—'} />
         </div>
 
         <div className="sa-toolbar">
@@ -402,9 +385,8 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                             <button
                               type="button"
                               onClick={() => setConfirmDelete(org)}
-                              className="btn btn-secondary btn-icon btn-sm"
+                              className="btn btn-danger btn-icon btn-sm"
                               title="Delete Organization & Images"
-                              style={{ color: 'var(--danger-text)' }}
                             >
                               <Trash2 size={13} />
                             </button>
@@ -483,8 +465,7 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
                       <button
                         type="button"
                         onClick={() => setConfirmDelete(org)}
-                        className="btn btn-secondary btn-sm"
-                        style={{ color: 'var(--danger-text)' }}
+                        className="btn btn-danger btn-sm"
                       >
                         <Trash2 size={13} /> Delete
                       </button>
@@ -558,9 +539,9 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
       </main>
 
       {showCreate && (
-        <div className="sa-modal-backdrop">
-          <form onSubmit={e => void handleCreate(e)} className="sa-modal">
-            <h2>Create Organization</h2>
+        <Modal open onClose={() => { if (!submitting) setShowCreate(false); }} title="Create Organization">
+          <form onSubmit={e => void handleCreate(e)} className="flex flex-col gap-4">
+            {error && <AlertBanner>{error}</AlertBanner>}
             <div className="sa-form-grid">
               <label className="field">
                 <span className="field-label">Organization Name *</span>
@@ -601,19 +582,19 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
               </label>
             </div>
             <div className="sa-modal-footer">
-              <button type="button" onClick={() => setShowCreate(false)} className="btn btn-secondary">Cancel</button>
+              <button type="button" disabled={submitting} onClick={() => setShowCreate(false)} className="btn btn-secondary">Cancel</button>
               <button disabled={submitting} type="submit" className="btn btn-primary">
                 {submitting ? 'Creating...' : 'Create Organization'}
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
 
       {editingOrg && (
-        <div className="sa-modal-backdrop">
-          <form onSubmit={e => void handleEdit(e)} className="sa-modal sa-modal-sm">
-            <h2>Edit Organization</h2>
+        <Modal open onClose={() => { if (!submitting) setEditingOrg(null); }} title="Edit Organization" size="sm">
+          <form onSubmit={e => void handleEdit(e)} className="flex flex-col gap-4">
+            {error && <AlertBanner>{error}</AlertBanner>}
             <label className="field">
               <span className="field-label">Organization Name</span>
               <input required className="input" value={eName} onChange={e => setEName(e.target.value)} />
@@ -623,19 +604,19 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
               <input required className="input mono" value={eSlug} onChange={e => setESlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))} />
             </label>
             <div className="sa-modal-footer">
-              <button type="button" onClick={() => setEditingOrg(null)} className="btn btn-secondary">Cancel</button>
+              <button type="button" disabled={submitting} onClick={() => setEditingOrg(null)} className="btn btn-secondary">Cancel</button>
               <button disabled={submitting} type="submit" className="btn btn-primary">
                 {submitting ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
 
       {adminOrg && (
-        <div className="sa-modal-backdrop">
-          <form onSubmit={e => void handleAssignAdmin(e)} className="sa-modal sa-modal-sm">
-            <h2>Assign Administrator — {adminOrg.name}</h2>
+        <Modal open onClose={() => { if (!submitting) setAdminOrg(null); }} title={`Assign Administrator — ${adminOrg.name}`} size="sm">
+          <form onSubmit={e => void handleAssignAdmin(e)} className="flex flex-col gap-4">
+            {error && <AlertBanner>{error}</AlertBanner>}
             <label className="field">
               <span className="field-label">Administrator Name</span>
               <input required className="input" value={aName} onChange={e => setAName(e.target.value)} />
@@ -649,58 +630,49 @@ export function SuperAdminPage({ session, onSelectOrg, onLogout }: Props) {
               <input required minLength={12} type="password" className="input" value={aPassword} onChange={e => setAPassword(e.target.value)} />
             </label>
             <div className="sa-modal-footer">
-              <button type="button" onClick={() => setAdminOrg(null)} className="btn btn-secondary">Cancel</button>
+              <button type="button" disabled={submitting} onClick={() => setAdminOrg(null)} className="btn btn-secondary">Cancel</button>
               <button disabled={submitting} type="submit" className="btn btn-primary">
                 {submitting ? 'Assigning...' : 'Assign Admin'}
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
 
       {confirmToggle && (
-        <div className="sa-modal-backdrop">
-          <div className="sa-modal sa-modal-sm">
-            <h2>{confirmToggle.status === 'active' ? 'Deactivate' : 'Activate'} Organization</h2>
-            <p className="secondary-text" style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>
-              Are you sure you want to {confirmToggle.status === 'active' ? 'deactivate' : 'activate'}{' '}
+        <ConfirmDialog
+          open
+          title={`${confirmToggle.status === 'active' ? 'Deactivate' : 'Activate'} Organization`}
+          tone={confirmToggle.status === 'active' ? 'danger' : 'primary'}
+          busy={submitting}
+          onClose={() => { if (!submitting) setConfirmToggle(null); }}
+          onConfirm={() => void handleToggleStatus()}
+          description={<>
+            {error && <AlertBanner>{error}</AlertBanner>}
+            Are you sure you want to {confirmToggle.status === 'active' ? 'deactivate' : 'activate'}{' '}
               <strong style={{ color: 'var(--text)' }}>{confirmToggle.name}</strong>?
               {confirmToggle.status === 'active' && ' Active desktop and admin sessions for this organization will be revoked immediately.'}
-            </p>
-            <div className="sa-modal-footer">
-              <button type="button" onClick={() => setConfirmToggle(null)} className="btn btn-secondary">Cancel</button>
-              <button disabled={submitting} type="button" onClick={() => void handleToggleStatus()} className="btn btn-primary">
-                {submitting ? 'Updating...' : 'Confirm'}
-              </button>
-            </div>
-          </div>
-        </div>
+          </>}
+        />
       )}
 
       {confirmDelete && (
-        <div className="sa-modal-backdrop">
-          <div className="sa-modal sa-modal-sm">
-            <h2>Delete Organization</h2>
-            <p className="secondary-text" style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>
-              Are you sure you want to permanently delete{' '}
+        <ConfirmDialog
+          open
+          title="Delete Organization"
+          tone="danger"
+          confirmLabel="Delete Organization"
+          busy={submitting}
+          onClose={() => { if (!submitting) setConfirmDelete(null); }}
+          onConfirm={() => void handleDeleteOrg()}
+          description={<>
+            {error && <AlertBanner>{error}</AlertBanner>}
+            Are you sure you want to permanently delete{' '}
               <strong style={{ color: 'var(--text)' }}>{confirmDelete.name}</strong> ({confirmDelete.slug})?
               This will permanently remove all employees, activity logs, and{' '}
               <strong style={{ color: 'var(--danger-text)' }}>all screenshot images</strong> for this organization.
-            </p>
-            <div className="sa-modal-footer">
-              <button type="button" onClick={() => setConfirmDelete(null)} className="btn btn-secondary">Cancel</button>
-              <button
-                disabled={submitting}
-                type="button"
-                onClick={() => void handleDeleteOrg()}
-                className="btn btn-primary"
-                style={{ background: '#dc2626', borderColor: '#dc2626' }}
-              >
-                {submitting ? 'Deleting...' : 'Delete Organization'}
-              </button>
-            </div>
-          </div>
-        </div>
+          </>}
+        />
       )}
     </div>
   );

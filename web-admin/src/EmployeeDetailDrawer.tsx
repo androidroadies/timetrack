@@ -374,7 +374,7 @@ export function EmployeeDetailDrawer({
           </div>
           <button
             type="button"
-            className="emp-drawer-close"
+            className="btn btn-ghost btn-icon btn-sm"
             ref={closeButton}
             onClick={onClose}
             aria-label="Close employee panel"
@@ -649,7 +649,7 @@ export function EmployeeDetailDrawer({
                 )}
                 <button
                   type="button"
-                  className="emp-drawer-close"
+                  className="btn btn-ghost btn-icon btn-sm"
                   onClick={() => setShotIndex(null)}
                   aria-label="Close screenshot detail"
                 >

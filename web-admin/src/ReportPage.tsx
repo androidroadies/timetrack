@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { CalendarDays, Download, FileText } from 'lucide-react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
-import { AlertBanner, EmptyState, PanelHeader } from './components';
+import { AlertBanner, EmptyState, PanelHeader, StatCard } from './components';
 import type { Activity, User } from './api';
 import { employeeDailyActivity, reportCsv, validReportRange } from './reportUtils';
 
@@ -89,9 +89,9 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
     {error && <AlertBanner tone="error">{error}</AlertBanner>}
     {result && <>
       <div className="report-summary">
-        <div><span>Active time</span><strong>{hours(totals.active)}</strong></div>
-        <div><span>Idle time</span><strong>{hours(totals.idle)}</strong></div>
-        <div><span>Screenshots</span><strong>{totals.shots}</strong></div>
+        <StatCard label="Active time" value={hours(totals.active)} />
+        <StatCard label="Idle time" value={hours(totals.idle)} />
+        <StatCard label="Screenshots" value={totals.shots} />
       </div>
       <div className="report-result-head"><p>{result.start} to {result.end} · {rows.length} {byDevice ? 'device' : 'employee'}-day records</p>
         <button className="btn btn-secondary" disabled={!rows.length} onClick={exportCsv}><Download size={15} /> Export CSV</button></div>

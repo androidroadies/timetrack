@@ -11,7 +11,15 @@ import { LeaveManagementPage } from './attendance/LeaveManagementPage';
 import { AttendanceSettingsPage } from './attendance/AttendanceSettingsPage';
 import { SuperAdminPage } from './SuperAdminPage';
 import { TimelinePage } from './TimelinePage';
-import { Pagination } from './components';
+import { Pagination, SearchInput, SegmentedControl } from './components';
+import {
+  ADMIN_NAV_GROUPS,
+  filterNavGroups,
+  Sidebar,
+  SidebarFooter,
+  SidebarHeader,
+  type AdminRoute,
+} from './components/sidebar';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
 import { macWebsiteBlockProfile } from './macWebsiteBlockProfile';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
@@ -70,8 +78,16 @@ import {
 import skyTrackLogo from './logo.svg';
 import './style.css';
 
-type Tab = 'Overview' | 'Employees' | 'Devices' | 'Timeline' | 'Gallery' | 'Reports' | 'Alerts' | 'Settings' | 'Audit log' | 'Attendance' | 'Work Schedule' | 'Breaks' | 'Leaves' | 'Attendance Settings';
+type Tab = AdminRoute;
 type Theme = 'dark' | 'light';
+
+const adminRoutes = ADMIN_NAV_GROUPS.flatMap(group =>
+  group.items.flatMap(item => [item, ...(item.children ?? [])]),
+);
+
+function readAdminRoute(): Tab {
+  return adminRoutes.find(route => '#' + encodeURIComponent(route.id) === window.location.hash)?.id ?? 'Overview';
+}
 
 const THEME_KEY = 'skytrack.admin.theme';
 const LATEST_RELEASE_PAGE = 'https://github.com/androidroadies/timetrack/releases/latest';
@@ -99,23 +115,6 @@ function MacDownloadLinks({
     </a>
   </>;
 }
-
-const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'Overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'Attendance', label: 'Attendance', icon: Clock },
-  { id: 'Work Schedule', label: 'Work Schedule', icon: Clock },
-  { id: 'Breaks', label: 'Breaks', icon: Clock },
-  { id: 'Leaves', label: 'Leaves', icon: FileText },
-  { id: 'Employees', label: 'Employees', icon: Users },
-  { id: 'Devices', label: 'Devices', icon: Monitor },
-  { id: 'Timeline', label: 'Timeline', icon: Clock },
-  { id: 'Gallery', label: 'Gallery', icon: Images },
-  { id: 'Reports', label: 'Reports', icon: FileText },
-  { id: 'Alerts', label: 'Alerts', icon: Bell },
-  { id: 'Settings', label: 'Settings', icon: SettingsIcon },
-  { id: 'Attendance Settings', label: 'Attendance Policy', icon: SettingsIcon },
-  { id: 'Audit log', label: 'Employee audit', icon: FileText },
-];
 
 const WEEK_DAYS = [
   { id: 'mon', label: 'Mon' },
@@ -299,7 +298,12 @@ function App() {
   const [signupSlugEdited, setSignupSlugEdited] = useState(false);
   const [session, setSession] = useState<Session | null>(readSession);
   const [selectedOrg, setSelectedOrg] = useState<import('./api').Organization | null>(null);
-  const [tab, setTab] = useState<Tab>('Overview');
+  const [tab, setTab] = useState<Tab>(readAdminRoute);
+  useEffect(() => {
+    const restoreRoute = () => setTab(readAdminRoute());
+    window.addEventListener('hashchange', restoreRoute);
+    return () => window.removeEventListener('hashchange', restoreRoute);
+  }, []);
   const [panelUser, setPanelUser] = useState<{ user: User; date?: string } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarPinned, setSidebarPinned] = useState<boolean>(() => {
@@ -309,7 +313,6 @@ function App() {
       return true;
     }
   });
-  const [sidebarHovered, setSidebarHovered] = useState(false);
   const mobileNavToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -516,6 +519,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
   const token = session?.token;
   const zone = data?.settings.timezone ?? 'Asia/Kolkata';
+  const attendanceOrganizationId = selectedOrg?.id ?? session?.user.organization_id;
+  const pageTitle = adminRoutes.find(route => route.id === tab)?.label ?? tab;
 
   useEffect(() => {
     let active = true;
@@ -583,7 +588,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     const result = await call<Dashboard>('dashboard', { includeUsage: true, date: overviewDate || undefined });
     if (request !== dashboardRequest.current) return;
     setData(result);
-    setSelected(prev => prev || result.users.find(u => u.role === 'employee')?.user_id || result.users[0]?.user_id || '');
+    setSelected(prev => result.users.some(user => user.user_id === prev)
+      ? prev : result.users.find(user => user.role === 'employee')?.user_id ?? result.users[0]?.user_id ?? '');
   }, [call, overviewDate]);
 
   useEffect(() => {
@@ -653,7 +659,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
       });
       saveSession(next);
       setSession(next);
-      setTab('Overview');
+      setTab(readAdminRoute());
     });
   }
 
@@ -672,7 +678,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
       });
       saveSession(next);
       setSession(next);
-      setTab('Overview');
+      setTab(readAdminRoute());
       setSignupOrgName('');
       setSignupOrgSlug('');
       setSignupSlugEdited(false);
@@ -690,6 +696,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
         setOverviewDate('');
         saveSession(null);
         setSession(null);
+        setSelectedOrg(null);
         setData(null);
         setShots([]);
         setLogs([]);
@@ -735,6 +742,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   }, [call, run]);
 
   function navigate(next: Tab) {
+    const hash = '#' + encodeURIComponent(next);
+    if (window.location.hash !== hash) window.history.pushState(null, '', hash);
     setTab(next);
     setError('');
     setNotice('');
@@ -745,10 +754,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     const todayDate = dateKey(zone);
     setSelected(userId);
     setDate(todayDate);
-    setTab('Gallery');
-    setError('');
-    setNotice('');
-    setPreviewIndex(null);
+    navigate('Gallery');
     void loadGalleryFor(userId, todayDate, 0);
   }
 
@@ -1014,31 +1020,21 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             </div>
 
             <div className="login-card" id="admin-login">
-              <div className="auth-mode-tabs" role="tablist" aria-label="Workspace access mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === 'login'}
-                  className={authMode === 'login' ? 'auth-mode-tab active' : 'auth-mode-tab'}
-                  onClick={() => switchAuthMode('login')}
-                >
-                  Sign in
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === 'signup'}
-                  className={authMode === 'signup' ? 'auth-mode-tab active' : 'auth-mode-tab'}
-                  onClick={() => switchAuthMode('signup')}
-                >
-                  Create organization
-                </button>
-              </div>
+              <SegmentedControl
+                ariaLabel="Workspace access mode"
+                className="mb-4"
+                options={[
+                  { value: 'login', label: 'Sign in' },
+                  { value: 'signup', label: 'Create organization' },
+                ]}
+                value={authMode}
+                onChange={switchAuthMode}
+              />
               <div className="login-brand">
                 <span className="login-icon">{authMode === 'signup' ? <UserPlus size={23} /> : <ShieldCheck size={23} />}</span>
                 <div>
                   <p className="eyebrow">{authMode === 'signup' ? 'NEW WORKSPACE' : 'WORKSPACE ACCESS'}</p>
-                  <h1>{authMode === 'signup' ? 'Create Organization' : 'Admin Console'}</h1>
+                  <h2>{authMode === 'signup' ? 'Create Organization' : 'Admin Console'}</h2>
                 </div>
               </div>
               <p className="login-sub">
@@ -1066,7 +1062,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                     <span className="field-label">Password</span>
                     <span className="password-field">
                       <input className="input" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" required maxLength={128} />
-                      <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
+                      <button type="button" className="btn btn-ghost btn-icon btn-sm password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
                     </span>
                   </label>
                   <button className="btn btn-primary btn-full" disabled={busy || !configured}>
@@ -1130,7 +1126,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         maxLength={128}
                         required
                       />
-                      <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
+                      <button type="button" className="btn btn-ghost btn-icon btn-sm password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
                     </span>
                   </label>
                   <button className="btn btn-primary btn-full" disabled={busy || !configured}>
@@ -1140,7 +1136,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               )}
               <div className="login-download">
                 <LockKeyhole size={16} />
-                <span>Employee access is available in the <a href="#download">desktop app</a>.</span>
+                <span>Employee access is available in the <a href="#download" className="whitespace-nowrap">desktop app</a>.</span>
               </div>
             </div>
           </section>
@@ -1244,6 +1240,21 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
   const onlineCount = employees.filter(e => isUserOnline(e.user_id)).length;
   const previewShot = previewIndex !== null ? shots[previewIndex] ?? null : null;
+  const downloadLinks = (
+    <>
+      <a
+        className="btn btn-secondary"
+        href={appDownload.url}
+        target="_blank"
+        rel="noreferrer"
+        title={appDownload.version ? `Download Sky Track for Windows (${appDownload.version})` : 'Download Sky Track for Windows'}
+      >
+        <Download size={14} />
+        <span>Windows</span>
+      </a>
+      <MacDownloadLinks armUrl={appDownload.armUrl} intelUrl={appDownload.intelUrl} large={false} />
+    </>
+  );
 
   return (
     <>
@@ -1255,7 +1266,12 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => { setSelectedOrg(null); setData(null); }}
+            onClick={() => {
+              dashboardRequest.current++;
+              setSelectedOrg(null);
+              setData(null);
+              setPanelUser(null);
+            }}
           >
             ← Back to Super Admin
           </button>
@@ -1267,7 +1283,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
           <div>
             <strong>Sky Track</strong>
-            <small>{tab}</small>
+            <small>{pageTitle}</small>
           </div>
         </div>
         <button
@@ -1282,97 +1298,60 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           {mobileNavOpen ? <X size={18} /> : <Menu size={18} />}
         </button>
       </div>
-      {mobileNavOpen && <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} />}
-      <aside
-        id="workspace-sidebar"
-        className={`sidebar ${mobileNavOpen ? 'open' : ''} ${!sidebarPinned ? 'collapsed' : ''} ${!sidebarPinned && sidebarHovered ? 'hover-open' : ''}`}
-        onMouseEnter={() => { if (!sidebarPinned) setSidebarHovered(true); }}
-        onMouseLeave={() => setSidebarHovered(false)}
-      >
-        <button
-          type="button"
-          className="sidebar-pin-btn"
-          onClick={() => {
-            const next = !sidebarPinned;
-            setSidebarPinned(next);
-            try {
-              localStorage.setItem('skytrack.sidebarPinned', String(next));
-            } catch {
-              // ignore storage errors
-            }
-            if (!next) setSidebarHovered(false);
-          }}
-          title={sidebarPinned ? 'Collapse sidebar' : 'Pin sidebar open'}
-          aria-label={sidebarPinned ? 'Collapse sidebar' : 'Pin sidebar open'}
-          aria-pressed={sidebarPinned}
-        >
-          {sidebarPinned ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}
-        </button>
-        <div className="sidebar-brand">
-          <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
-          <div>
-            <strong>Sky Track</strong>
-            <small>Admin Console</small>
-          </div>
-        </div>
-
-        <nav className="sidebar-nav" aria-label="Primary navigation">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              className={`nav-item ${tab === id ? 'active' : ''}`}
-              aria-current={tab === id ? 'page' : undefined}
-              onClick={() => { navigate(id); setMobileNavOpen(false); }}
-            >
-              <Icon size={17} />
-              <span>{label}</span>
-            </button>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
-          <button
-            type="button"
-            className="theme-switch"
-            onClick={() => setTheme(prev => (prev === 'dark' ? 'light' : 'dark'))}
-            aria-label="Toggle color theme"
-          >
-            <span className="theme-switch-label">
-              {theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
-              <span>{theme === 'dark' ? 'Dark theme' : 'Light theme'}</span>
-            </span>
-            <span className="muted" style={{ fontSize: 11 }}>Switch</span>
-          </button>
-
-          <div className="account-card">
-            <div className="account-meta">
-              <strong>{session.user.name}</strong>
-              <small>{session.user.email}</small>
-            </div>
-            <button type="button" className="signout-btn" onClick={() => void logout()} disabled={busy}>
-              <LogOut size={14} />
-              <span>Sign out</span>
-            </button>
-          </div>
-        </div>
-      </aside>
+      <Sidebar
+        groups={filterNavGroups(ADMIN_NAV_GROUPS, {
+          role: session.user.role ?? 'admin',
+          isSuperAdmin: session.user.role === 'super_admin',
+          hasOrganization: Boolean(session.user.organization_id),
+        })}
+        activeRoute={tab}
+        onSelectRoute={navigate}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+        pinned={sidebarPinned}
+        onTogglePinned={() => {
+          const next = !sidebarPinned;
+          setSidebarPinned(next);
+          try {
+            localStorage.setItem('skytrack.sidebarPinned', String(next));
+          } catch {
+            // ignore storage errors
+          }
+        }}
+        header={
+          <SidebarHeader
+            logoSrc={skyTrackLogo}
+            title="Sky Track"
+            subtitle="Admin Console"
+          />
+        }
+        footer={
+          <SidebarFooter
+            theme={theme}
+            onToggleTheme={() => setTheme(prev => (prev === 'dark' ? 'light' : 'dark'))}
+            userName={session.user.name}
+            userEmail={session.user.email}
+            onLogout={() => void logout()}
+            busy={busy}
+          />
+        }
+      />
 
       <main className="main-area">
         <div className="page-container">
           <header className="page-header">
             <div className="flex flex-col gap-[4px]">
               {tab !== 'Timeline' && <p className="eyebrow">ADMIN WORKSPACE</p>}
-              <h1>{tab}</h1>
+              <h1>{pageTitle}</h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-[8px] [@media(max-width:600px)]:grid [@media(max-width:600px)]:w-full [@media(max-width:600px)]:grid-cols-2">
-              <span className="pill-meta tabular col-span-2 [@media(min-width:361px)_and_(max-width:600px)]:col-span-1">
+            <div className="workspace-header-actions">
+              <span className="pill-meta tabular workspace-header-date">
                 <Clock size={14} className="shrink-0" />
                 <span className="min-w-0 whitespace-normal wrap-anywhere">{today} · {zone}</span>
               </span>
               {(tab === 'Overview' || tab === 'Audit log') && (
-                <label className="auto-refresh-toggle col-span-2 [@media(min-width:361px)_and_(max-width:600px)]:col-span-1">
+                <label className="auto-refresh-toggle">
                   <input
                     type="checkbox"
                     checked={autoRefresh}
@@ -1381,17 +1360,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   <span>Auto-refresh (30s)</span>
                 </label>
               )}
-              <a
-                className="btn btn-secondary"
-                href={appDownload.url}
-                target="_blank"
-                rel="noreferrer"
-                title={appDownload.version ? `Download Sky Track for Windows (${appDownload.version})` : 'Download Sky Track for Windows'}
-              >
-                <Download size={14} />
-                <span>Windows</span>
-              </a>
-              <MacDownloadLinks armUrl={appDownload.armUrl} intelUrl={appDownload.intelUrl} large={false} />
+              <div className="desktop-download-links">{downloadLinks}</div>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -1408,6 +1377,10 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 <RefreshCw size={14} className={busy ? 'spin' : ''} />
                 <span>Refresh</span>
               </button>
+              <details className="mobile-download-links">
+                <summary className="btn btn-secondary"><Download size={14} /> Desktop apps</summary>
+                <div>{downloadLinks}</div>
+              </details>
             </div>
           </header>
 
@@ -1439,17 +1412,18 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           {data && tab === 'Overview' && (
             <>
               <div className="overview-date-bar">
-                <nav className="overview-views" aria-label="Overview views">
-                  {([
-                    ['summary', 'Daily overview'],
-                    ['breakdown', 'Daily breakdown'],
-                    ['trends', 'Work trends'],
-                    ['devices', 'Device status'],
-                    ['log', 'Activity log'],
-                  ] as const).map(([id, label]) => (
-                    <button key={id} type="button" aria-pressed={overviewView === id} onClick={() => setOverviewView(id)}>{label}</button>
-                  ))}
-                </nav>
+                <SegmentedControl
+                  ariaLabel="Overview views"
+                  options={[
+                    { value: 'summary', label: 'Daily overview' },
+                    { value: 'breakdown', label: 'Daily breakdown' },
+                    { value: 'trends', label: 'Work trends' },
+                    { value: 'devices', label: 'Device status' },
+                    { value: 'log', label: 'Activity log' },
+                  ]}
+                  value={overviewView}
+                  onChange={setOverviewView}
+                />
                 <div className="date-nav">
                   <button type="button" className="btn btn-secondary btn-icon" aria-label="Previous activity day" onClick={() => setOverviewDate(shiftDate(selectedOverviewDate, -1))}><ChevronLeft size={16} /></button>
                   <input className="input" type="date" aria-label="Activity date" value={selectedOverviewDate} max={today} onChange={e => {
@@ -1681,14 +1655,20 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               onSelectEmployee={openEmployee}
             />
           )}
-          {data && tab === 'Attendance' && <AttendanceReportsPage token={session.token} organizationId={session.user.organization_id} />}
-          {data && tab === 'Work Schedule' && <WorkSchedulePage token={session.token} organizationId={session.user.organization_id} employees={users} />}
-          {data && tab === 'Breaks' && <BreakManagementPage token={session.token} organizationId={session.user.organization_id} />}
-          {data && tab === 'Leaves' && <LeaveManagementPage token={session.token} organizationId={session.user.organization_id} employees={users} />}
-          {data && tab === 'Attendance Settings' && <AttendanceSettingsPage token={session.token} organizationId={session.user.organization_id} />}
-          {data && tab === 'Reports' && <ReportPage today={today} users={users}
+          {data && tab === 'Attendance' && <AttendanceReportsPage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Work Schedule' && <WorkSchedulePage token={session.token} organizationId={attendanceOrganizationId} employees={users} />}
+          {data && tab === 'Breaks' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Leaves' && <LeaveManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} />}
+          {data && tab === 'Attendance Settings' && <AttendanceSettingsPage token={session.token} organizationId={attendanceOrganizationId} />}
+          {(data && (tab === 'Reports' || tab === 'Reports/Working Hours')) && <ReportPage today={today} users={users}
             load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
             onSelectEmployee={openEmployee} />}
+          {data && tab === 'Reports/Daily Attendance' && <AttendanceReportsPage timezone={zone} key="daily" token={session.token} organizationId={attendanceOrganizationId} initialView="daily" />}
+          {data && tab === 'Reports/Monthly Attendance' && <AttendanceReportsPage timezone={zone} key="monthly" token={session.token} organizationId={attendanceOrganizationId} initialView="monthly" />}
+          {data && tab === 'Reports/Check-In / Check-Out' && <AttendanceReportsPage timezone={zone} key="checkin" token={session.token} organizationId={attendanceOrganizationId} initialView="checkin" />}
+          {data && tab === 'Reports/Break Report' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Reports/Leave Report' && <LeaveManagementPage key="leave-report" initialTab="report" token={session.token} organizationId={attendanceOrganizationId} employees={users} />}
+          {data && tab === 'Reports/Overtime Report' && <AttendanceReportsPage timezone={zone} key="overtime" token={session.token} organizationId={attendanceOrganizationId} initialView="overtime" />}
           {data && tab === 'Alerts' && <AlertsPage users={users} today={today} call={call} />}
 
           {data && tab === 'Employees' && (
@@ -1848,125 +1828,48 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             return (
             <section className="panel">
               <div className="gallery-layout">
-                {/* Users selection sidebar */}
-                <aside className="gallery-users-sidebar">
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '10px 14px',
-                      borderBottom: '1px solid var(--border, #e2e8f0)',
-                      fontSize: 13,
-                      fontWeight: 600,
-                    }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <Users size={15} />
-                      Users
-                    </span>
-                    <span className="muted" style={{ fontSize: 12, fontWeight: 500 }}>
-                      {filteredUsers.length} / {users.length}
-                    </span>
+                <aside className="gallery-users-sidebar" aria-label="Screenshot employees">
+                  <div className="gallery-users-header">
+                    <span className="inline-flex items-center gap-2"><Users size={15} /> Users</span>
+                    <span className="muted tabular">{filteredUsers.length} / {users.length}</span>
                   </div>
-
-                  <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--border, #e2e8f0)' }}>
-                    <div style={{ position: 'relative' }}>
-                      <Search
-                        size={14}
-                        style={{
-                          position: 'absolute',
-                          left: 10,
-                          top: '50%',
-                          transform: 'translateY(-50%)',
-                          opacity: 0.5,
-                          pointerEvents: 'none',
-                        }}
-                      />
-                      <input
-                        className="input"
-                        type="text"
-                        value={galleryUserSearch}
-                        onChange={e => {
-                          setGalleryUserSearch(e.target.value);
-                          setGalleryUserPage(0);
-                        }}
-                        placeholder="Search users..."
-                        style={{ paddingLeft: 30, width: '100%', fontSize: 12, height: 32 }}
-                      />
-                    </div>
+                  <div className="gallery-users-search">
+                    <SearchInput
+                      value={galleryUserSearch}
+                      onChange={value => {
+                        setGalleryUserSearch(value);
+                        setGalleryUserPage(0);
+                      }}
+                      placeholder="Search users..."
+                    />
                   </div>
-
-                  <div style={{ maxHeight: 460, overflowY: 'auto' }}>
+                  <div className="gallery-users-list">
                     {pagedUsers.length === 0 ? (
-                      <div className="muted" style={{ padding: '20px 12px', textAlign: 'center', fontSize: 12 }}>
-                        No matching users
-                      </div>
+                      <p className="muted py-4 text-center">No matching users</p>
                     ) : (
-                      pagedUsers.map(u => {
-                        const isSelected = u.user_id === selected;
-                        return (
-                          <button
-                            key={u.user_id}
-                            type="button"
-                            onClick={() => {
-                              setSelected(u.user_id);
-                              resetGallery();
-                              void loadGalleryFor(u.user_id, date, 0);
-                            }}
-                            style={{
-                              width: '100%',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 10,
-                              padding: '9px 12px',
-                              border: 'none',
-                              borderBottom: '1px solid var(--border, #f1f5f9)',
-                              background: isSelected ? 'rgba(14, 165, 233, 0.1)' : 'transparent',
-                              color: 'inherit',
-                              textAlign: 'left',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <span
-                              style={{
-                                width: 30,
-                                height: 30,
-                                borderRadius: '50%',
-                                background: getGalleryAvatarColor(u.name || u.user_id),
-                                color: '#fff',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontSize: 11,
-                                fontWeight: 700,
-                                flexShrink: 0,
-                              }}
-                            >
-                              {getGalleryInitials(u.name || u.user_id)}
-                            </span>
-                            <span style={{ minWidth: 0, flex: 1 }}>
-                              <div
-                                style={{
-                                  fontSize: 13,
-                                  fontWeight: isSelected ? 700 : 500,
-                                  whiteSpace: 'nowrap',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {u.name}
-                              </div>
-                              <div className="muted" style={{ fontSize: 11 }}>
-                                {u.role}
-                              </div>
-                            </span>
-                          </button>
-                        );
-                      })
+                      pagedUsers.map(u => (
+                        <button
+                          key={u.user_id}
+                          type="button"
+                          className="gallery-user"
+                          aria-pressed={u.user_id === selected}
+                          onClick={() => {
+                            setSelected(u.user_id);
+                            resetGallery();
+                            void loadGalleryFor(u.user_id, date, 0);
+                          }}
+                        >
+                          <span className="gallery-user-avatar" style={{ background: getGalleryAvatarColor(u.name || u.user_id) }}>
+                            {getGalleryInitials(u.name || u.user_id)}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-semibold" title={u.name}>{u.name}</span>
+                            <span className="muted block text-xs">{u.role}</span>
+                          </span>
+                        </button>
+                      ))
                     )}
                   </div>
-
                   {totalUserPages > 1 && (
                     <div
                       style={{
@@ -2072,35 +1975,16 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </div>
 
                 {galleryLoaded && (
-                  <div className="shot-filter-tabs" role="tablist" aria-label="Filter screenshots">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={galleryShotFilter === 'all'}
-                      className={galleryShotFilter === 'all' ? 'active' : ''}
-                      onClick={() => setGalleryShotFilter('all')}
-                    >
-                      All Screenshots
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={galleryShotFilter === 'flagged'}
-                      className={galleryShotFilter === 'flagged' ? 'active' : ''}
-                      onClick={() => setGalleryShotFilter('flagged')}
-                    >
-                      Flagged
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={galleryShotFilter === 'flagged_by_me'}
-                      className={galleryShotFilter === 'flagged_by_me' ? 'active' : ''}
-                      onClick={() => setGalleryShotFilter('flagged_by_me')}
-                    >
-                      Flagged By Me
-                    </button>
-                  </div>
+                  <SegmentedControl
+                    ariaLabel="Filter screenshots"
+                    options={[
+                      { value: 'all', label: 'All Screenshots' },
+                      { value: 'flagged', label: 'Flagged' },
+                      { value: 'flagged_by_me', label: 'Flagged By Me' },
+                    ]}
+                    value={galleryShotFilter}
+                    onChange={setGalleryShotFilter}
+                  />
                 )}
 
                 <button
@@ -2445,13 +2329,16 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
                 <section className="settings-card full-span">
                   <div className="settings-card-head">
-                    <h2>Work schedule</h2>
-                    <p>Define active working hours and days for optional schedule enforcement.</p>
+                    <h2>Monitoring schedule</h2>
+                    <p>Set the workspace-wide hours when desktop monitoring is allowed if enforcement is enabled. Manage Day Shift and other employee attendance shifts in Work Schedule.</p>
                   </div>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('Work Schedule')}>
+                    Manage attendance shifts
+                  </button>
 
                   <div className="fields-grid three-col">
                     <label className="field">
-                      <span className="field-label">Working hours start</span>
+                      <span className="field-label">Monitoring start</span>
                       <input
                         className="input tabular"
                         type="time"
@@ -2461,7 +2348,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       />
                     </label>
                     <label className="field">
-                      <span className="field-label">Working hours end</span>
+                      <span className="field-label">Monitoring end</span>
                       <input
                         className="input tabular"
                         type="time"
@@ -2477,7 +2364,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   </div>
 
                   <div className="field">
-                    <span className="field-label">Working days</span>
+                    <span className="field-label">Monitoring days</span>
                     <div className="days-grid">
                       {WEEK_DAYS.map(d => (
                         <label key={d.id} className="day-chip">
@@ -2499,7 +2386,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       name="enforce_working_hours"
                       defaultChecked={data.settings.enforce_working_hours}
                     />
-                    <span>Enforce working hours (only permit monitoring during scheduled hours and days)</span>
+                    <span>Restrict monitoring to these hours and days</span>
                   </label>
                 </section>
               </div>

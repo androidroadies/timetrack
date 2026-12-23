@@ -47,7 +47,7 @@ function buildScheduledTimestamp(dateStr: string, timeStr: string, timeZone = 'A
   return new Date(`${dateStr}T${cleanTime}${offset}`).toISOString()
 }
 
-function computeMetrics(params: {
+export function computeMetrics(params: {
   checkInAt: string | null
   checkOutAt: string | null
   scheduledStartAt: string | null
@@ -85,7 +85,7 @@ function computeMetrics(params: {
   let is_early_departure = false
   let early_departure_minutes = 0
   if (params.checkOutAt && params.scheduledEndAt) {
-    const rawEarly = diffMinutes(params.scheduledEndAt, params.checkOutAt)
+    const rawEarly = diffMinutes(params.checkOutAt, params.scheduledEndAt)
     if (rawEarly > params.earlyDepartureGraceMinutes) {
       is_early_departure = true
       early_departure_minutes = rawEarly
@@ -119,6 +119,14 @@ export async function handleAttendanceAction(
   h: AttendanceHelpers,
 ): Promise<unknown | undefined> {
   const { db, authenticate, resolveOrgId, adminAudit, fail, checked } = h
+
+  async function requireEmployees(orgId: string, userIds: string[], activeOnly: boolean) {
+    let query = db.from('approved_users').select('user_id').eq('organization_id', orgId)
+      .eq('role', 'employee').in('user_id', userIds)
+    if (activeOnly) query = query.eq('status', 'active')
+    const employees = checked(await query)
+    if (employees.length !== userIds.length) fail(404, 'Employee not found')
+  }
 
   // ── 1. WORK SCHEDULE & SETTINGS ──
   if (action === 'get_attendance_settings') {
@@ -220,12 +228,16 @@ export async function handleAttendanceAction(
   if (action === 'assign_shift') {
     const actor = await authenticate(req, ['admin', 'super_admin'])
     const orgId = resolveOrgId(actor, body.organization_id)
-    const userIds: string[] = Array.isArray(body.user_ids) ? body.user_ids.map(String) : body.user_id ? [String(body.user_id)] : []
+    const userIds = [...new Set(Array.isArray(body.user_ids) ? body.user_ids.map(String) : body.user_id ? [String(body.user_id)] : [])]
     const shiftId = String(body.shift_id ?? '')
     const effectiveFrom = String(body.effective_from ?? '')
     const effectiveTo = body.effective_to ? String(body.effective_to) : null
     if (!userIds.length || !shiftId || !effectiveFrom) fail(400, 'Employees, shift, and effective start date are required')
     if (effectiveTo && effectiveTo < effectiveFrom) fail(400, 'Effective end date must be on or after start date')
+
+    await requireEmployees(orgId, userIds, true)
+    const shift = checked(await db.from('work_shifts').select('id').eq('id', shiftId).eq('organization_id', orgId).maybeSingle())
+    if (!shift) fail(404, 'Shift not found')
 
     for (const uid of userIds) {
       const existing = checked(await db.from('employee_shift_assignments').select('id,effective_from,effective_to').eq('organization_id', orgId).eq('user_id', uid))
@@ -350,6 +362,7 @@ export async function handleAttendanceAction(
     const actor = await authenticate(req, ['employee', 'admin', 'super_admin'])
     const orgId = resolveOrgId(actor, body.organization_id)
     const targetUserId = actor.role === 'employee' ? actor.user_id : String(body.user_id ?? actor.user_id)
+    await requireEmployees(orgId, [targetUserId], true)
     const settings = checked(await db.from('organization_attendance_settings').select('*').eq('organization_id', orgId).maybeSingle())
     const tz = settings?.timezone || 'Asia/Kolkata'
     const now = new Date()
@@ -636,6 +649,7 @@ export async function handleAttendanceAction(
     const attendanceDate = String(body.attendance_date ?? '')
     const reason = String(body.reason ?? '').trim()
     if (!userId || !attendanceDate || !reason) fail(400, 'User, date, and mandatory reason are required')
+    await requireEmployees(orgId, [userId], false)
 
     const existing = checked(await db.from('attendance_records').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('attendance_date', attendanceDate).maybeSingle())
     const checkInAt = body.check_in_at ? String(body.check_in_at) : existing?.check_in_at ?? null
@@ -749,6 +763,7 @@ export async function handleAttendanceAction(
     const reason = String(body.reason ?? '').trim()
     if (!leaveTypeId || !fromDate || !reason) fail(400, 'Leave type, date, and reason are required')
     if (toDate < fromDate) fail(400, 'To date cannot be before From date')
+    await requireEmployees(orgId, [targetUserId], true)
 
     const overlapping = checked(await db.from('leave_requests').select('id').eq('organization_id', orgId).eq('user_id', targetUserId).in('status', ['pending', 'approved']).lte('from_date', toDate).gte('to_date', fromDate))
     if (overlapping.length > 0) fail(409, 'Overlapping leave request already exists for these dates')

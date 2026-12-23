@@ -696,6 +696,10 @@ async function handle(req: Request) {
     fail(400, 'Unknown desktop action')
   }
 
+  // Attendance actions check their own roles, including employee sessions from the desktop app.
+  const attendanceResult = await handleAttendanceAction(action, body, req, { db, authenticate, resolveOrgId, adminAudit, fail, checked })
+  if (attendanceResult !== undefined) return attendanceResult
+
   const admin = await authenticate(req, ['admin', 'super_admin'])
   if (action === 'logout') {
     const token = req.headers.get('authorization')!.slice(7)
@@ -1147,8 +1151,6 @@ async function handle(req: Request) {
 
     return { alerts }
   }
-  const attendanceResult = await handleAttendanceAction(action, body, req, { db, authenticate, resolveOrgId, adminAudit, fail, checked })
-  if (attendanceResult !== undefined) return attendanceResult
   fail(400, 'Unknown action')
 }
 

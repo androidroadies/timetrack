@@ -1,0 +1,221 @@
+import {
+  Activity,
+  BarChart3,
+  Bell,
+  CalendarCheck,
+  CalendarClock,
+  CalendarDays,
+  CalendarOff,
+  Clock,
+  Coffee,
+  FileBarChart2,
+  FileCheck2,
+  FileClock,
+  FileSpreadsheet,
+  Images,
+  LayoutDashboard,
+  Monitor,
+  Settings,
+  ShieldAlert,
+  Sliders,
+  Timer,
+  Users,
+} from 'lucide-react';
+import type { NavGroupConfig, NavVisibilityContext } from './types';
+
+export const ADMIN_NAV_GROUPS: NavGroupConfig[] = [
+  {
+    id: 'general',
+    label: 'GENERAL',
+    order: 1,
+    items: [
+      {
+        id: 'Overview',
+        label: 'Overview',
+        icon: LayoutDashboard,
+        order: 1,
+      },
+    ],
+  },
+  {
+    id: 'workforce',
+    label: 'WORKFORCE MANAGEMENT',
+    order: 2,
+    items: [
+      {
+        id: 'Employees',
+        label: 'Employees',
+        icon: Users,
+        order: 1,
+      },
+      {
+        id: 'Work Schedule',
+        label: 'Work Schedule',
+        icon: CalendarClock,
+        order: 2,
+      },
+      {
+        id: 'Attendance',
+        label: 'Attendance',
+        icon: CalendarCheck,
+        order: 3,
+      },
+      {
+        id: 'Breaks',
+        label: 'Breaks',
+        icon: Coffee,
+        order: 4,
+      },
+      {
+        id: 'Leaves',
+        label: 'Leaves',
+        icon: CalendarOff,
+        order: 5,
+      },
+    ],
+  },
+  {
+    id: 'monitoring',
+    label: 'ACTIVITY MONITORING',
+    order: 3,
+    items: [
+      {
+        id: 'Devices',
+        label: 'Devices',
+        icon: Monitor,
+        order: 1,
+      },
+      {
+        id: 'Timeline',
+        label: 'Timeline',
+        icon: Activity,
+        order: 2,
+      },
+      {
+        id: 'Gallery',
+        label: 'Gallery',
+        icon: Images,
+        order: 3,
+      },
+      {
+        id: 'Alerts',
+        label: 'Alerts',
+        icon: Bell,
+        order: 4,
+      },
+    ],
+  },
+  {
+    id: 'reports_audit',
+    label: 'REPORTS & AUDIT',
+    order: 4,
+    items: [
+      {
+        id: 'Reports',
+        label: 'Reports',
+        icon: BarChart3,
+        order: 1,
+        children: [
+          {
+            id: 'Reports/Daily Attendance',
+            label: 'Daily Attendance',
+            icon: FileCheck2,
+            order: 1,
+          },
+          {
+            id: 'Reports/Monthly Attendance',
+            label: 'Monthly Attendance',
+            icon: CalendarDays,
+            order: 2,
+          },
+          {
+            id: 'Reports/Check-In / Check-Out',
+            label: 'Check-In / Check-Out Report',
+            icon: FileClock,
+            order: 3,
+          },
+          {
+            id: 'Reports/Working Hours',
+            label: 'Working Hours Report',
+            icon: Clock,
+            order: 4,
+          },
+          {
+            id: 'Reports/Break Report',
+            label: 'Break Report',
+            icon: Coffee,
+            order: 5,
+          },
+          {
+            id: 'Reports/Leave Report',
+            label: 'Leave Report',
+            icon: FileSpreadsheet,
+            order: 6,
+          },
+          {
+            id: 'Reports/Overtime Report',
+            label: 'Overtime Report',
+            icon: Timer,
+            order: 7,
+          },
+        ],
+      },
+      {
+        id: 'Audit log',
+        label: 'Employee Audit',
+        icon: ShieldAlert,
+        order: 2,
+      },
+    ],
+  },
+  {
+    id: 'configuration',
+    label: 'CONFIGURATION',
+    order: 5,
+    items: [
+      {
+        id: 'Attendance Settings',
+        label: 'Attendance Policy',
+        icon: Sliders,
+        order: 1,
+      },
+      {
+        id: 'Settings',
+        label: 'Settings',
+        icon: Settings,
+        order: 2,
+      },
+    ],
+  },
+];
+
+export function filterNavGroups(
+  groups: NavGroupConfig[],
+  ctx: NavVisibilityContext
+): NavGroupConfig[] {
+  const hasRole = (required?: string[]) => {
+    if (!required || required.length === 0) return true;
+    if (ctx.isSuperAdmin) return true;
+    return required.includes(ctx.role);
+  };
+
+  return [...groups]
+    .sort((a, b) => a.order - b.order)
+    .filter((group) => hasRole(group.requiredRoles) && (group.visible ? group.visible(ctx) : true))
+    .map((group) => {
+      const items = [...group.items]
+        .sort((a, b) => a.order - b.order)
+        .filter((item) => hasRole(item.requiredRoles) && (item.visible ? item.visible(ctx) : true))
+        .map((item) => {
+          if (!item.children) return item;
+          const children = [...item.children]
+            .sort((a, b) => a.order - b.order)
+            .filter((child) => hasRole(child.requiredRoles) && (child.visible ? child.visible(ctx) : true));
+          return { ...item, children };
+        })
+        .filter((item) => !item.children || item.children.length > 0);
+
+      return { ...group, items };
+    })
+    .filter((group) => group.items.length > 0);
+}

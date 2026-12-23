@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
-import { Modal } from './components';
+import { Modal, SegmentedControl } from './components';
 import {
   Camera,
   ChevronLeft,
@@ -250,7 +250,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
         <div className="timeline-date-controls">
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary btn-sm btn-icon"
             onClick={() => setDate(d => shiftDate(d, -1))}
             title="Previous day"
           >
@@ -259,6 +259,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
           <input
             type="date"
             className="input input-sm"
+            aria-label="Timeline date"
             value={date}
             max={today}
             onChange={e => {
@@ -267,7 +268,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
           />
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary btn-sm btn-icon"
             onClick={() => setDate(d => (d < today ? shiftDate(d, 1) : d))}
             disabled={date >= today}
             title="Next day"
@@ -413,35 +414,16 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
               <section className="timeline-modal-section">
                 <div className="timeline-shots-header">
                   <h4>Screenshots</h4>
-                  <div className="shot-filter-tabs" role="tablist" aria-label="Filter screenshots">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={shotFilter === 'all'}
-                      className={shotFilter === 'all' ? 'active' : ''}
-                      onClick={() => setShotFilter('all')}
-                    >
-                      All Screenshots
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={shotFilter === 'flagged'}
-                      className={shotFilter === 'flagged' ? 'active' : ''}
-                      onClick={() => setShotFilter('flagged')}
-                    >
-                      Flagged
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={shotFilter === 'flagged_by_me'}
-                      className={shotFilter === 'flagged_by_me' ? 'active' : ''}
-                      onClick={() => setShotFilter('flagged_by_me')}
-                    >
-                      Flagged By Me
-                    </button>
-                  </div>
+                  <SegmentedControl
+                    ariaLabel="Filter screenshots"
+                    options={[
+                      { value: 'all', label: 'All Screenshots' },
+                      { value: 'flagged', label: 'Flagged' },
+                      { value: 'flagged_by_me', label: 'Flagged By Me' },
+                    ]}
+                    value={shotFilter}
+                    onChange={setShotFilter}
+                  />
                 </div>
                 {(() => {
                   const filteredShots = modalDetails.shots.filter(shot => {
@@ -564,7 +546,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
                 <strong>{previewShot.device_name}</strong>
                 <div className="muted-text" style={{ fontSize: '12px' }}>{formatTime(previewShot.captured_at)}</div>
               </div>
-              <button type="button" className="btn-icon" onClick={() => setPreviewShot(null)} aria-label="Close preview">
+              <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setPreviewShot(null)} aria-label="Close preview">
                 <X size={18} />
               </button>
             </div>

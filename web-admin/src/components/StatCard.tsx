@@ -13,7 +13,7 @@ interface StatCardProps {
  */
 export function StatCard({ label, value, sublabel, icon, className = '' }: StatCardProps) {
   return (
-    <div className={`panel ${className}`.trim()} style={{ padding: '10px 14px' }}>
+    <div className={`panel justify-between ${className}`.trim()} style={{ padding: '10px 14px' }}>
       <div className="flex items-center justify-between gap-[8px]">
         <span className="muted text-[12px]">{label}</span>
         {icon}

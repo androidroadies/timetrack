@@ -1,8 +1,11 @@
 export { AlertBanner, type BannerTone } from './AlertBanner';
 export { Badge, type BadgeTone } from './Badge';
+export { ConfirmDialog } from './ConfirmDialog';
 export { EmptyState } from './EmptyState';
+export { LoadingState } from './LoadingState';
 export { Modal } from './Modal';
 export { Pagination } from './Pagination';
 export { PanelHeader } from './PanelHeader';
 export { SearchInput } from './SearchInput';
+export { SegmentedControl, type SegmentedOption } from './SegmentedControl';
 export { StatCard } from './StatCard';

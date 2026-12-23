@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, Globe, RefreshCw, Usb } from 'lucide-react';
 import type { User } from './api';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
-import { AlertBanner, SearchInput, StatCard } from './components';
+import { AlertBanner, SearchInput, SegmentedControl, StatCard } from './components';
 
 export interface AlertItem {
   id: string;
@@ -138,31 +138,19 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
       <section className="panel">
         <div className="flex flex-wrap items-center justify-between gap-[12px]">
           <div className="flex flex-wrap items-center gap-[8px]">
-            <button
-              type="button"
-              className={`btn btn-sm ${typeFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setTypeFilter('all')}
-            >
-              All ({counts.total})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${typeFilter === 'new_website' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setTypeFilter('new_website')}
-            >
-              <Globe size={14} /> Websites ({counts.websites})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${typeFilter === 'usb_connected' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setTypeFilter('usb_connected')}
-            >
-              <Usb size={14} /> USB Connected ({counts.usb})
-            </button>
+            <SegmentedControl
+              ariaLabel="Filter alerts by type"
+              value={typeFilter}
+              onChange={setTypeFilter}
+              options={[
+                { value: 'all', label: `All (${counts.total})` },
+                { value: 'new_website', label: `Websites (${counts.websites})`, icon: <Globe size={14} /> },
+                { value: 'usb_connected', label: `USB Connected (${counts.usb})`, icon: <Usb size={14} /> },
+              ]}
+            />
 
             <select
-              className="select"
-              style={{ width: 'auto', minWidth: 160 }}
+              className="select w-auto min-w-[160px]"
               value={userFilter}
               onChange={(e) => setUserFilter(e.target.value)}
               aria-label="Filter by employee"
@@ -177,8 +165,7 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
 
             <input
               type="date"
-              className="input"
-              style={{ width: 'auto' }}
+              className="input w-auto"
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
               aria-label="Filter by date"
