@@ -399,14 +399,6 @@ async function bootstrap(): Promise<void> {
     ipcMain.on('supabase:live-screen-viewer', (event, active: unknown) => {
       if (!isMainFrame(event) || typeof active !== 'boolean' || !sharingScreen || viewerActive === active) return;
       viewerActive = active;
-      if (active && shiftRequesterId && !lifetimeRequestId && Notification.isSupported()) {
-        const notification = new Notification({
-          title: 'Live screen viewing started',
-          body: `${screenRequest?.requester_email ?? 'Your approved admin'} is viewing your screen. Stop sharing from Sky Track or the tray.`,
-        });
-        notification.on('click', showOrFocusWindow);
-        notification.show();
-      }
     });
     ipcMain.on('supabase:live-screen-clear', (event) => {
       if (isMainFrame(event)) clearLiveScreen();

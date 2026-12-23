@@ -2310,7 +2310,7 @@ function App() {
 
             <div className="lightbox-stage">
               {previewShot.url ? (
-                <ZoomableScreenshot key={previewShot.id} src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
+                <ZoomableScreenshot src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
               ) : (
                 <span className="muted">Image unavailable</span>
               )}

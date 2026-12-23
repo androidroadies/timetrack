@@ -14,6 +14,11 @@ export function ZoomableScreenshot({ src, alt }: { src: string; alt: string }) {
   useScreenshotWheelZoom(viewport, imageSize !== null, zoomLevels.length - 1, setLevel);
 
   useEffect(() => {
+    setLevel(0);
+    setImageSize(null);
+  }, [src]);
+
+  useEffect(() => {
     const onFullscreenChange = () => {
       setIsFullscreen(document.fullscreenElement === containerRef.current);
     };

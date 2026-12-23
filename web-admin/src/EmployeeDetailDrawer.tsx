@@ -672,7 +672,6 @@ export function EmployeeDetailDrawer({
                   </button>
                   {selectedShot.url ? (
                     <ZoomableScreenshot
-                      key={selectedShot.id}
                       src={selectedShot.url}
                       alt={`Screenshot from ${selectedShot.device_name}`}
                     />

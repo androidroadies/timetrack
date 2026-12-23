@@ -218,20 +218,10 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
 
   const lifetimeOnly = inbox.lifetimeOnly === true || !!lifetimeApproval;
   const showRequest = pending && !reopensWithLifetime;
-  const showPanel = sharing || showRequest || shiftApproval || message;
+  const showPanel = showRequest || (!sharing && shiftApproval) || message;
   const panel = showPanel ? (
     <section className="mt-4 rounded-xl border border-indigo-600 bg-indigo-950/50 p-3 text-sm" aria-label="Live screen sharing">
-      {sharing ? (
-        <>
-          <p className="font-semibold">Live screen sharing</p>
-          <p className="mt-1">Viewer {inbox.request?.requester_email ?? shiftApproval?.adminEmail}</p>
-          {sharing === 'session' && (
-            <button className="mt-2 rounded-lg bg-rose-600 px-3 py-2 font-semibold" onClick={() => stop()}>
-              {shiftApproval ? 'Stop sharing and revoke approval' : 'Stop sharing'}
-            </button>
-          )}
-        </>
-      ) : showRequest && (
+      {showRequest && (
         <>
           <p className="font-semibold">Approve</p>
           <p className="mt-1">{pending.requester_email} would like to view your screen. Everything visible on the display you choose can be seen.</p>
