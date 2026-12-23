@@ -385,6 +385,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   const [galleryUserPage, setGalleryUserPage] = useState(0);
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [flaggingShotId, setFlaggingShotId] = useState<string | null>(null);
+  const [galleryShotFilter, setGalleryShotFilter] = useState<'all' | 'flagged' | 'flagged_by_me'>('all');
   const galleryRequest = useRef(0);
 
   // Audit logs & modals
@@ -1956,9 +1957,51 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </div>
               )}
 
-              {shots.length > 0 ? (
+              {galleryLoaded && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+                  <div className="shot-filter-tabs" role="tablist" aria-label="Filter screenshots">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryShotFilter === 'all'}
+                      className={galleryShotFilter === 'all' ? 'active' : ''}
+                      onClick={() => setGalleryShotFilter('all')}
+                    >
+                      All Screenshots
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryShotFilter === 'flagged'}
+                      className={galleryShotFilter === 'flagged' ? 'active' : ''}
+                      onClick={() => setGalleryShotFilter('flagged')}
+                    >
+                      Flagged
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryShotFilter === 'flagged_by_me'}
+                      className={galleryShotFilter === 'flagged_by_me' ? 'active' : ''}
+                      onClick={() => setGalleryShotFilter('flagged_by_me')}
+                    >
+                      Flagged By Me
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(() => {
+                const filteredGalleryShots = shots.filter(s => {
+                  if (galleryShotFilter === 'flagged') return Boolean(s.is_flagged);
+                  if (galleryShotFilter === 'flagged_by_me') {
+                    return Boolean(s.is_flagged && s.flagged_by);
+                  }
+                  return true;
+                });
+                return filteredGalleryShots.length > 0 ? (
                 <div className="gallery-grid">
-                  {shots.map((s, idx) => (
+                  {filteredGalleryShots.map((s, idx) => (
                     <button
                       type="button"
                       className="shot-card"
@@ -2052,14 +2095,23 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </div>
               ) : (
                 <div className="empty-state">
-                  <strong>{galleryLoaded ? 'No screenshots for this date' : 'Select an employee and date'}</strong>
+                  <strong>
+                    {galleryLoaded
+                      ? galleryShotFilter === 'all'
+                        ? 'No screenshots for this date'
+                        : 'No flagged screenshots for this filter'
+                      : 'Select an employee and date'}
+                  </strong>
                   <p>
                     {galleryLoaded
-                      ? 'No uploaded screenshots were found for the selected employee and date.'
+                      ? galleryShotFilter === 'all'
+                        ? 'No uploaded screenshots were found for the selected employee and date.'
+                        : 'Try switching back to All Screenshots.'
                       : 'Choose an employee above to view their captured screenshots and daily activity timeline.'}
                   </p>
                 </div>
-              )}
+              );
+              })()}
 
               {count > 0 && (
                 <div className="pagination-bar">
