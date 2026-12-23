@@ -4,6 +4,11 @@ import { DailyOverview } from './DailyOverview';
 import { DevicesPage } from './DevicesPage';
 import { EmployeeDetailDrawer } from './EmployeeDetailDrawer';
 import { ReportPage } from './ReportPage';
+import { WorkSchedulePage } from './attendance/WorkSchedulePage';
+import { AttendanceReportsPage } from './attendance/AttendanceReportsPage';
+import { BreakManagementPage } from './attendance/BreakManagementPage';
+import { LeaveManagementPage } from './attendance/LeaveManagementPage';
+import { AttendanceSettingsPage } from './attendance/AttendanceSettingsPage';
 import { SuperAdminPage } from './SuperAdminPage';
 import { TimelinePage } from './TimelinePage';
 import { Pagination } from './components';
@@ -65,7 +70,7 @@ import {
 import skyTrackLogo from './logo.svg';
 import './style.css';
 
-type Tab = 'Overview' | 'Employees' | 'Devices' | 'Timeline' | 'Gallery' | 'Reports' | 'Alerts' | 'Settings' | 'Audit log';
+type Tab = 'Overview' | 'Employees' | 'Devices' | 'Timeline' | 'Gallery' | 'Reports' | 'Alerts' | 'Settings' | 'Audit log' | 'Attendance' | 'Work Schedule' | 'Breaks' | 'Leaves' | 'Attendance Settings';
 type Theme = 'dark' | 'light';
 
 const THEME_KEY = 'skytrack.admin.theme';
@@ -97,6 +102,10 @@ function MacDownloadLinks({
 
 const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'Attendance', label: 'Attendance', icon: Clock },
+  { id: 'Work Schedule', label: 'Work Schedule', icon: Clock },
+  { id: 'Breaks', label: 'Breaks', icon: Clock },
+  { id: 'Leaves', label: 'Leaves', icon: FileText },
   { id: 'Employees', label: 'Employees', icon: Users },
   { id: 'Devices', label: 'Devices', icon: Monitor },
   { id: 'Timeline', label: 'Timeline', icon: Clock },
@@ -104,6 +113,7 @@ const NAV_ITEMS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'Reports', label: 'Reports', icon: FileText },
   { id: 'Alerts', label: 'Alerts', icon: Bell },
   { id: 'Settings', label: 'Settings', icon: SettingsIcon },
+  { id: 'Attendance Settings', label: 'Attendance Policy', icon: SettingsIcon },
   { id: 'Audit log', label: 'Employee audit', icon: FileText },
 ];
 
@@ -1671,6 +1681,11 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               onSelectEmployee={openEmployee}
             />
           )}
+          {data && tab === 'Attendance' && <AttendanceReportsPage token={session.token} organizationId={session.user.organization_id} />}
+          {data && tab === 'Work Schedule' && <WorkSchedulePage token={session.token} organizationId={session.user.organization_id} employees={users} />}
+          {data && tab === 'Breaks' && <BreakManagementPage token={session.token} organizationId={session.user.organization_id} />}
+          {data && tab === 'Leaves' && <LeaveManagementPage token={session.token} organizationId={session.user.organization_id} employees={users} />}
+          {data && tab === 'Attendance Settings' && <AttendanceSettingsPage token={session.token} organizationId={session.user.organization_id} />}
           {data && tab === 'Reports' && <ReportPage today={today} users={users}
             load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
             onSelectEmployee={openEmployee} />}

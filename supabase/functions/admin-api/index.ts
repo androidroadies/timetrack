@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { normalizeBlockedUrls } from '../_shared/blockedUrls.ts'
 import { deleteDriveFile, ensureDriveFolderPath, fetchDriveDataUrl, isGoogleDriveConfigured, uploadDriveJpeg } from '../_shared/googleDrive.ts'
+import { handleAttendanceAction } from './attendance.ts'
 
 const db = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -1146,6 +1147,8 @@ async function handle(req: Request) {
 
     return { alerts }
   }
+  const attendanceResult = await handleAttendanceAction(action, body, req, { db, authenticate, resolveOrgId, adminAudit, fail, checked })
+  if (attendanceResult !== undefined) return attendanceResult
   fail(400, 'Unknown action')
 }
 
