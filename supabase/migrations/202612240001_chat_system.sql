@@ -1,10 +1,10 @@
 -- Organisation-Specific Internal Chat, Group Messaging & File-Sharing System
 -- Enforces strict organisation-level isolation via RLS and helper functions.
+-- Note: public.approved_users uses email (text) as its primary identifier.
 
 -- 1. Helper function to get the authenticated user's active approved_users record
 create or replace function public.current_chat_user()
 returns table (
-  user_id uuid,
   email text,
   name text,
   role text,
@@ -16,7 +16,6 @@ security invoker
 set search_path = public
 as $$
   select
-    au.id as user_id,
     au.email,
     au.name,
     au.role,
@@ -36,7 +35,7 @@ create table if not exists public.chat_conversations (
   description text,
   avatar_url text,
   direct_pair_key text, -- sorted "min_email|max_email" for 1:1 uniqueness within org
-  created_by uuid references public.approved_users(id) on delete set null,
+  created_by text references public.approved_users(email) on delete set null,
   archived_at timestamptz,
   last_message_at timestamptz,
   last_message_preview text,
@@ -56,7 +55,7 @@ create table if not exists public.chat_conversation_members (
   id uuid primary key default gen_random_uuid(),
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  employee_id uuid not null references public.approved_users(id) on delete cascade,
+  employee_email text not null references public.approved_users(email) on delete cascade,
   role text not null default 'member' check (role in ('owner', 'admin', 'member')),
   joined_at timestamptz not null default now(),
   removed_at timestamptz,
@@ -68,10 +67,10 @@ create table if not exists public.chat_conversation_members (
 );
 
 create unique index if not exists chat_conv_members_unique_idx
-  on public.chat_conversation_members (conversation_id, employee_id);
+  on public.chat_conversation_members (conversation_id, employee_email);
 
 create index if not exists chat_conv_members_emp_idx
-  on public.chat_conversation_members (employee_id, organization_id)
+  on public.chat_conversation_members (employee_email, organization_id)
   where removed_at is null;
 
 -- 4. Messages
@@ -79,13 +78,13 @@ create table if not exists public.chat_messages (
   id uuid primary key default gen_random_uuid(),
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  sender_id uuid not null references public.approved_users(id) on delete cascade,
+  sender_email text not null references public.approved_users(email) on delete cascade,
   client_message_id text not null, -- idempotency key for deduplication
   content text not null default '',
   message_type text not null default 'text' check (message_type in ('text', 'file', 'system', 'announcement')),
   reply_to_id uuid references public.chat_messages(id) on delete set null,
   forwarded_from_id uuid references public.chat_messages(id) on delete set null,
-  mentions uuid[] not null default '{}',
+  mentions text[] not null default '{}',
   is_pinned boolean not null default false,
   is_announcement boolean not null default false,
   edited_at timestamptz,
@@ -94,7 +93,7 @@ create table if not exists public.chat_messages (
 );
 
 create unique index if not exists chat_messages_client_dedup_uidx
-  on public.chat_messages (conversation_id, sender_id, client_message_id);
+  on public.chat_messages (conversation_id, sender_email, client_message_id);
 
 create index if not exists chat_messages_conv_created_idx
   on public.chat_messages (conversation_id, created_at desc);
@@ -108,7 +107,7 @@ create table if not exists public.chat_message_attachments (
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  uploader_id uuid not null references public.approved_users(id) on delete cascade,
+  uploader_email text not null references public.approved_users(email) on delete cascade,
   file_name text not null,
   file_size bigint not null check (file_size >= 0),
   mime_type text not null,
@@ -130,10 +129,10 @@ create table if not exists public.chat_message_reactions (
   id uuid primary key default gen_random_uuid(),
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  employee_id uuid not null references public.approved_users(id) on delete cascade,
+  employee_email text not null references public.approved_users(email) on delete cascade,
   emoji text not null,
   created_at timestamptz not null default now(),
-  unique (message_id, employee_id, emoji)
+  unique (message_id, employee_email, emoji)
 );
 
 -- 7. Message Read & Delivery Receipts
@@ -141,15 +140,15 @@ create table if not exists public.chat_message_receipts (
   id uuid primary key default gen_random_uuid(),
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  employee_id uuid not null references public.approved_users(id) on delete cascade,
+  employee_email text not null references public.approved_users(email) on delete cascade,
   delivered_at timestamptz,
   read_at timestamptz,
-  unique (message_id, employee_id)
+  unique (message_id, employee_email)
 );
 
 -- 8. User Presence & Typing
 create table if not exists public.chat_user_presence (
-  employee_id uuid primary key references public.approved_users(id) on delete cascade,
+  employee_email text primary key references public.approved_users(email) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
   status text not null default 'offline' check (status in ('online', 'away', 'offline')),
   last_seen_at timestamptz not null default now(),
@@ -179,7 +178,7 @@ create table if not exists public.chat_org_settings (
 
 -- 10. Employee Chat Permissions & Notification Preferences
 create table if not exists public.chat_employee_permissions (
-  employee_id uuid primary key references public.approved_users(id) on delete cascade,
+  employee_email text primary key references public.approved_users(email) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
   chat_enabled boolean not null default true,
   can_create_groups boolean not null default true,
@@ -196,10 +195,10 @@ create table if not exists public.chat_reported_messages (
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  reported_by uuid not null references public.approved_users(id) on delete cascade,
+  reported_by text not null references public.approved_users(email) on delete cascade,
   reason text not null,
   status text not null default 'open' check (status in ('open', 'reviewed', 'dismissed', 'action_taken')),
-  reviewed_by uuid references public.approved_users(id) on delete set null,
+  reviewed_by text references public.approved_users(email) on delete set null,
   reviewed_at timestamptz,
   created_at timestamptz not null default now()
 );
@@ -207,7 +206,7 @@ create table if not exists public.chat_reported_messages (
 create table if not exists public.chat_audit_events (
   id uuid primary key default gen_random_uuid(),
   organization_id text not null references public.organizations(id) on delete cascade,
-  actor_id uuid references public.approved_users(id) on delete set null,
+  actor_email text references public.approved_users(email) on delete set null,
   action text not null,
   target_type text not null,
   target_id text not null,
@@ -239,7 +238,7 @@ create policy "chat_conversations_select" on public.chat_conversations
       select 1 from public.current_chat_user() u
       join public.chat_conversation_members m
         on m.conversation_id = chat_conversations.id
-       and m.employee_id = u.user_id
+       and lower(m.employee_email) = lower(u.email)
        and m.removed_at is null
       where u.organization_id = chat_conversations.organization_id
     )
@@ -261,7 +260,7 @@ create policy "chat_conversations_update" on public.chat_conversations
       select 1 from public.current_chat_user() u
       join public.chat_conversation_members m
         on m.conversation_id = chat_conversations.id
-       and m.employee_id = u.user_id
+       and lower(m.employee_email) = lower(u.email)
        and m.removed_at is null
       where u.organization_id = chat_conversations.organization_id
     )
@@ -289,7 +288,7 @@ create policy "chat_messages_select" on public.chat_messages
       select 1 from public.current_chat_user() u
       join public.chat_conversation_members m
         on m.conversation_id = chat_messages.conversation_id
-       and m.employee_id = u.user_id
+       and lower(m.employee_email) = lower(u.email)
        and m.removed_at is null
       where u.organization_id = chat_messages.organization_id
     )
@@ -302,10 +301,10 @@ create policy "chat_messages_insert" on public.chat_messages
       select 1 from public.current_chat_user() u
       join public.chat_conversation_members m
         on m.conversation_id = chat_messages.conversation_id
-       and m.employee_id = u.user_id
+       and lower(m.employee_email) = lower(u.email)
        and m.removed_at is null
       where u.organization_id = chat_messages.organization_id
-        and u.user_id = chat_messages.sender_id
+        and lower(u.email) = lower(chat_messages.sender_email)
     )
   );
 
@@ -315,14 +314,14 @@ create policy "chat_messages_update" on public.chat_messages
     exists (
       select 1 from public.current_chat_user() u
       where u.organization_id = chat_messages.organization_id
-        and u.user_id = chat_messages.sender_id
+        and lower(u.email) = lower(chat_messages.sender_email)
     )
   )
   with check (
     exists (
       select 1 from public.current_chat_user() u
       where u.organization_id = chat_messages.organization_id
-        and u.user_id = chat_messages.sender_id
+        and lower(u.email) = lower(chat_messages.sender_email)
     )
   );
 
@@ -333,7 +332,7 @@ create policy "chat_attachments_select" on public.chat_message_attachments
       select 1 from public.current_chat_user() u
       join public.chat_conversation_members m
         on m.conversation_id = chat_message_attachments.conversation_id
-       and m.employee_id = u.user_id
+       and lower(m.employee_email) = lower(u.email)
        and m.removed_at is null
       where u.organization_id = chat_message_attachments.organization_id
     )
