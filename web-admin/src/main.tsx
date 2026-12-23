@@ -2035,6 +2035,38 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   </div>
                 </div>
 
+                {galleryLoaded && (
+                  <div className="shot-filter-tabs" role="tablist" aria-label="Filter screenshots">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryShotFilter === 'all'}
+                      className={galleryShotFilter === 'all' ? 'active' : ''}
+                      onClick={() => setGalleryShotFilter('all')}
+                    >
+                      All Screenshots
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryShotFilter === 'flagged'}
+                      className={galleryShotFilter === 'flagged' ? 'active' : ''}
+                      onClick={() => setGalleryShotFilter('flagged')}
+                    >
+                      Flagged
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryShotFilter === 'flagged_by_me'}
+                      className={galleryShotFilter === 'flagged_by_me' ? 'active' : ''}
+                      onClick={() => setGalleryShotFilter('flagged_by_me')}
+                    >
+                      Flagged By Me
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -2104,39 +2136,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </div>
               )}
 
-              {galleryLoaded && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
-                  <div className="shot-filter-tabs" role="tablist" aria-label="Filter screenshots">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={galleryShotFilter === 'all'}
-                      className={galleryShotFilter === 'all' ? 'active' : ''}
-                      onClick={() => setGalleryShotFilter('all')}
-                    >
-                      All Screenshots
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={galleryShotFilter === 'flagged'}
-                      className={galleryShotFilter === 'flagged' ? 'active' : ''}
-                      onClick={() => setGalleryShotFilter('flagged')}
-                    >
-                      Flagged
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={galleryShotFilter === 'flagged_by_me'}
-                      className={galleryShotFilter === 'flagged_by_me' ? 'active' : ''}
-                      onClick={() => setGalleryShotFilter('flagged_by_me')}
-                    >
-                      Flagged By Me
-                    </button>
-                  </div>
-                </div>
-              )}
+
 
               {(() => {
                 const filteredGalleryShots = shots.filter(s => {
