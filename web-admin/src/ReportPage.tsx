@@ -29,18 +29,22 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
     return `${h}h ${String(m).padStart(2, '0')}m${s ? ` ${String(s).padStart(2, '0')}s` : ''}`;
   };
 
-  async function generate(event: FormEvent) {
-    event.preventDefault();
-    if (!validReportRange(start, end)) {
+  async function runReport(s: string, e: string) {
+    if (!validReportRange(s, e)) {
       setError('Choose valid dates in order, up to 90 days apart inclusive.');
       return;
     }
     setLoading(true);
     setError('');
     setResult(null);
-    try { setResult({ start, end, rows: await load(start, end, userId || undefined) }); }
+    try { setResult({ start: s, end: e, rows: await load(s, e, userId || undefined) }); }
     catch (err) { setError(err instanceof Error ? err.message : 'Could not generate report.'); }
     finally { setLoading(false); }
+  }
+
+  async function generate(event: FormEvent) {
+    event.preventDefault();
+    await runReport(start, end);
   }
 
   function exportCsv() {
@@ -57,8 +61,7 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
     const first = new Date(Date.parse(today) - (days - 1) * 86400000).toISOString().slice(0, 10);
     setStart(first);
     setEnd(today);
-    setResult(null);
-    setError('');
+    void runReport(first, today);
   }
 
   return <section className="panel report-panel">

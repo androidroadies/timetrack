@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Calendar, Clock, Plus, Trash2, Users } from 'lucide-react';
+import { Calendar, Check, Clock, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { api, type User } from '../api';
 import { AlertBanner, Badge, EmptyState, Modal, PanelHeader, SegmentedControl } from '../components';
 
@@ -79,6 +79,12 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
 
   // Assignment form
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [empSearch, setEmpSearch] = useState('');
+  const [editingAssignmentId, setEditingAssignmentId] = useState<string | null>(null);
+  const [editAssignmentShiftId, setEditAssignmentShiftId] = useState('');
+  const [editAssignmentFrom, setEditAssignmentFrom] = useState('');
+  const [editAssignmentTo, setEditAssignmentTo] = useState('');
+  const [savingAssignment, setSavingAssignment] = useState(false);
   const [assignShiftId, setAssignShiftId] = useState('');
   const [effectiveFrom, setEffectiveFrom] = useState(new Date().toISOString().slice(0, 10));
   const [effectiveTo, setEffectiveTo] = useState('');
@@ -258,53 +264,102 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
             </h4>
             <div className="grid gap-3 md:grid-cols-4">
               <div className="field md:col-span-2">
-                <label htmlFor="shift-employees" className="field-label">Employees (hold Ctrl/Cmd for multiple)</label>
-                <select id="shift-employees"
-                  multiple
-                  value={selectedUserIds}
-                  onChange={e => setSelectedUserIds(Array.from(e.target.selectedOptions, o => o.value))}
-                  className="select"
-                  required
-                >
-                  {employees.filter(u => u.role === 'employee').map(emp => (
-                    <option key={emp.user_id} value={emp.user_id}>{emp.name} ({emp.email})</option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-2">
-                <label htmlFor="shift-assignment" className="field-label">Shift</label>
-                <select id="shift-assignment"
-                  value={assignShiftId}
-                  onChange={e => setAssignShiftId(e.target.value)}
-                  className="select"
-                  required
-                >
-                  {shifts.map(s => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-                <label htmlFor="shift-effective-from" className="field-label">Effective From</label>
-                <input id="shift-effective-from"
-                  type="date"
-                  value={effectiveFrom}
-                  onChange={e => setEffectiveFrom(e.target.value)}
-                  className="input"
-                  required
+                <div className="flex items-center justify-between gap-2 mb-1 h-7">
+                  <span className="field-label mb-0">
+                    Employees {selectedUserIds.length > 0 ? `(${selectedUserIds.length} selected)` : ''}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        const q = empSearch.trim().toLowerCase();
+                        const visible = employees
+                          .filter(u => u.role === 'employee')
+                          .filter(u => !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q))
+                          .map(u => u.user_id);
+                        setSelectedUserIds(prev => Array.from(new Set([...prev, ...visible])));
+                      }}
+                    >
+                      Select all
+                    </button>
+                    {selectedUserIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setSelectedUserIds([])}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="search"
+                  className="input input-sm mb-1.5"
+                  placeholder="Search employees by name or email…"
+                  aria-label="Search employees to assign shift"
+                  value={empSearch}
+                  onChange={e => setEmpSearch(e.target.value)}
                 />
+                <div
+                  className="border rounded-md p-1.5 max-h-36 overflow-y-auto space-y-1"
+                  style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+                  role="group"
+                  aria-label="Employees"
+                >
+                  {employees
+                    .filter(u => u.role === 'employee')
+                    .filter(u => {
+                      const q = empSearch.trim().toLowerCase();
+                      return !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+                    })
+                    .map(emp => {
+                      const checked = selectedUserIds.includes(emp.user_id);
+                      return (
+                        <label
+                          key={emp.user_id}
+                          className="flex items-center gap-2 px-2 py-1 rounded cursor-pointer text-sm hover:bg-black/5 dark:hover:bg-white/5"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              setSelectedUserIds(prev =>
+                                checked ? prev.filter(id => id !== emp.user_id) : [...prev, emp.user_id],
+                              );
+                            }}
+                          />
+                          <span className="truncate">
+                            {emp.name} <span className="muted text-xs">({emp.email})</span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                </div>
               </div>
-              <div className="space-y-2">
-                <label htmlFor="shift-effective-to" className="field-label">Effective To (optional)</label>
-                <input id="shift-effective-to"
-                  type="date"
-                  value={effectiveTo}
-                  onChange={e => setEffectiveTo(e.target.value)}
-                  className="input"
-                />
+              <div className="md:col-span-2 space-y-3">
+                <div className="field">
+                  <div className="flex items-center h-7 mb-1">
+                    <label htmlFor="shift-assignment" className="field-label mb-0">Shift</label>
+                  </div>
+                  <select id="shift-assignment"
+                    value={assignShiftId}
+                    onChange={e => setAssignShiftId(e.target.value)}
+                    className="select"
+                    required
+                  >
+                    {shifts.map(s => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                </div>
                 <button
                   type="submit"
-                  className="btn btn-primary btn-sm btn-full mt-4"
+                  className="btn btn-primary btn-sm btn-full"
+                  disabled={selectedUserIds.length === 0}
                 >
-                  Assign Shift
+                  Assign Shift{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
                 </button>
               </div>
             </div>
@@ -317,33 +372,107 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                   <tr>
                     <th>Employee</th>
                     <th>Shift</th>
-                    <th>Effective From</th>
-                    <th>Effective To</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {assignments.map(a => (
-                    <tr key={a.id}>
-                      <td className="font-medium">{a.user?.name || a.user_id}</td>
-                      <td>{a.shift?.name || '—'}</td>
-                      <td>{a.effective_from}</td>
-                      <td>{a.effective_to || 'Ongoing'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api('delete_shift_assignment', token, { id: a.id, organization_id: organizationId });
-                            await loadAll();
-                          }}
-                          className="btn btn-danger btn-icon btn-sm"
-                          aria-label="Remove shift assignment"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {assignments.map(a => {
+                    const isEditing = editingAssignmentId === a.id;
+                    return (
+                      <tr key={a.id}>
+                        <td className="font-medium">{a.user?.name || a.user_id}</td>
+                        <td>
+                          {isEditing ? (
+                            <select
+                              className="select input-sm"
+                              aria-label="New shift"
+                              value={editAssignmentShiftId}
+                              onChange={e => setEditAssignmentShiftId(e.target.value)}
+                            >
+                              {shifts.map(s => (
+                                <option key={s.id} value={s.id}>{s.name}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            a.shift?.name || '—'
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-icon btn-sm"
+                                aria-label="Save shift change"
+                                disabled={savingAssignment || !editAssignmentShiftId || !editAssignmentFrom}
+                                onClick={async () => {
+                                  setSavingAssignment(true);
+                                  setError('');
+                                  setSuccess('');
+                                  try {
+                                    await api('delete_shift_assignment', token, { id: a.id, organization_id: organizationId });
+                                    await api('assign_shift', token, {
+                                      organization_id: organizationId,
+                                      user_ids: [a.user_id],
+                                      shift_id: editAssignmentShiftId,
+                                      effective_from: editAssignmentFrom,
+                                      effective_to: editAssignmentTo || null,
+                                    });
+                                    setEditingAssignmentId(null);
+                                    setSuccess('Shift updated.');
+                                    await loadAll();
+                                  } catch (err) {
+                                    setError(err instanceof Error ? err.message : 'Failed to update shift');
+                                  } finally {
+                                    setSavingAssignment(false);
+                                  }
+                                }}
+                              >
+                                <Check size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-icon btn-sm"
+                                aria-label="Cancel shift change"
+                                disabled={savingAssignment}
+                                onClick={() => setEditingAssignmentId(null)}
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-icon btn-sm"
+                                aria-label="Change shift"
+                                title="Change shift"
+                                onClick={() => {
+                                  setEditingAssignmentId(a.id);
+                                  setEditAssignmentShiftId(a.shift_id || shifts[0]?.id || '');
+                                  setEditAssignmentFrom(a.effective_from);
+                                  setEditAssignmentTo(a.effective_to || '');
+                                }}
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api('delete_shift_assignment', token, { id: a.id, organization_id: organizationId });
+                                  await loadAll();
+                                }}
+                                className="btn btn-danger btn-icon btn-sm"
+                                aria-label="Remove shift assignment"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

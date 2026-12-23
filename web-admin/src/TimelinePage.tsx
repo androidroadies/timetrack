@@ -295,6 +295,16 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
               value={search}
               onChange={e => setSearch(e.target.value)}
             />
+            {search && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm"
+                aria-label="Clear employee filter"
+                onClick={() => setSearch('')}
+              >
+                <X size={13} />
+              </button>
+            )}
           </div>
           <button
             type="button"

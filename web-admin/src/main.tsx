@@ -2216,7 +2216,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         defaultValue={data.settings.screenshot_interval_seconds}
                         required
                       />
-                      <span className="field-hint">30 – 3600 seconds</span>
+                      <span className="field-hint">30 – 3600 seconds (recommended: 300)</span>
                     </label>
                     <label className="field">
                       <span className="field-label">JPEG quality</span>
@@ -2229,7 +2229,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         defaultValue={data.settings.screenshot_quality}
                         required
                       />
-                      <span className="field-hint">30 – 100</span>
+                      <span className="field-hint">30 – 100 (recommended: 70)</span>
                     </label>
                     <label className="field">
                       <span className="field-label">Maximum width (px)</span>
@@ -2242,7 +2242,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         defaultValue={data.settings.screenshot_max_width}
                         required
                       />
-                      <span className="field-hint">800 – 3840 px</span>
+                      <span className="field-hint">800 – 3840 px (recommended: 1280)</span>
                     </label>
                   </div>
                 </section>
@@ -2264,7 +2264,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         defaultValue={data.settings.idle_timeout_seconds ?? 60}
                         required
                       />
-                      <span className="field-hint">60 – 3600 seconds</span>
+                      <span className="field-hint">60 – 3600 seconds (recommended: 300)</span>
                     </label>
                     <label className="field">
                       <span className="field-label">Sync interval (sec)</span>
@@ -2277,7 +2277,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         defaultValue={data.settings.sync_interval_seconds}
                         required
                       />
-                      <span className="field-hint">15 – 1800 seconds</span>
+                      <span className="field-hint">15 – 1800 seconds (recommended: 60)</span>
                     </label>
                     <label className="field">
                       <span className="field-label">Screenshot and activity retention (days)</span>
@@ -2330,7 +2330,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 <section className="settings-card full-span">
                   <div className="settings-card-head">
                     <h2>Monitoring schedule</h2>
-                    <p>Set the workspace-wide hours when desktop monitoring is allowed if enforcement is enabled. Manage Day Shift and other employee attendance shifts in Work Schedule.</p>
+                    <p>Desktop monitoring uses each employee’s active assigned shift, or the workspace’s default shift. The hours and days below apply when neither is available.</p>
                   </div>
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('Work Schedule')}>
                     Manage attendance shifts
@@ -2338,7 +2338,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
                   <div className="fields-grid three-col">
                     <label className="field">
-                      <span className="field-label">Monitoring start</span>
+                      <span className="field-label">Fallback start</span>
                       <input
                         className="input tabular"
                         type="time"
@@ -2348,7 +2348,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       />
                     </label>
                     <label className="field">
-                      <span className="field-label">Monitoring end</span>
+                      <span className="field-label">Fallback end</span>
                       <input
                         className="input tabular"
                         type="time"
@@ -2364,7 +2364,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   </div>
 
                   <div className="field">
-                    <span className="field-label">Monitoring days</span>
+                    <span className="field-label">Fallback days</span>
                     <div className="days-grid">
                       {WEEK_DAYS.map(d => (
                         <label key={d.id} className="day-chip">
@@ -2386,13 +2386,16 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       name="enforce_working_hours"
                       defaultChecked={data.settings.enforce_working_hours}
                     />
-                    <span>Restrict monitoring to these hours and days</span>
+                    <span>Restrict monitoring to each employee’s effective schedule</span>
                   </label>
                 </section>
               </div>
 
-              <div className="settings-footer">
-                <button className="btn btn-primary" disabled={busy}>
+              <div className="settings-footer sticky bottom-0 z-10 flex items-center justify-end gap-2 py-3 bg-[var(--bg-canvas)]/95 backdrop-blur border-t border-[var(--border)]">
+                <button type="reset" className="btn btn-secondary" disabled={busy}>
+                  Reset
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={busy}>
                   {busy ? 'Saving…' : 'Save settings'}
                 </button>
               </div>

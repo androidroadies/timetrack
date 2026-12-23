@@ -24,7 +24,7 @@ export interface AttendanceHelpers {
   checked: <T>(result: { data: T; error: unknown }) => T
 }
 
-function getLocalDate(date = new Date(), timeZone = 'Asia/Kolkata'): string {
+export function getLocalDate(date = new Date(), timeZone = 'Asia/Kolkata'): string {
   return new Intl.DateTimeFormat('en-CA', {
     year: 'numeric',
     month: '2-digit',
@@ -33,18 +33,50 @@ function getLocalDate(date = new Date(), timeZone = 'Asia/Kolkata'): string {
   }).format(date)
 }
 
-function diffMinutes(startIso: string, endIso: string): number {
+function diffSeconds(startIso: string, endIso: string): number {
   const s = Date.parse(startIso)
   const e = Date.parse(endIso)
   if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return 0
-  return Math.floor((e - s) / 60000)
+  return Math.floor((e - s) / 1000)
 }
 
-function buildScheduledTimestamp(dateStr: string, timeStr: string, timeZone = 'Asia/Kolkata'): string {
-  // For Asia/Kolkata (+05:30) or general ISO construction
-  const offset = timeZone === 'Asia/Kolkata' ? '+05:30' : 'Z'
+function diffMinutes(startIso: string, endIso: string): number {
+  return Math.floor(diffSeconds(startIso, endIso) / 60)
+}
+
+function getTimeZoneOffsetMinutes(date: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date)
+  const map: Record<string, number> = {}
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = Number(p.value)
+  }
+  const hour = map.hour === 24 ? 0 : map.hour
+  const utcFromLocal = Date.UTC(map.year, map.month - 1, map.day, hour, map.minute, map.second)
+  return Math.round((utcFromLocal - date.getTime()) / 60000)
+}
+
+export function buildScheduledTimestamp(dateStr: string, timeStr: string, timeZone = 'Asia/Kolkata'): string {
   const cleanTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr
-  return new Date(`${dateStr}T${cleanTime}${offset}`).toISOString()
+  const [y, m, d] = dateStr.split('-').map(Number)
+  const [hh, mm, ss] = cleanTime.split(':').map(Number)
+  const approxUtc = new Date(Date.UTC(y, m - 1, d, hh, mm, ss))
+  const offsetMin = getTimeZoneOffsetMinutes(approxUtc, timeZone)
+  return new Date(approxUtc.getTime() - offsetMin * 60000).toISOString()
+}
+
+function localDayRangeIso(dateStr: string, timeZone = 'Asia/Kolkata'): { startIso: string; endIso: string } {
+  const startIso = buildScheduledTimestamp(dateStr, '00:00:00', timeZone)
+  const endIso = buildScheduledTimestamp(dateStr, '23:59:59', timeZone)
+  return { startIso, endIso }
 }
 
 export function computeMetrics(params: {
@@ -61,18 +93,23 @@ export function computeMetrics(params: {
   breaks: Array<{ start_at: string; end_at: string | null; is_paid: boolean }>
 }) {
   const expected = Math.max(0, params.scheduledDurationMinutes - params.scheduledUnpaidBreakMinutes)
-  let total_break_minutes = 0
-  let paid_break_minutes = 0
-  let unpaid_break_minutes = 0
+  let total_break_seconds = 0
+  let paid_break_seconds = 0
+  let unpaid_break_seconds = 0
   for (const b of params.breaks) {
     if (!b.end_at) continue
-    const m = diffMinutes(b.start_at, b.end_at)
-    total_break_minutes += m
-    if (b.is_paid) paid_break_minutes += m
-    else unpaid_break_minutes += m
+    const s = diffSeconds(b.start_at, b.end_at)
+    total_break_seconds += s
+    if (b.is_paid) paid_break_seconds += s
+    else unpaid_break_seconds += s
   }
-  const gross_minutes = params.checkInAt && params.checkOutAt ? diffMinutes(params.checkInAt, params.checkOutAt) : 0
-  const net_minutes = Math.max(0, gross_minutes - unpaid_break_minutes)
+  const gross_seconds = params.checkInAt && params.checkOutAt ? diffSeconds(params.checkInAt, params.checkOutAt) : 0
+  const net_seconds = Math.max(0, gross_seconds - unpaid_break_seconds)
+  const total_break_minutes = Math.floor(total_break_seconds / 60)
+  const paid_break_minutes = Math.floor(paid_break_seconds / 60)
+  const unpaid_break_minutes = Math.floor(unpaid_break_seconds / 60)
+  const gross_minutes = Math.floor(gross_seconds / 60)
+  const net_minutes = Math.floor(net_seconds / 60)
   let is_late = false
   let late_minutes = 0
   if (params.checkInAt && params.scheduledStartAt) {
@@ -110,6 +147,23 @@ export function computeMetrics(params: {
     is_early_departure,
     early_departure_minutes,
   }
+}
+
+export async function resolveEmployeeShift(
+  { db, checked }: Pick<AttendanceHelpers, 'db' | 'checked'>,
+  orgId: string,
+  userId: string,
+  date: string,
+) {
+  const assignments = checked(await db.from('employee_shift_assignments')
+    .select('effective_to, shift:work_shifts(*)')
+    .eq('organization_id', orgId).eq('user_id', userId)
+    .lte('effective_from', date).or(`effective_to.is.null,effective_to.gte.${date}`)
+    .order('effective_from', { ascending: false }).order('created_at', { ascending: false }))
+  const assignment = assignments.find(({ shift }) => shift?.organization_id === orgId && shift.is_active)
+  return assignment?.shift ?? checked(await db.from('work_shifts').select('*')
+    .eq('organization_id', orgId).eq('is_default', true).eq('is_active', true)
+    .order('created_at').order('id').limit(1).maybeSingle())
 }
 
 export async function handleAttendanceAction(
@@ -348,12 +402,7 @@ export async function handleAttendanceAction(
     const activeBreak = breaks.find(b => !b.end_at) ?? null
 
     // Find assigned shift for today
-    const assignments = checked(await db.from('employee_shift_assignments').select('*, shift:work_shifts(*)').eq('organization_id', orgId).eq('user_id', targetUserId).lte('effective_from', today).order('effective_from', { ascending: false }))
-    const activeAssignment = assignments.find(a => !a.effective_to || a.effective_to >= today)
-    let shift = activeAssignment?.shift ?? null
-    if (!shift) {
-      shift = checked(await db.from('work_shifts').select('*').eq('organization_id', orgId).eq('is_default', true).eq('is_active', true).maybeSingle())
-    }
+    const shift = await resolveEmployeeShift(h, orgId, targetUserId, today)
 
     return { today, timezone: tz, record, breaks, activeBreak, shift }
   }
@@ -376,12 +425,7 @@ export async function handleAttendanceAction(
       fail(409, 'Attendance already completed for today')
     }
 
-    const assignments = checked(await db.from('employee_shift_assignments').select('*, shift:work_shifts(*)').eq('organization_id', orgId).eq('user_id', targetUserId).lte('effective_from', today).order('effective_from', { ascending: false }))
-    const activeAssignment = assignments.find(a => !a.effective_to || a.effective_to >= today)
-    let shift = activeAssignment?.shift ?? null
-    if (!shift) {
-      shift = checked(await db.from('work_shifts').select('*').eq('organization_id', orgId).eq('is_default', true).eq('is_active', true).maybeSingle())
-    }
+    const shift = await resolveEmployeeShift(h, orgId, targetUserId, today)
 
     const scheduledStartAt = shift ? buildScheduledTimestamp(today, shift.start_time, tz) : null
     const scheduledEndAt = shift ? buildScheduledTimestamp(today, shift.end_time, tz) : null
@@ -419,7 +463,13 @@ export async function handleAttendanceAction(
     const nowIso = new Date().toISOString()
     const today = getLocalDate(new Date(), tz)
 
-    const record = checked(await db.from('attendance_records').select('*').eq('organization_id', orgId).eq('user_id', targetUserId).eq('attendance_date', today).maybeSingle())
+    let record = checked(await db.from('attendance_records').select('*')
+      .eq('organization_id', orgId).eq('user_id', targetUserId)
+      .not('check_in_at', 'is', null).is('check_out_at', null)
+      .order('attendance_date', { ascending: false }).limit(1).maybeSingle())
+    if (!record) {
+      record = checked(await db.from('attendance_records').select('*').eq('organization_id', orgId).eq('user_id', targetUserId).eq('attendance_date', today).maybeSingle())
+    }
     if (!record || !record.check_in_at) fail(400, 'Cannot check out without an active check-in')
     if (record.check_out_at) fail(409, 'Already checked out for today')
 
@@ -441,6 +491,9 @@ export async function handleAttendanceAction(
       }
     }
 
+    const shift = record.shift_id
+      ? checked(await db.from('work_shifts').select('late_grace_minutes,early_departure_grace_minutes').eq('id', record.shift_id).maybeSingle())
+      : null
     const metrics = computeMetrics({
       checkInAt: record.check_in_at,
       checkOutAt: nowIso,
@@ -448,8 +501,8 @@ export async function handleAttendanceAction(
       scheduledEndAt: record.scheduled_end_at,
       scheduledDurationMinutes: record.scheduled_duration_minutes,
       scheduledUnpaidBreakMinutes: record.scheduled_unpaid_break_minutes,
-      lateGraceMinutes: settings?.late_grace_minutes ?? 15,
-      earlyDepartureGraceMinutes: settings?.early_departure_grace_minutes ?? 15,
+      lateGraceMinutes: shift?.late_grace_minutes ?? settings?.late_grace_minutes ?? 15,
+      earlyDepartureGraceMinutes: shift?.early_departure_grace_minutes ?? settings?.early_departure_grace_minutes ?? 15,
       overtimeEnabled: settings?.overtime_enabled !== false,
       overtimeMinMinutes: settings?.overtime_min_minutes ?? 30,
       breaks,
@@ -555,7 +608,10 @@ export async function handleAttendanceAction(
   if (action === 'daily_attendance_report') {
     const actor = await authenticate(req, ['admin', 'super_admin'])
     const orgId = resolveOrgId(actor, body.organization_id)
-    const dateStr = String(body.date ?? getLocalDate())
+    const settings = checked(await db.from('organization_attendance_settings').select('timezone').eq('organization_id', orgId).maybeSingle())
+    const tz = settings?.timezone || 'Asia/Kolkata'
+    const orgToday = getLocalDate(new Date(), tz)
+    const dateStr = String(body.date ?? orgToday)
     const employees = checked(await db.from('approved_users').select('user_id,name,email,department,role,status').eq('organization_id', orgId).eq('role', 'employee').eq('status', 'active').order('name'))
     const records = checked(await db.from('attendance_records').select('*').eq('organization_id', orgId).eq('attendance_date', dateStr))
     const leaves = checked(await db.from('leave_requests').select('*').eq('organization_id', orgId).eq('status', 'approved').lte('from_date', dateStr).gte('to_date', dateStr))
@@ -575,7 +631,7 @@ export async function handleAttendanceAction(
       const lv = leaveMap.get(emp.user_id) ?? null
       const sh = shiftMap.get(emp.user_id) ?? null
       const onBreak = breakSet.has(emp.user_id)
-      const status = rec ? (rec.check_in_at && !rec.check_out_at && dateStr < getLocalDate() ? 'missing_checkout' : rec.status) : lv ? 'leave' : 'absent'
+      const status = rec ? (rec.check_in_at && !rec.check_out_at && dateStr < orgToday ? 'missing_checkout' : rec.status) : lv ? 'leave' : 'absent'
       return {
         user_id: emp.user_id,
         name: emp.name,
@@ -654,7 +710,27 @@ export async function handleAttendanceAction(
     const existing = checked(await db.from('attendance_records').select('*').eq('organization_id', orgId).eq('user_id', userId).eq('attendance_date', attendanceDate).maybeSingle())
     const checkInAt = body.check_in_at ? String(body.check_in_at) : existing?.check_in_at ?? null
     const checkOutAt = body.check_out_at ? String(body.check_out_at) : existing?.check_out_at ?? null
+    if (checkInAt && checkOutAt && Date.parse(checkOutAt) < Date.parse(checkInAt)) {
+      fail(400, 'Check-out time cannot be earlier than check-in time')
+    }
     const status = String(body.status ?? existing?.status ?? 'present')
+    const settings = checked(await db.from('organization_attendance_settings').select('*').eq('organization_id', orgId).maybeSingle())
+    const breaks = existing
+      ? checked(await db.from('break_sessions').select('*').eq('attendance_record_id', existing.id))
+      : []
+    const metrics = computeMetrics({
+      checkInAt,
+      checkOutAt,
+      scheduledStartAt: existing?.scheduled_start_at ?? null,
+      scheduledEndAt: existing?.scheduled_end_at ?? null,
+      scheduledDurationMinutes: existing?.scheduled_duration_minutes ?? 540,
+      scheduledUnpaidBreakMinutes: existing?.scheduled_unpaid_break_minutes ?? 60,
+      lateGraceMinutes: settings?.late_grace_minutes ?? 15,
+      earlyDepartureGraceMinutes: settings?.early_departure_grace_minutes ?? 15,
+      overtimeEnabled: settings?.overtime_enabled !== false,
+      overtimeMinMinutes: settings?.overtime_min_minutes ?? 30,
+      breaks,
+    })
 
     const updated = checked(await db.from('attendance_records').upsert({
       organization_id: orgId,
@@ -663,6 +739,7 @@ export async function handleAttendanceAction(
       check_in_at: checkInAt,
       check_out_at: checkOutAt,
       status,
+      ...metrics,
       is_manual_override: true,
       override_reason: reason,
       updated_by: actor.user_id,
@@ -686,7 +763,10 @@ export async function handleAttendanceAction(
   if (action === 'daily_break_report') {
     const actor = await authenticate(req, ['admin', 'super_admin'])
     const orgId = resolveOrgId(actor, body.organization_id)
-    const dateStr = String(body.date ?? getLocalDate())
+    const settings = checked(await db.from('organization_attendance_settings').select('timezone').eq('organization_id', orgId).maybeSingle())
+    const tz = settings?.timezone || 'Asia/Kolkata'
+    const orgToday = getLocalDate(new Date(), tz)
+    const dateStr = String(body.date ?? orgToday)
     const startIso = `${dateStr}T00:00:00+05:30`
     const endIso = `${dateStr}T23:59:59+05:30`
     const sessions = checked(await db.from('break_sessions').select('*, user:approved_users!break_sessions_user_id_fkey(name,email,department)').eq('organization_id', orgId).gte('start_at', startIso).lte('start_at', endIso).order('start_at', { ascending: false }))
@@ -696,11 +776,15 @@ export async function handleAttendanceAction(
   if (action === 'monthly_break_report') {
     const actor = await authenticate(req, ['admin', 'super_admin'])
     const orgId = resolveOrgId(actor, body.organization_id)
+    const settings = checked(await db.from('organization_attendance_settings').select('timezone').eq('organization_id', orgId).maybeSingle())
+    const tz = settings?.timezone || 'Asia/Kolkata'
     const year = Number(body.year ?? new Date().getFullYear())
     const month = Number(body.month ?? new Date().getMonth() + 1)
-    const startIso = `${year}-${String(month).padStart(2, '0')}-01T00:00:00+05:30`
+    const startDate = `${year}-${String(month).padStart(2, '0')}-01`
     const lastDay = new Date(year, month, 0).getDate()
-    const endIso = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}T23:59:59+05:30`
+    const endDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`
+    const { startIso } = localDayRangeIso(startDate, tz)
+    const { endIso } = localDayRangeIso(endDate, tz)
     const sessions = checked(await db.from('break_sessions').select('*, user:approved_users!break_sessions_user_id_fkey(name,email,department)').eq('organization_id', orgId).gte('start_at', startIso).lte('start_at', endIso).order('start_at', { ascending: false }))
     return { year, month, sessions }
   }

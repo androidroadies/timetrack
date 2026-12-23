@@ -791,12 +791,14 @@ textarea.input {
 
 .sidebar.collapsed:not(.hover-open) .sidebar-brand > div,
 .sidebar.collapsed:not(.hover-open) .sidebar-group-label,
-.sidebar.collapsed:not(.hover-open) .nav-item span,
+.sidebar.collapsed:not(.hover-open) .nav-item > span:not(.nav-item-main),
+.sidebar.collapsed:not(.hover-open) .nav-item-main > span,
 .sidebar.collapsed:not(.hover-open) .nav-item-chevron,
 .sidebar.collapsed:not(.hover-open) .sidebar-submenu,
 .sidebar.collapsed:not(.hover-open) .theme-switch-label span,
 .sidebar.collapsed:not(.hover-open) .theme-switch .muted,
-.sidebar.collapsed:not(.hover-open) .account-meta {
+.sidebar.collapsed:not(.hover-open) .account-meta,
+.sidebar.collapsed:not(.hover-open) .account-card button span {
   display: none;
 }
 

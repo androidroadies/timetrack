@@ -124,6 +124,18 @@ export function DevicesPage({
     setExpanded(prev => ({ ...prev, [userId]: !prev[userId] }));
   };
 
+  const allExpanded = groups.length > 0 && groups.every(g => Boolean(expanded[g.userId]));
+  const toggleAll = () => {
+    if (allExpanded) {
+      setExpanded({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const g of groups) next[g.userId] = true;
+      setExpanded(next);
+    }
+  };
+  const hasFilters = Boolean(query.trim() || statusFilter !== 'all');
+
   return (
     <section className="panel">
       <PanelHeader
@@ -151,6 +163,11 @@ export function DevicesPage({
               <option value="checked_out">Checked out</option>
               <option value="offline">Offline</option>
             </select>
+            {groups.length > 0 && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={toggleAll}>
+                {allExpanded ? 'Collapse all' : 'Expand all'}
+              </button>
+            )}
           </div>
         }
       />
@@ -160,6 +177,20 @@ export function DevicesPage({
           icon={<Monitor size={28} />}
           title="No devices found"
           description="Try adjusting your search or status filter."
+          action={
+            hasFilters ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setQuery('');
+                  setStatusFilter('all');
+                }}
+              >
+                Clear filters
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <TableFrame label="Devices" pagination={pagination}>

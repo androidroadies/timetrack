@@ -194,6 +194,21 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
               Live (30s)
             </label>
 
+            {(typeFilter !== 'all' || userFilter !== 'all' || dateFilter !== today || search !== '') && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setTypeFilter('all');
+                  setUserFilter('all');
+                  setDateFilter(today);
+                  setSearch('');
+                }}
+              >
+                Reset filters
+              </button>
+            )}
+
             <button
               type="button"
               className="btn btn-secondary btn-sm"

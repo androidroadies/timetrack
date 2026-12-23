@@ -65,6 +65,16 @@ const MONTHLY_STATUS = {
   MC: 'Missing Check-Out',
   '—': 'No Record',
 };
+const MONTHLY_STATUS_CLASS: Record<keyof typeof MONTHLY_STATUS, string> = {
+  P: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  A: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+  HD: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  L: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  WO: 'bg-slate-500/10 text-slate-600 dark:text-slate-400',
+  H: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
+  MC: 'bg-orange-500/15 text-orange-700 dark:text-orange-300',
+  '—': 'text-slate-400 dark:text-slate-500',
+};
 const RECORD_STATUS: Partial<Record<string, keyof typeof MONTHLY_STATUS>> = {
   present: 'P', absent: 'A', half_day: 'HD', leave: 'L', missing_checkout: 'MC',
 };
@@ -356,8 +366,15 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               ))}
             </select>
             <input aria-label="Attendance year" type="number" value={year} onChange={e => setYear(e.target.value)} className="input toolbar-select" />
-            <ul role="list" aria-label="Attendance status legend" className="m-0 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-xs muted">
-              {Object.entries(MONTHLY_STATUS).map(([code, label]) => <li key={code}>{code} · {label}</li>)}
+            <ul role="list" aria-label="Attendance status legend" className="m-0 flex list-none flex-wrap gap-2 p-0 text-xs">
+              {(Object.entries(MONTHLY_STATUS) as [keyof typeof MONTHLY_STATUS, string][]).map(([code, label]) => (
+                <li key={code} className="flex items-center gap-1.5">
+                  <span className={`inline-flex min-w-[26px] items-center justify-center rounded px-1.5 py-0.5 font-semibold ${MONTHLY_STATUS_CLASS[code]}`}>
+                    {code}
+                  </span>
+                  <span className="muted">{label}</span>
+                </li>
+              ))}
             </ul>
           </div>
 
@@ -389,7 +406,13 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                       else if (day.weeklyOff) code = 'WO';
                       else if (leave) code = leave.is_half_day ? 'HD' : 'L';
                       else if (day.date < today) code = 'A';
-                      return <td key={day.date} aria-label={MONTHLY_STATUS[code]} title={MONTHLY_STATUS[code]} className="p-1.5 text-center">{code}</td>;
+                      return (
+                        <td key={day.date} aria-label={MONTHLY_STATUS[code]} title={MONTHLY_STATUS[code]} className="p-1 text-center">
+                          <span className={`inline-flex min-w-[28px] items-center justify-center rounded px-1.5 py-0.5 text-xs font-semibold ${MONTHLY_STATUS_CLASS[code]}`}>
+                            {code}
+                          </span>
+                        </td>
+                      );
                     })}
                   </tr>
                 ))}

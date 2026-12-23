@@ -1,7 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { normalizeBlockedUrls } from '../_shared/blockedUrls.ts'
 import { deleteDriveFile, ensureDriveFolderPath, fetchDriveDataUrl, isGoogleDriveConfigured, uploadDriveJpeg } from '../_shared/googleDrive.ts'
-import { handleAttendanceAction } from './attendance.ts'
+import { getLocalDate, handleAttendanceAction, resolveEmployeeShift } from './attendance.ts'
 
 const db = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -428,7 +428,17 @@ async function handle(req: Request) {
       })
       return { ok: true }
     }
-    if (action === 'desktop_settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single()) }
+    if (action === 'desktop_settings') {
+      const settings = checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single())
+      const today = getLocalDate(new Date(), settings.timezone)
+      const shift = await resolveEmployeeShift({ db, checked }, orgId, user.user_id, today)
+      if (shift) {
+        settings.working_hours_start = shift.start_time.slice(0, 5)
+        settings.working_hours_end = shift.end_time.slice(0, 5)
+        settings.working_days = shift.working_days
+      }
+      return { settings }
+    }
     const deviceId = stringField(body.deviceId, 'device ID', 64)
     if (!/^[A-Za-z0-9_-]+$/.test(deviceId)) fail(400, 'Invalid device ID')
     const deviceName = stringField(body.deviceName, 'device name', 100)
