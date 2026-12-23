@@ -35,7 +35,7 @@ create table if not exists public.chat_conversations (
   description text,
   avatar_url text,
   direct_pair_key text, -- sorted "min_email|max_email" for 1:1 uniqueness within org
-  created_by text references public.approved_users(email) on delete set null,
+  created_by text,
   archived_at timestamptz,
   last_message_at timestamptz,
   last_message_preview text,
@@ -55,7 +55,7 @@ create table if not exists public.chat_conversation_members (
   id uuid primary key default gen_random_uuid(),
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  employee_email text not null references public.approved_users(email) on delete cascade,
+  employee_email text not null,
   role text not null default 'member' check (role in ('owner', 'admin', 'member')),
   joined_at timestamptz not null default now(),
   removed_at timestamptz,
@@ -78,7 +78,7 @@ create table if not exists public.chat_messages (
   id uuid primary key default gen_random_uuid(),
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  sender_email text not null references public.approved_users(email) on delete cascade,
+  sender_email text not null,
   client_message_id text not null, -- idempotency key for deduplication
   content text not null default '',
   message_type text not null default 'text' check (message_type in ('text', 'file', 'system', 'announcement')),
@@ -107,7 +107,7 @@ create table if not exists public.chat_message_attachments (
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  uploader_email text not null references public.approved_users(email) on delete cascade,
+  uploader_email text not null,
   file_name text not null,
   file_size bigint not null check (file_size >= 0),
   mime_type text not null,
@@ -129,7 +129,7 @@ create table if not exists public.chat_message_reactions (
   id uuid primary key default gen_random_uuid(),
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  employee_email text not null references public.approved_users(email) on delete cascade,
+  employee_email text not null,
   emoji text not null,
   created_at timestamptz not null default now(),
   unique (message_id, employee_email, emoji)
@@ -140,7 +140,7 @@ create table if not exists public.chat_message_receipts (
   id uuid primary key default gen_random_uuid(),
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  employee_email text not null references public.approved_users(email) on delete cascade,
+  employee_email text not null,
   delivered_at timestamptz,
   read_at timestamptz,
   unique (message_id, employee_email)
@@ -148,7 +148,7 @@ create table if not exists public.chat_message_receipts (
 
 -- 8. User Presence & Typing
 create table if not exists public.chat_user_presence (
-  employee_email text primary key references public.approved_users(email) on delete cascade,
+  employee_email text primary key,
   organization_id text not null references public.organizations(id) on delete cascade,
   status text not null default 'offline' check (status in ('online', 'away', 'offline')),
   last_seen_at timestamptz not null default now(),
@@ -178,7 +178,7 @@ create table if not exists public.chat_org_settings (
 
 -- 10. Employee Chat Permissions & Notification Preferences
 create table if not exists public.chat_employee_permissions (
-  employee_email text primary key references public.approved_users(email) on delete cascade,
+  employee_email text primary key,
   organization_id text not null references public.organizations(id) on delete cascade,
   chat_enabled boolean not null default true,
   can_create_groups boolean not null default true,
@@ -195,10 +195,10 @@ create table if not exists public.chat_reported_messages (
   message_id uuid not null references public.chat_messages(id) on delete cascade,
   conversation_id uuid not null references public.chat_conversations(id) on delete cascade,
   organization_id text not null references public.organizations(id) on delete cascade,
-  reported_by text not null references public.approved_users(email) on delete cascade,
+  reported_by text not null,
   reason text not null,
   status text not null default 'open' check (status in ('open', 'reviewed', 'dismissed', 'action_taken')),
-  reviewed_by text references public.approved_users(email) on delete set null,
+  reviewed_by text,
   reviewed_at timestamptz,
   created_at timestamptz not null default now()
 );
@@ -206,7 +206,7 @@ create table if not exists public.chat_reported_messages (
 create table if not exists public.chat_audit_events (
   id uuid primary key default gen_random_uuid(),
   organization_id text not null references public.organizations(id) on delete cascade,
-  actor_email text references public.approved_users(email) on delete set null,
+  actor_email text,
   action text not null,
   target_type text not null,
   target_id text not null,
