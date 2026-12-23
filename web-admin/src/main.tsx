@@ -1734,13 +1734,21 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       <tr>
                         <th>User</th>
                         <th>Role</th>
-                        <th>Status</th>
+                        <th>Live status</th>
+                        <th>Account</th>
                         <th>Last sign in</th>
                         <th className="actions-col">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {userPage.items.map(u => (
+                      {userPage.items.map(u => {
+                        const latestDevice = devices
+                          .filter(d => d.user_id === u.user_id)
+                          .sort((a, b) => Date.parse(b.last_seen) - Date.parse(a.last_seen))[0];
+                        const live = latestDevice
+                          ? deviceStatusInfo(latestDevice, onlineWindow)
+                          : { label: 'Offline', tone: 'neutral' as const, key: 'offline' };
+                        return (
                         <tr key={u.user_id}>
                           <td>
                             <div className="user-cell">
@@ -1755,6 +1763,18 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                             <Badge tone={u.role === 'admin' ? 'accent' : 'neutral'}>
                               {u.role === 'admin' ? 'Admin' : 'Employee'}
                             </Badge>
+                          </td>
+                          <td>
+                            <div className="flex flex-col items-start gap-[2px]">
+                              <Badge tone={live.tone} dot>
+                                {live.label}
+                              </Badge>
+                              {'reason' in live && live.reason && (
+                                <span className="muted text-[11px]" title={live.reason}>
+                                  {live.reason}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td>
                             <Badge tone={u.status === 'active' ? 'positive' : 'danger'} dot>
@@ -1783,7 +1803,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </TableFrame>
