@@ -103,9 +103,11 @@ export function SupabaseEmployeePage() {
   const secondaryBtn = 'rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-50';
   const field = 'mt-1.5 block w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-sm text-white placeholder-zinc-500 focus:border-indigo-500 focus:outline-none';
 
+  const cardMaxWidth = state?.user && activeTab === 'chat' ? 'max-w-5xl' : 'max-w-md';
+
   return (
     <main className="flex min-h-screen items-center justify-center bg-black p-4 text-zinc-100">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl">
+      <div className={`w-full ${cardMaxWidth} rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl transition-all`}>
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <img src={skyTrackLogo} alt="Sky Track" className="h-9 w-auto shrink-0" />
