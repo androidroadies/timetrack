@@ -1989,10 +1989,6 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   </div>
                 </div>
 
-                <button className="btn btn-primary" disabled={busy || !selected}>
-                  <Images size={15} />
-                  <span>Load gallery</span>
-                </button>
                 <button
                   type="button"
                   className="btn btn-secondary"
