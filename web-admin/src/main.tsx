@@ -496,6 +496,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   const [logs, setLogs] = useState<Log[]>([]);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [lightboxUserId, setLightboxUserId] = useState<string | null>(null);
   const [appDownload, setAppDownload] = useState<{ url: string; version: string | null; armUrl: string | null; intelUrl: string | null }>({
     url: LATEST_RELEASE_PAGE,
     version: null,
@@ -1659,6 +1660,14 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               onFlagShot={(screenshotId, flagged) =>
                 call<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>('flag_screenshot', { screenshotId, flagged })
               }
+              onOpenLightbox={(shot, list, appLogs, userId) => {
+                const nextShots = list && list.length > 0 ? list : [shot];
+                setShots(nextShots);
+                if (appLogs) setGalleryAppLogs(appLogs);
+                setLightboxUserId(userId ?? null);
+                const idx = nextShots.findIndex(s => s.id === shot.id);
+                setPreviewIndex(idx >= 0 ? idx : 0);
+              }}
               onSelectEmployee={openEmployee}
             />
           )}
@@ -2699,8 +2708,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             <div className="dialog-head">
               <div>
                 <h2>
-                  {users.find(u => u.user_id === selected)?.name
-                    ? `${users.find(u => u.user_id === selected)?.name} | `
+                  {users.find(u => u.user_id === (lightboxUserId ?? selected))?.name
+                    ? `${users.find(u => u.user_id === (lightboxUserId ?? selected))?.name} | `
                     : ''}
                   {stamp(previewShot.captured_at, zone)}
                 </h2>

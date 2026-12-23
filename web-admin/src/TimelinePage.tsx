@@ -19,7 +19,7 @@ type TimelinePageProps = {
   users: User[];
   loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
   onFlagShot?: (screenshotId: string, flagged: boolean) => Promise<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>;
-  onOpenLightbox?: (shot: Shot) => void;
+  onOpenLightbox?: (shot: Shot, shots?: Shot[], appLogs?: ApplicationLog[], userId?: string) => void;
   onSelectEmployee?: (user: User, date: string) => void;
 };
 
@@ -469,13 +469,13 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
                         <div
                           key={shot.id}
                           className={`timeline-shot-card${shot.is_flagged ? ' is-flagged' : ''}`}
-                          onClick={() => (onOpenLightbox ? onOpenLightbox(shot) : setPreviewShot(shot))}
+                          onClick={() => (onOpenLightbox ? onOpenLightbox(shot, filteredShots, modalDetails.appLogs, selectedCell?.user.user_id) : setPreviewShot(shot))}
                           role="button"
                           tabIndex={0}
                           onKeyDown={e => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              if (onOpenLightbox) onOpenLightbox(shot);
+                              if (onOpenLightbox) onOpenLightbox(shot, filteredShots, modalDetails.appLogs, selectedCell?.user.user_id);
                               else setPreviewShot(shot);
                             }
                           }}
