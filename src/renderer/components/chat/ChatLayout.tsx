@@ -16,7 +16,7 @@ export function ChatLayout({
   return (
     <div
       className={`flex w-full overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 ${
-        expanded ? 'h-[620px]' : 'h-[480px] md:h-[560px]'
+        expanded ? 'h-[540px]' : 'h-[360px] md:h-[410px]'
       }`}
     >
       <div
