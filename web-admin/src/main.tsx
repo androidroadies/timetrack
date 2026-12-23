@@ -2808,6 +2808,45 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               </span>
               <span className="muted">Use ← / → arrow keys to navigate, Esc to close</span>
             </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: '12px 20px',
+                borderTop: '1px solid var(--border, #e2e8f0)',
+                background: 'var(--surface, #ffffff)',
+                fontSize: 12.5,
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 16 }}>
+                <span>
+                  <strong style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>Device: </strong>
+                  <strong>{previewShot.device_name}</strong>
+                </span>
+                <span>
+                  <strong style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>Display: </strong>
+                  <strong>{previewShot.monitor}</strong>
+                </span>
+                {previewShot.width && previewShot.height && (
+                  <span>
+                    <strong style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>Resolution: </strong>
+                    <strong>{previewShot.width}×{previewShot.height}</strong>
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Badge tone={previewShot.is_flagged ? 'warning' : 'neutral'}>
+                  {previewShot.is_flagged ? 'Flagged (Protected)' : 'Standard'}
+                </Badge>
+                <span className="muted tabular">
+                  {previewIndex + 1} / {shots.length}
+                </span>
+              </div>
+            </div>
           </section>
         </div>
       )}
