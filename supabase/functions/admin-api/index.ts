@@ -2,6 +2,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2'
 import { normalizeBlockedUrls } from '../_shared/blockedUrls.ts'
 import { deleteDriveFile, ensureDriveFolderPath, fetchDriveDataUrl, isGoogleDriveConfigured, uploadDriveJpeg } from '../_shared/googleDrive.ts'
 import { getLocalDate, handleAttendanceAction, resolveEmployeeShift } from './attendance.ts'
+import { handleAdminChat, handleDesktopChat } from './chat.ts'
 
 const db = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -288,6 +289,7 @@ async function provisionOrganization(params: {
     timezone: params.timezone ?? 'Asia/Kolkata',
     screenshot_interval_seconds: params.screenshotIntervalSeconds ?? 300,
   }))
+  await db.from('chat_org_settings').upsert({ organization_id: orgId })
 
   const salt = random(16)
   const adminUserId = random(16)
@@ -322,7 +324,7 @@ async function handle(req: Request) {
   } catch { fail(400, 'Invalid request') }
   const action = body.action
   if (JSON.stringify(body).length > 131072 && action === 'desktop_sync') fail(413, 'Request too large')
-  if (JSON.stringify(body).length > 16384 && action !== 'desktop_upload' && action !== 'desktop_sync') fail(413, 'Request too large')
+  if (JSON.stringify(body).length > 16384 && action !== 'desktop_upload' && action !== 'desktop_sync' && action !== 'desktop_chat') fail(413, 'Request too large')
   if (action === 'login' || action === 'desktop_login') {
     const email = stringField(body.email, 'email', 254).toLowerCase()
     const password = typeof body.password === 'string' ? body.password : ''
@@ -416,6 +418,7 @@ async function handle(req: Request) {
   if (typeof action === 'string' && action.startsWith('desktop_')) {
     const user = await authenticate(req, ['employee'])
     const orgId = user.organization_id!
+    if (action === 'desktop_chat') return handleDesktopChat({ db, fail, checked }, user, orgId, body)
     if (action === 'desktop_live_screen') return desktopLiveScreen(user, orgId, body)
     if (action === 'desktop_logout') {
       const token = req.headers.get('authorization')!.slice(7)
@@ -865,6 +868,7 @@ async function handle(req: Request) {
   // --- Organization-Scoped Admin Actions ---
   const orgId = resolveOrgId(admin, body.organizationId)
   if (action === 'live_screen') return adminLiveScreen(admin, orgId, body)
+  if (action === 'admin_chat') return handleAdminChat({ db, fail, checked, adminAudit }, admin, orgId, body)
 
   if (action === 'dashboard') {
     const settings = checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single())

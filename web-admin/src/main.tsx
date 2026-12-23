@@ -9,6 +9,7 @@ import { AttendanceReportsPage } from './attendance/AttendanceReportsPage';
 import { BreakManagementPage } from './attendance/BreakManagementPage';
 import { LeaveManagementPage } from './attendance/LeaveManagementPage';
 import { AttendanceSettingsPage } from './attendance/AttendanceSettingsPage';
+import { AdminCommunicationPage } from './communication/AdminCommunicationPage';
 import { SuperAdminPage } from './SuperAdminPage';
 import { TimelinePage } from './TimelinePage';
 import { Pagination, SearchInput, SegmentedControl } from './components';
@@ -1669,6 +1670,10 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           {data && tab === 'Breaks' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Leaves' && <LeaveManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Attendance Settings' && <AttendanceSettingsPage token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Chat Overview' && <AdminCommunicationPage section="overview" token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Groups' && <AdminCommunicationPage section="groups" token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Shared Files' && <AdminCommunicationPage section="files" token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Chat Settings' && <AdminCommunicationPage section="settings" token={session.token} organizationId={attendanceOrganizationId} />}
           {(data && (tab === 'Reports' || tab === 'Reports/Working Hours')) && <ReportPage today={today} users={users}
             load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
             onSelectEmployee={openEmployee} />}

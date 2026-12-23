@@ -52,7 +52,7 @@ export function ChatHeader({
             type="button"
             onClick={onBack}
             title="Back to conversations"
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100 md:hidden"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>

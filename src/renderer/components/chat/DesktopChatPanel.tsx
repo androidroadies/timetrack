@@ -1,12 +1,12 @@
-import { useMemo, useState, type DragEvent } from 'react';
-import {
-  sanitizeChatText,
-  validateChatAttachment,
-  type ChatAttachment,
-  type ChatConversation,
-  type ChatEmployee,
-  type ChatMessage,
-  type ChatUploadProgressItem,
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import type {
+  ChatAttachment,
+  ChatConversation,
+  ChatEmployee,
+  ChatMessage,
+  ChatNotificationPreferences,
+  ChatOrgSettings,
+  ChatUploadProgressItem,
 } from '@shared/chat';
 import {
   ChatEmptyState,
@@ -19,51 +19,108 @@ import {
   MessageBubble,
   MessageComposer,
   MessageSearch,
+  NotificationSettings,
   SharedFilesPanel,
 } from './index';
 
 export function DesktopChatPanel({
   currentUserId,
-  organizationId,
   employees,
   conversations,
+  selectedId,
   messagesByConv,
+  hasMoreByConv,
+  typingByConv,
+  orgSettings,
+  notificationPrefs,
+  canCreateGroups = true,
+  uploads,
+  loading,
+  connected,
+  error,
+  expanded,
+  onToggleExpand,
+  onSelectConversation,
   onSendMessage,
+  onEditMessage,
+  onDeleteMessage,
+  onToggleReaction,
+  onTogglePinMessage,
+  onToggleMuteConversation,
   onCreateGroup,
   onCreateDirect,
-  onUnreadCountChange,
+  onUploadFiles,
+  onDismissUpload,
+  onDownloadAttachment,
+  onTyping,
+  onManageGroupMember,
+  onUpdateNotificationPrefs,
+  onLoadOlderMessages,
 }: {
   currentUserId: string;
-  organizationId: string;
   employees: ChatEmployee[];
   conversations: ChatConversation[];
+  selectedId: string | null;
   messagesByConv: Record<string, ChatMessage[]>;
-  onSendMessage: (conversationId: string, content: string, replyToId?: string | null) => Promise<void> | void;
+  hasMoreByConv: Record<string, boolean>;
+  typingByConv: Record<string, string[]>;
+  orgSettings: ChatOrgSettings | null;
+  notificationPrefs: ChatNotificationPreferences;
+  canCreateGroups?: boolean;
+  uploads: ChatUploadProgressItem[];
+  loading: boolean;
+  connected: boolean;
+  error: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onSelectConversation: (id: string | null) => void;
+  onSendMessage: (
+    conversationId: string,
+    content: string,
+    opts?: { replyToId?: string | null; forwardedFromId?: string | null },
+  ) => Promise<void> | void;
+  onEditMessage: (conversationId: string, messageId: string, content: string) => Promise<void> | void;
+  onDeleteMessage: (conversationId: string, messageId: string) => Promise<void> | void;
+  onToggleReaction: (conversationId: string, messageId: string, emoji: string) => Promise<void> | void;
+  onTogglePinMessage: (conversationId: string, messageId: string) => Promise<void> | void;
+  onToggleMuteConversation: (conversationId: string, muted: boolean) => Promise<void> | void;
   onCreateGroup: (payload: { name: string; description: string; memberIds: string[] }) => Promise<void> | void;
-  onCreateDirect: (employeeId: string) => Promise<string | void> | void;
-  onUnreadCountChange?: (total: number) => void;
+  onCreateDirect: (employeeEmail: string) => Promise<string | null | void> | void;
+  onUploadFiles: (conversationId: string, files: FileList | File[]) => Promise<void> | void;
+  onDismissUpload: (id: string) => void;
+  onDownloadAttachment: (att: ChatAttachment) => Promise<void> | void;
+  onTyping: (conversationId: string) => void;
+  onManageGroupMember: (
+    conversationId: string,
+    memberAction: 'add' | 'remove' | 'set_role' | 'transfer_owner' | 'leave',
+    targetEmail?: string,
+    role?: 'admin' | 'member',
+  ) => Promise<void> | void;
+  onUpdateNotificationPrefs: (next: ChatNotificationPreferences) => Promise<void> | void;
+  onLoadOlderMessages: (conversationId: string) => Promise<void> | void;
 }) {
-  const [selectedId, setSelectedId] = useState<string | null>(conversations[0]?.id ?? null);
   const [searchQuery, setSearchQuery] = useState('');
   const [msgSearchOpen, setMsgSearchOpen] = useState(false);
   const [msgSearchQuery, setMsgSearchQuery] = useState('');
-  const [expanded, setExpanded] = useState(false);
   const [rightPanel, setRightPanel] = useState<'none' | 'members' | 'files'>('none');
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [newDmOpen, setNewDmOpen] = useState(false);
+  const [dmFilter, setDmFilter] = useState('');
+  const [notifOpen, setNotifOpen] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
-  const [uploads, setUploads] = useState<ChatUploadProgressItem[]>([]);
-  const [uploadError, setUploadError] = useState('');
+  const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const selectedConv = useMemo(
     () => conversations.find((c) => c.id === selectedId) ?? null,
     [conversations, selectedId],
   );
 
-  const orgEmployees = useMemo(
-    () => employees.filter((e) => e.organization_id === organizationId && e.id !== currentUserId),
-    [employees, organizationId, currentUserId],
+  const myMembership = useMemo(
+    () => selectedConv?.members?.find((m) => m.employee_id.toLowerCase() === currentUserId.toLowerCase()),
+    [selectedConv, currentUserId],
   );
+  const canManageGroup = myMembership?.role === 'owner' || myMembership?.role === 'admin';
 
   const messages = useMemo(() => {
     if (!selectedId) return [];
@@ -74,48 +131,57 @@ export function DesktopChatPanel({
   }, [messagesByConv, selectedId, msgSearchQuery]);
 
   const sharedAttachments = useMemo<ChatAttachment[]>(() => {
-    return messages.flatMap((m) => m.attachments ?? []);
-  }, [messages]);
+    return (selectedId ? messagesByConv[selectedId] ?? [] : []).flatMap((m) => m.attachments ?? []);
+  }, [messagesByConv, selectedId]);
 
-  function handleSelectFiles(files: FileList) {
-    setUploadError('');
-    const nextUploads: ChatUploadProgressItem[] = [];
-    for (const file of Array.from(files)) {
-      const check = validateChatAttachment({
-        fileName: file.name,
-        fileSize: file.size,
-        mimeType: file.type,
-      });
-      if (!check.valid) {
-        setUploadError(check.reason);
-        continue;
-      }
-      nextUploads.push({
-        id: crypto.randomUUID(),
-        fileName: file.name,
-        fileSize: file.size,
-        progress: 100,
-        status: 'completed',
-      });
-    }
-    if (nextUploads.length > 0) {
-      setUploads((prev) => [...prev, ...nextUploads]);
-    }
-  }
+  const filteredDmEmployees = useMemo(() => {
+    const q = dmFilter.trim().toLowerCase();
+    if (!q) return employees;
+    return employees.filter(
+      (e) => e.name.toLowerCase().includes(q) || e.email.toLowerCase().includes(q),
+    );
+  }, [employees, dmFilter]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [selectedId, messages.length]);
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleSelectFiles(e.dataTransfer.files);
+    if (selectedConv && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void onUploadFiles(selectedConv.id, e.dataTransfer.files);
     }
   }
 
   return (
-    <div className="w-full space-y-2" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
-      {uploadError && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-          {uploadError}
+    <div
+      className="flex min-h-0 w-full flex-1 flex-col gap-2"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDrop}
+    >
+      {!connected && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300">
+          Reconnecting to organisation chat…
         </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {orgSettings && !orgSettings.chat_enabled && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Chat is currently disabled by your organisation administrator.
+        </div>
+      )}
+
+      {notifOpen && (
+        <NotificationSettings
+          prefs={notificationPrefs}
+          onChange={(next) => void onUpdateNotificationPrefs(next)}
+        />
       )}
 
       {newDmOpen && (
@@ -126,25 +192,67 @@ export function DesktopChatPanel({
               Close
             </button>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {orgEmployees.length === 0 ? (
-              <span className="text-xs text-zinc-500">No other active employees in your organisation.</span>
+          <input
+            type="text"
+            value={dmFilter}
+            onChange={(e) => setDmFilter(e.target.value)}
+            placeholder="Filter colleagues by name or email…"
+            className="mb-2 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+          />
+          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+            {filteredDmEmployees.length === 0 ? (
+              <span className="text-xs text-zinc-500">
+                {loading ? 'Loading colleagues…' : 'No matching active employees in your organisation.'}
+              </span>
             ) : (
-              orgEmployees.map((emp) => (
+              filteredDmEmployees.map((emp) => (
                 <button
                   key={emp.id}
                   type="button"
                   onClick={async () => {
-                    const id = await onCreateDirect(emp.id);
-                    if (typeof id === 'string') setSelectedId(id);
+                    await onCreateDirect(emp.email);
                     setNewDmOpen(false);
+                    setDmFilter('');
                   }}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 hover:border-sky-500"
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 hover:border-indigo-500 hover:text-white"
                 >
                   {emp.name}
                 </button>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {forwardMsg && (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-200">
+            <span>Forward message within your organisation</span>
+            <button type="button" onClick={() => setForwardMsg(null)} className="text-zinc-400 hover:text-white">
+              Cancel
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {conversations.map((c) => {
+              const other =
+                c.type === 'direct'
+                  ? c.members?.find((m) => m.employee_id !== currentUserId)?.employee
+                  : undefined;
+              const label = c.type === 'group' ? c.name || 'Group' : other?.name || other?.email || 'Direct';
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={async () => {
+                    await onSendMessage(c.id, forwardMsg.content, { forwardedFromId: forwardMsg.id });
+                    setForwardMsg(null);
+                  }}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 hover:border-indigo-500"
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -155,21 +263,18 @@ export function DesktopChatPanel({
         sidebar={
           <ConversationList
             conversations={conversations}
-            employees={orgEmployees}
+            employees={employees}
             currentUserId={currentUserId}
             selectedId={selectedId}
             searchQuery={searchQuery}
+            loading={loading}
+            canCreateGroups={canCreateGroups && (orgSettings?.allow_group_creation ?? true)}
             onSearchChange={setSearchQuery}
-            onSelect={(id) => {
-              setSelectedId(id);
-              onUnreadCountChange?.(0);
-            }}
-            onStartDirect={async (empId) => {
-              const id = await onCreateDirect(empId);
-              if (typeof id === 'string') setSelectedId(id);
-            }}
+            onSelect={(id) => onSelectConversation(id)}
+            onStartDirect={(empEmail) => void onCreateDirect(empEmail)}
             onNewMessage={() => setNewDmOpen((v) => !v)}
             onCreateGroup={() => setGroupModalOpen(true)}
+            onToggleNotifications={() => setNotifOpen((v) => !v)}
           />
         }
         main={
@@ -178,11 +283,11 @@ export function DesktopChatPanel({
               <ChatHeader
                 conversation={selectedConv}
                 currentUserId={currentUserId}
-                typingUsers={[]}
+                typingUsers={typingByConv[selectedConv.id] ?? []}
                 expanded={expanded}
-                onBack={!expanded ? () => setSelectedId(null) : undefined}
-                onToggleExpand={() => setExpanded((v) => !v)}
-                onToggleMute={() => undefined}
+                onBack={() => onSelectConversation(null)}
+                onToggleExpand={onToggleExpand}
+                onToggleMute={() => void onToggleMuteConversation(selectedConv.id, !selectedConv.is_muted)}
                 onToggleSearch={() => setMsgSearchOpen((v) => !v)}
                 onOpenSharedFiles={() => setRightPanel((p) => (p === 'files' ? 'none' : 'files'))}
                 onOpenMembers={() => setRightPanel((p) => (p === 'members' ? 'none' : 'members'))}
@@ -198,7 +303,18 @@ export function DesktopChatPanel({
                   resultCount={messages.length}
                 />
               )}
-              <div className="flex-1 space-y-3 overflow-y-auto p-3">
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+                {hasMoreByConv[selectedConv.id] && (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => void onLoadOlderMessages(selectedConv.id)}
+                      className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-[11px] text-zinc-400 hover:text-zinc-100"
+                    >
+                      Load older messages
+                    </button>
+                  </div>
+                )}
                 {messages.length === 0 ? (
                   <ChatEmptyState title="No messages yet" subtitle="Say hello to start the conversation." />
                 ) : (
@@ -206,28 +322,35 @@ export function DesktopChatPanel({
                     <MessageBubble
                       key={m.id}
                       message={m}
-                      isOwn={m.sender_id === currentUserId}
-                      senderName={m.sender?.name ?? 'Colleague'}
+                      isOwn={m.sender_id.toLowerCase() === currentUserId.toLowerCase()}
+                      senderName={m.sender?.name ?? m.sender_id}
                       onReply={setReplyTo}
+                      onForward={setForwardMsg}
+                      onEdit={(msgId, next) => void onEditMessage(selectedConv.id, msgId, next)}
+                      onDelete={(msgId) => void onDeleteMessage(selectedConv.id, msgId)}
+                      onReact={(msgId, emoji) => void onToggleReaction(selectedConv.id, msgId, emoji)}
+                      onPin={(msgId) => void onTogglePinMessage(selectedConv.id, msgId)}
+                      onDownloadAttachment={(att) => void onDownloadAttachment(att)}
                     />
                   ))
                 )}
+                <div ref={messagesEndRef} />
               </div>
               <FileUploadProgress
                 items={uploads}
-                onCancel={(id) => setUploads((prev) => prev.filter((u) => u.id !== id))}
-                onRetry={() => undefined}
+                onCancel={onDismissUpload}
+                onRetry={onDismissUpload}
               />
               <MessageComposer
                 replyTo={replyTo}
                 onClearReply={() => setReplyTo(null)}
+                disabled={orgSettings ? !orgSettings.chat_enabled : false}
+                onTyping={() => onTyping(selectedConv.id)}
                 onSend={async (text) => {
-                  const clean = sanitizeChatText(text);
-                  if (!clean) return;
-                  await onSendMessage(selectedConv.id, clean, replyTo?.id ?? null);
+                  await onSendMessage(selectedConv.id, text, { replyToId: replyTo?.id ?? null });
                   setReplyTo(null);
                 }}
-                onSelectFiles={handleSelectFiles}
+                onSelectFiles={(files) => void onUploadFiles(selectedConv.id, files)}
               />
             </>
           ) : (
@@ -238,13 +361,19 @@ export function DesktopChatPanel({
           rightPanel === 'members' && selectedConv ? (
             <GroupMemberList
               members={selectedConv.members ?? []}
-              canManage={false}
+              availableEmployees={employees}
+              canManage={canManageGroup}
               onClose={() => setRightPanel('none')}
+              onAddMember={(email) => void onManageGroupMember(selectedConv.id, 'add', email)}
+              onRemoveMember={(email) => void onManageGroupMember(selectedConv.id, 'remove', email)}
+              onToggleAdmin={(email, role) => void onManageGroupMember(selectedConv.id, 'set_role', email, role)}
+              onLeaveGroup={() => void onManageGroupMember(selectedConv.id, 'leave')}
             />
           ) : rightPanel === 'files' ? (
             <SharedFilesPanel
               attachments={sharedAttachments}
               onClose={() => setRightPanel('none')}
+              onDownload={(att) => void onDownloadAttachment(att)}
             />
           ) : undefined
         }
@@ -252,7 +381,7 @@ export function DesktopChatPanel({
 
       <GroupCreationModal
         open={groupModalOpen}
-        employees={orgEmployees}
+        employees={employees}
         onClose={() => setGroupModalOpen(false)}
         onCreate={onCreateGroup}
       />

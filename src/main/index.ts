@@ -12,7 +12,9 @@ import {
   shell,
 } from 'electron';
 import path from 'node:path';
+import fs from 'node:fs/promises';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
+import { showDesktopChatNotification, updateAppUnreadBadge } from './chat/notifications';
 import type { LiveScreenRequest } from '@shared/liveScreen';
 import { CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED } from '@shared/supabaseDesktop';
 import { AuthorizationService } from './auth/authorizationService';
@@ -472,6 +474,64 @@ async function bootstrap(): Promise<void> {
         throw new Error('Invalid action.');
       if (action === 'stop' || action === 'pause') stopLiveScreen();
       return monitor.control(action, consent === true, reason);
+    });
+    ipcMain.handle('supabase:chat', (_event, operation: unknown, payload: unknown) => {
+      if (typeof operation !== 'string' || !operation.trim()) {
+        throw new Error('Invalid chat operation.');
+      }
+      const data = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : {};
+      return monitor.chat(operation.trim(), data);
+    });
+    ipcMain.handle('supabase:chat-notify', (_event, payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return false;
+      const p = payload as { title?: string; body?: string; conversationId?: string; silent?: boolean; showPreviews?: boolean };
+      if (!p.title || !p.conversationId) return false;
+      return showDesktopChatNotification({
+        title: String(p.title),
+        body: String(p.body ?? ''),
+        conversationId: String(p.conversationId),
+        silent: Boolean(p.silent),
+        showPreviews: p.showPreviews !== false,
+      }, () => showOrFocusWindow());
+    });
+    ipcMain.handle('supabase:chat-unread', (_event, count: unknown) => {
+      const n = typeof count === 'number' && Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+      updateAppUnreadBadge(n);
+    });
+    ipcMain.handle('supabase:chat-resize', (_event, mode: unknown) => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
+      const display = screen.getDisplayMatching(mainWindow.getBounds());
+      const work = display.workArea;
+      const target =
+        mode === 'chat_expanded'
+          ? { width: Math.min(980, work.width - 40), height: Math.min(720, work.height - 40) }
+          : mode === 'chat_compact'
+            ? { width: Math.min(460, work.width - 40), height: Math.min(680, work.height - 40) }
+            : { width: Math.min(440, work.width - 40), height: Math.min(610, work.height - 40) };
+      mainWindow.setSize(target.width, target.height, true);
+    });
+    ipcMain.handle('supabase:chat-download', async (_event, attachmentId: unknown, suggestedFileName: unknown) => {
+      if (typeof attachmentId !== 'string' || !attachmentId.trim()) {
+        throw new Error('Invalid attachment ID.');
+      }
+      const res = await monitor.chat<{ signedUrl: string; fileName?: string }>('get_attachment_url', {
+        attachmentId: attachmentId.trim(),
+      });
+      if (!res?.signedUrl) throw new Error('Download link unavailable.');
+      const defaultName = typeof suggestedFileName === 'string' && suggestedFileName.trim()
+        ? path.basename(suggestedFileName.trim())
+        : path.basename(res.fileName || 'attachment');
+      const saveTarget = await dialog.showSaveDialog(mainWindow ?? undefined as unknown as BrowserWindow, {
+        defaultPath: path.join(app.getPath('downloads'), defaultName),
+      });
+      if (saveTarget.canceled || !saveTarget.filePath) return { saved: false };
+      const fileRes = await fetch(res.signedUrl, { signal: AbortSignal.timeout(60000) });
+      if (!fileRes.ok) throw new Error('Failed to download attachment.');
+      const buf = Buffer.from(await fileRes.arrayBuffer());
+      await fs.writeFile(saveTarget.filePath, buf);
+      return { saved: true, path: saveTarget.filePath };
     });
     try {
       const updaterAdapter = await createElectronUpdaterAdapter();

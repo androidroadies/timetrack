@@ -20,6 +20,10 @@ export type AdminRoute =
   | 'Reports/Leave Report'
   | 'Reports/Overtime Report'
   | 'Audit log'
+  | 'Chat Overview'
+  | 'Groups'
+  | 'Shared Files'
+  | 'Chat Settings'
   | 'Attendance Settings'
   | 'Settings';
 

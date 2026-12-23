@@ -26,6 +26,7 @@ export type AppUpdateState = {
 export type SupabaseDesktopState = {
   enabled: boolean;
   user: {
+    user_id?: string;
     name: string;
     email: string;
     organization_id?: string | null;
@@ -65,4 +66,10 @@ export type SupabaseDesktopApi = {
   checkForUpdate(): Promise<AppUpdateState>;
   applyUpdate(): Promise<AppUpdateState>;
   onUpdateState(listener: (state: AppUpdateState) => void): () => void;
+  chat<T = Record<string, unknown>>(operation: string, payload?: Record<string, unknown>): Promise<T>;
+  chatNotify(payload: { title: string; body: string; conversationId: string; silent?: boolean; showPreviews?: boolean }): Promise<boolean>;
+  chatSetUnreadCount(count: number): Promise<void>;
+  chatSetWindowMode(mode: 'compact' | 'chat_compact' | 'chat_expanded'): Promise<void>;
+  chatDownloadAttachment(attachmentId: string, suggestedFileName: string): Promise<{ saved: boolean; path?: string }>;
+  onOpenChatConversation(listener: (conversationId: string) => void): () => void;
 };

@@ -12,14 +12,17 @@ import {
   FileCheck2,
   FileClock,
   FileSpreadsheet,
+  FolderOpen,
   Images,
   LayoutDashboard,
+  MessageSquare,
   Monitor,
   Settings,
   ShieldAlert,
   Sliders,
   Timer,
   Users,
+  UsersRound,
 } from 'lucide-react';
 import type { NavGroupConfig, NavVisibilityContext } from './types';
 
@@ -106,9 +109,40 @@ export const ADMIN_NAV_GROUPS: NavGroupConfig[] = [
     ],
   },
   {
+    id: 'communication',
+    label: 'COMMUNICATION',
+    order: 4,
+    items: [
+      {
+        id: 'Chat Overview',
+        label: 'Chat Overview',
+        icon: MessageSquare,
+        order: 1,
+      },
+      {
+        id: 'Groups',
+        label: 'Groups',
+        icon: UsersRound,
+        order: 2,
+      },
+      {
+        id: 'Shared Files',
+        label: 'Shared Files',
+        icon: FolderOpen,
+        order: 3,
+      },
+      {
+        id: 'Chat Settings',
+        label: 'Chat Settings',
+        icon: Sliders,
+        order: 4,
+      },
+    ],
+  },
+  {
     id: 'reports_audit',
     label: 'REPORTS & AUDIT',
-    order: 4,
+    order: 5,
     items: [
       {
         id: 'Reports',
@@ -171,7 +205,7 @@ export const ADMIN_NAV_GROUPS: NavGroupConfig[] = [
   {
     id: 'configuration',
     label: 'CONFIGURATION',
-    order: 5,
+    order: 6,
     items: [
       {
         id: 'Attendance Settings',

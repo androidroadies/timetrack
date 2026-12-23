@@ -19,7 +19,17 @@ import { AppUsageTracker, type AppLogEntry } from '../input/appUsageTracker';
 import { applyWindowsBrowserPolicy, applyWindowsBrowserPolicyAsAdmin } from '../input/windowsBrowserPolicy';
 import { normalizeBlockedUrls } from '../../../supabase/functions/_shared/blockedUrls';
 
-type DesktopSession = { token: string; expires: string | null; user: { user_id: string; name: string; email: string } };
+type DesktopSession = {
+  token: string;
+  expires: string | null;
+  user: {
+    user_id: string;
+    name: string;
+    email: string;
+    organization_id?: string | null;
+    organization_name?: string | null;
+  };
+};
 const sessionFile = 'supabase-session.enc';
 
 declare const __BUILD_SUPABASE_URL__: string | undefined;
@@ -92,6 +102,33 @@ export class SupabaseDesktopMonitor {
     return this.request<LiveScreenInbox>('desktop_live_screen', {
       operation, id, answer, deviceId: this.deps.device.device_id,
     });
+  }
+
+  async chat<T = Record<string, unknown>>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
+    if (!this.session || this.accessRevoked) {
+      throw new Error('Sign in first.');
+    }
+    const { url, key } = supabaseDesktopConfig();
+    const response = await fetch(url + '/functions/v1/admin-api', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: key,
+        Authorization: 'Bearer ' + this.session.token,
+      },
+      body: JSON.stringify({ ...payload, action: 'desktop_chat', operation }),
+      signal: AbortSignal.timeout(operation === 'upload_attachment' ? 60000 : 15000),
+    });
+    const result = await response.json().catch(() => ({})) as T & { error?: string };
+    if (!response.ok) {
+      // Only revoke desktop session on 401 (expired/revoked session), never on 403 chat policy/permission errors
+      if (response.status === 401) {
+        this.accessRevoked = true;
+        await this.deps.crypto.deleteSecretFile(sessionFile);
+      }
+      throw new Error(result.error || 'Chat request failed');
+    }
+    return result;
   }
 
   lifetimeScreenFile() {

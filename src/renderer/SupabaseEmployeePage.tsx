@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import skyTrackLogo from '../Group.svg';
 import { loginErrorMessage } from '@shared/loginError';
 import { ACTIVITY_REASON_MAX_LENGTH, CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
@@ -6,6 +6,7 @@ import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@
 import { EmployeeLiveScreen } from './EmployeeLiveScreen';
 import { DesktopChatPanel } from './components/chat/DesktopChatPanel';
 import { UnreadBadge } from './components/chat/UnreadBadge';
+import { useDesktopChat } from './hooks/useDesktopChat';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
 
@@ -27,7 +28,36 @@ export function SupabaseEmployeePage() {
   const [reasonAction, setReasonAction] = useState<'pause' | 'stop' | null>(null);
   const [activityReason, setActivityReason] = useState('');
   const [activeTab, setActiveTab] = useState<'time_tracking' | 'chat'>('time_tracking');
-  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [chatExpanded, setChatExpanded] = useState(false);
+
+  const handleOpenFromNotification = useCallback(() => {
+    setActiveTab('chat');
+  }, []);
+
+  const chat = useDesktopChat({
+    bridge,
+    userEmail: state?.user?.email ?? null,
+    activeTab,
+    onNotificationOpenConversation: handleOpenFromNotification,
+  });
+
+  const switchTab = (next: 'time_tracking' | 'chat') => {
+    setActiveTab(next);
+    if (next === 'time_tracking') {
+      setChatExpanded(false);
+      void bridge.chatSetWindowMode?.('compact').catch(() => undefined);
+    } else {
+      void bridge.chatSetWindowMode?.(chatExpanded ? 'chat_expanded' : 'chat_compact').catch(() => undefined);
+    }
+  };
+
+  const toggleChatExpanded = () => {
+    setChatExpanded((prev) => {
+      const next = !prev;
+      void bridge.chatSetWindowMode?.(next ? 'chat_expanded' : 'chat_compact').catch(() => undefined);
+      return next;
+    });
+  };
 
   useEffect(() => {
     let live = true;
@@ -103,11 +133,23 @@ export function SupabaseEmployeePage() {
   const secondaryBtn = 'rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-50';
   const field = 'mt-1.5 block w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-sm text-white placeholder-zinc-500 focus:border-indigo-500 focus:outline-none';
 
-  const cardMaxWidth = state?.user && activeTab === 'chat' ? 'max-w-5xl' : 'max-w-md';
+  const isChatView = Boolean(state?.user && activeTab === 'chat');
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-black p-4 text-zinc-100">
-      <div className={`w-full ${cardMaxWidth} rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl transition-all`}>
+    <main
+      className={
+        isChatView
+          ? 'flex h-screen flex-col items-center justify-center overflow-hidden bg-black p-3 text-zinc-100'
+          : 'flex min-h-screen items-center justify-center bg-black p-4 text-zinc-100'
+      }
+    >
+      <div
+        className={
+          isChatView
+            ? 'flex h-full w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl transition-all'
+            : 'w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl transition-all'
+        }
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <img src={skyTrackLogo} alt="Sky Track" className="h-9 w-auto shrink-0" />
@@ -162,10 +204,10 @@ export function SupabaseEmployeePage() {
         )}
 
         {state?.user && (
-          <div className="mt-4 flex gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-1">
+          <div className="mt-3 flex shrink-0 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-1">
             <button
               type="button"
-              onClick={() => setActiveTab('time_tracking')}
+              onClick={() => switchTab('time_tracking')}
               className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                 activeTab === 'time_tracking'
                   ? 'bg-zinc-800 text-white'
@@ -176,7 +218,7 @@ export function SupabaseEmployeePage() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('chat')}
+              onClick={() => switchTab('chat')}
               className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                 activeTab === 'chat'
                   ? 'bg-zinc-800 text-white'
@@ -184,23 +226,50 @@ export function SupabaseEmployeePage() {
               }`}
             >
               <span>Chat</span>
-              <UnreadBadge count={unreadChatCount} />
+              <UnreadBadge count={chat.totalUnread} />
             </button>
           </div>
         )}
 
         {state?.user && activeTab === 'chat' && (
-          <div className="mt-4">
+          <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden">
             <DesktopChatPanel
-              currentUserId={state.user.email}
-              organizationId={state.user.organization_id ?? 'org_001'}
-              employees={[]}
-              conversations={[]}
-              messagesByConv={{}}
-              onSendMessage={() => undefined}
-              onCreateGroup={() => undefined}
-              onCreateDirect={() => undefined}
-              onUnreadCountChange={setUnreadChatCount}
+              currentUserId={state.user.email.toLowerCase()}
+              employees={chat.employees}
+              conversations={chat.conversations}
+              selectedId={chat.selectedConversationId}
+              messagesByConv={chat.messagesByConv}
+              hasMoreByConv={chat.hasMoreByConv}
+              typingByConv={chat.typingByConv}
+              orgSettings={chat.orgSettings}
+              notificationPrefs={{
+                dnd_enabled: Boolean(chat.myPermissions?.dnd_enabled),
+                show_previews: chat.myPermissions?.show_previews !== false,
+                sound_enabled: chat.myPermissions?.sound_enabled !== false,
+              }}
+              canCreateGroups={chat.myPermissions?.can_create_groups !== false}
+              uploads={chat.uploads}
+              loading={chat.loading}
+              connected={chat.connected}
+              error={chat.chatError}
+              expanded={chatExpanded}
+              onToggleExpand={toggleChatExpanded}
+              onSelectConversation={chat.selectConversation}
+              onSendMessage={chat.sendMessage}
+              onEditMessage={chat.editMessage}
+              onDeleteMessage={chat.deleteMessage}
+              onToggleReaction={chat.toggleReaction}
+              onTogglePinMessage={chat.togglePinMessage}
+              onToggleMuteConversation={(id, muted) => chat.updateConversationPrefs(id, { muted })}
+              onCreateGroup={chat.createGroup}
+              onCreateDirect={chat.startDirectMessage}
+              onUploadFiles={chat.uploadFiles}
+              onDismissUpload={chat.dismissUpload}
+              onDownloadAttachment={chat.downloadAttachment}
+              onTyping={chat.notifyTyping}
+              onManageGroupMember={chat.manageGroupMember}
+              onUpdateNotificationPrefs={chat.updateNotificationPrefs}
+              onLoadOlderMessages={chat.loadOlderMessages}
             />
           </div>
         )}
@@ -297,7 +366,7 @@ export function SupabaseEmployeePage() {
           </div>
         )}
 
-        {startup?.supported && (
+        {!isChatView && startup?.supported && (
           <label className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5">
             <span>
               <span className="block text-xs font-semibold text-zinc-200">Start Sky Track at login</span>
@@ -314,7 +383,7 @@ export function SupabaseEmployeePage() {
           </label>
         )}
 
-        {updateState && (
+        {!isChatView && updateState && (
           <div className={`mt-5 rounded-xl border p-3.5 ${
             updateState.status === 'available' || updateState.status === 'downloaded'
               ? 'border-emerald-800/70 bg-emerald-950/40'
