@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { CalendarDays, Download, FileText } from 'lucide-react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
+import { AlertBanner, EmptyState, PanelHeader } from './components';
 import type { Activity, User } from './api';
 import { employeeDailyActivity, reportCsv, validReportRange } from './reportUtils';
 
@@ -61,9 +62,10 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
   }
 
   return <section className="panel report-panel">
-    <div className="flex flex-wrap items-center justify-between gap-[12px]"><div className="panel-title">
-      <h2>Employee activity report</h2><p>View daily active and idle time for the selected date range.</p>
-    </div></div>
+    <PanelHeader
+      title="Employee activity report"
+      subtitle="View daily active and idle time for the selected date range."
+    />
     <form className="report-filters" onSubmit={generate}>
       <label className="field"><span className="field-label">Employee</span>
         <select className="select" value={userId} disabled={loading} onChange={e => { setUserId(e.target.value); setResult(null); setError(''); }}>
@@ -84,7 +86,7 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
       <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => selectRange(7)}>Last 7 days</button>
       <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => selectRange(30)}>Last 30 days</button>
     </form>
-    {error && <p className="banner banner-error" role="alert">{error}</p>}
+    {error && <AlertBanner tone="error">{error}</AlertBanner>}
     {result && <>
       <div className="report-summary">
         <div><span>Active time</span><strong>{hours(totals.active)}</strong></div>
@@ -104,8 +106,8 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
           <td>{hours(row.monitored_seconds)}</td><td>{hours(row.idle_seconds ?? 0)}</td>
           <td>{hours(row.manual_pause_seconds + (row.system_pause_seconds ?? 0))}</td><td>{row.screenshots_count}</td>
         </tr>)}</tbody>
-      </table></TableFrame> : <div className="empty-state"><FileText size={20} /><strong>No activity in this range</strong></div>}
+      </table></TableFrame> : <EmptyState icon={<FileText size={20} />} title="No activity in this range" />}
     </>}
-    {!result && !loading && !error && <div className="empty-state"><FileText size={20} /><strong>Select dates to generate a report</strong></div>}
+    {!result && !loading && !error && <EmptyState icon={<FileText size={20} />} title="Select dates to generate a report" />}
   </section>;
 }

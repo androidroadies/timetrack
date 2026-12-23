@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
+import { Modal } from './components';
 import {
   Camera,
   ChevronLeft,
@@ -400,111 +401,14 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
       </div>
 
       {selectedCell && modalDetails && (
-        <div className="sa-modal-backdrop" onClick={() => setSelectedCell(null)}>
-          <div className="sa-modal timeline-modal" onClick={e => e.stopPropagation()}>
-            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <h3>{selectedCell.user.name}</h3>
-                <p className="modal-subtitle">
-                  <Clock size={14} /> {date} · {formatHourRange(selectedCell.hour)}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="btn-icon"
-                onClick={() => setSelectedCell(null)}
-                aria-label="Close modal"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="timeline-modal-summary">
-              <div className="summary-pill active">
-                <span>Active</span>
-                <strong>{formatDuration(modalDetails.activeSec)}</strong>
-              </div>
-              <div className="summary-pill idle">
-                <span>Idle</span>
-                <strong>{formatDuration(modalDetails.idleSec)}</strong>
-              </div>
-              <div className="summary-pill paused">
-                <span>Paused</span>
-                <strong>{formatDuration(modalDetails.pausedSec)}</strong>
-              </div>
-            </div>
-
+        <Modal
+          open
+          onClose={() => setSelectedCell(null)}
+          title={selectedCell.user.name}
+          subtitle={`${date} · ${formatHourRange(selectedCell.hour)}`}
+          size="lg"
+        >
             <div className="timeline-modal-body">
-              <section className="timeline-modal-section">
-                <h4>Activity breakdown</h4>
-                {modalDetails.segments.length === 0 ? (
-                  <p className="muted-text">No recorded activity segments in this hour.</p>
-                ) : (
-                  <ul className="activity-segment-list">
-                    {modalDetails.segments.map(({ seg, overlapSec }) => (
-                      <li key={`${seg.id}-${seg.start_at}`} className="activity-segment-item">
-                        <span className={`segment-badge ${segmentTone(seg.type)}`}>
-                          {segmentLabel(seg.type)}
-                        </span>
-                        <span className="segment-time">
-                          {formatTime(seg.start_at)} – {seg.end_at ? formatTime(seg.end_at) : 'Now'}
-                        </span>
-                        <span className="segment-dur">{formatDuration(overlapSec)}</span>
-                        {seg.reason && <span className="segment-reason">{seg.reason}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              <section className="timeline-modal-section">
-                <h4>Top apps and websites</h4>
-                <div role="group" aria-label="Usage report period">
-                  <button type="button" className="btn btn-secondary btn-sm" aria-pressed={usagePeriod === 'hour'} onClick={() => setUsagePeriod('hour')}>
-                    Selected hour
-                  </button>
-                  {' '}
-                  <button type="button" className="btn btn-secondary btn-sm" aria-pressed={usagePeriod === 'day'} onClick={() => setUsagePeriod('day')}>
-                    Full day
-                  </button>
-                </div>
-                {modalDetails.appLogs.length === 0 ? (
-                  <p className="muted-text">No app or website usage recorded for this period.</p>
-                ) : (
-                  <>
-                    <div className="table-wrap">
-                      <table>
-                        <thead>
-                          <tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Time spent</th></tr>
-                        </thead>
-                        <tbody>
-                          {modalDetails.usage.map(([key, item]) => (
-                            <tr key={key}>
-                              <td>{item.name}</td><td>{item.type}</td><td>{formatDuration(item.seconds)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <details>
-                      <summary>Usage details ({modalDetails.appLogs.length})</summary>
-                      <ul className="activity-segment-list">
-                        {modalDetails.appLogs.map(log => (
-                          <li key={log.id} className="activity-segment-item">
-                            <span className="segment-badge active">{log.app_name}</span>
-                            <span className="segment-time">{formatTime(log.window_start)} – {formatTime(log.window_end)}</span>
-                            <span className="segment-dur">{formatDuration(log.duration_seconds)}</span>
-                            <div className="segment-reason" style={{ overflowWrap: 'anywhere' }}>
-                              {log.window_title || 'Active window'}
-                              {log.url && <div>{log.url}</div>}
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  </>
-                )}
-              </section>
 
               <section className="timeline-modal-section">
                 <div className="timeline-shots-header">
@@ -649,8 +553,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
                 })()}
               </section>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {previewShot && (

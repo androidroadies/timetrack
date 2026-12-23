@@ -1,9 +1,8 @@
 import { Fragment, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Monitor, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Monitor } from 'lucide-react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
+import { type BadgeTone, EmptyState, PanelHeader, SearchInput } from './components';
 import type { Device, User } from './api';
-
-type BadgeTone = 'positive' | 'warning' | 'danger' | 'neutral' | 'accent';
 
 type DeviceStatus = {
   label: string;
@@ -127,48 +126,41 @@ export function DevicesPage({
 
   return (
     <section className="panel">
-      <div className="flex flex-wrap items-center justify-between gap-[12px]">
-        <div className="panel-title">
-          <h2>Devices</h2>
-          <p>
-            {groups.length} users · {totalDevices} devices ({onlineCount} online)
-          </p>
-        </div>
-
-        <div className="toolbar">
-          <div className="input-with-icon toolbar-grow">
-            <Search size={15} />
-            <input
-              className="input"
-              type="search"
-              placeholder="Search user, device, ID, or OS…"
+      <PanelHeader
+        title="Devices"
+        subtitle={`${groups.length} users · ${totalDevices} devices (${onlineCount} online)`}
+        actions={
+          <div className="toolbar">
+            <SearchInput
               value={query}
-              onChange={e => setQuery(e.target.value)}
+              onChange={setQuery}
+              placeholder="Search user, device, ID, or OS…"
+              className="toolbar-grow"
             />
+            <select
+              className="input"
+              aria-label="Filter by device status"
+              value={statusFilter}
+              onChange={e => setStatusFilter(e.target.value)}
+            >
+              <option value="all">All statuses</option>
+              <option value="online">Online only</option>
+              <option value="active">Active</option>
+              <option value="idle">Idle</option>
+              <option value="paused">Paused</option>
+              <option value="checked_out">Checked out</option>
+              <option value="offline">Offline</option>
+            </select>
           </div>
-          <select
-            className="input"
-            aria-label="Filter by device status"
-            value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value)}
-          >
-            <option value="all">All statuses</option>
-            <option value="online">Online only</option>
-            <option value="active">Active</option>
-            <option value="idle">Idle</option>
-            <option value="paused">Paused</option>
-            <option value="checked_out">Checked out</option>
-            <option value="offline">Offline</option>
-          </select>
-        </div>
-      </div>
+        }
+      />
 
       {groups.length === 0 ? (
-        <div className="empty-state">
-          <Monitor size={28} />
-          <strong>No devices found</strong>
-          <span>Try adjusting your search or status filter.</span>
-        </div>
+        <EmptyState
+          icon={<Monitor size={28} />}
+          title="No devices found"
+          description="Try adjusting your search or status filter."
+        />
       ) : (
         <TableFrame label="Devices" pagination={pagination}>
           <table>

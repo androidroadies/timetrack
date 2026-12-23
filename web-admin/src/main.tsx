@@ -6,6 +6,7 @@ import { EmployeeDetailDrawer } from './EmployeeDetailDrawer';
 import { ReportPage } from './ReportPage';
 import { SuperAdminPage } from './SuperAdminPage';
 import { TimelinePage } from './TimelinePage';
+import { Pagination } from './components';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
 import { macWebsiteBlockProfile } from './macWebsiteBlockProfile';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
@@ -2251,29 +2252,13 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               })()}
 
               {count > 0 && (
-                <div className="pagination-bar">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={busy || page === 0}
-                    onClick={() => void loadGalleryFor(selected, date, page - 1)}
-                  >
-                    <ChevronLeft size={14} />
-                    <span>Previous</span>
-                  </button>
-                  <span className="muted tabular" style={{ fontSize: 13 }}>
-                    Page {page + 1} of {Math.max(1, Math.ceil(count / 24))} · {count} screenshots
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={busy || (page + 1) * 24 >= count}
-                    onClick={() => void loadGalleryFor(selected, date, page + 1)}
-                  >
-                    <span>Next</span>
-                    <ChevronRight size={14} />
-                  </button>
-                </div>
+                <Pagination
+                  page={page + 1}
+                  totalPages={Math.max(1, Math.ceil(count / 24))}
+                  totalItems={count}
+                  itemLabel="screenshots"
+                  onPageChange={(nextPage) => void loadGalleryFor(selected, date, nextPage - 1)}
+                />
               )}
 
                 </div>

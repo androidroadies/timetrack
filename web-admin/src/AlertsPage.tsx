@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Bell, Globe, RefreshCw, Search, Usb } from 'lucide-react';
+import { Bell, Globe, RefreshCw, Usb } from 'lucide-react';
 import type { User } from './api';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
+import { AlertBanner, SearchInput, StatCard } from './components';
 
 export interface AlertItem {
   id: string;
@@ -114,36 +115,24 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
   return (
     <div className="flex flex-col gap-[12px]">
       <div className="grid grid-cols-1 gap-[10px] sm:grid-cols-3">
-        <div className="panel" style={{ padding: '10px 14px' }}>
-          <div className="flex items-center justify-between gap-[8px]">
-            <span className="muted text-[12px]">Total Alerts</span>
-            <Bell size={14} className="muted" />
-          </div>
-          <div className="mt-[2px] flex items-baseline gap-[8px]">
-            <span className="text-[18px] font-semibold tabular">{counts.total}</span>
-            <span className="muted text-[11px]">Website &amp; USB</span>
-          </div>
-        </div>
-        <div className="panel" style={{ padding: '10px 14px' }}>
-          <div className="flex items-center justify-between gap-[8px]">
-            <span className="muted text-[12px]">New Websites</span>
-            <Globe size={14} className="muted" />
-          </div>
-          <div className="mt-[2px] flex items-baseline gap-[8px]">
-            <span className="text-[18px] font-semibold tabular">{counts.websites}</span>
-            <span className="muted text-[11px]">Any browser</span>
-          </div>
-        </div>
-        <div className="panel" style={{ padding: '10px 14px' }}>
-          <div className="flex items-center justify-between gap-[8px]">
-            <span className="muted text-[12px]">USB Connected</span>
-            <Usb size={14} className="muted" />
-          </div>
-          <div className="mt-[2px] flex items-baseline gap-[8px]">
-            <span className="text-[18px] font-semibold tabular">{counts.usb}</span>
-            <span className="muted text-[11px]">New devices</span>
-          </div>
-        </div>
+        <StatCard
+          label="Total Alerts"
+          value={counts.total}
+          sublabel="Website & USB"
+          icon={<Bell size={14} className="muted" />}
+        />
+        <StatCard
+          label="New Websites"
+          value={counts.websites}
+          sublabel="Any browser"
+          icon={<Globe size={14} className="muted" />}
+        />
+        <StatCard
+          label="USB Connected"
+          value={counts.usb}
+          sublabel="New devices"
+          icon={<Usb size={14} className="muted" />}
+        />
       </div>
 
       <section className="panel">
@@ -202,16 +191,12 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-[8px]">
-            <div className="input-with-icon">
-              <Search size={14} />
-              <input
-                type="search"
-                className="input"
-                placeholder="Search URL, USB, employee..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search URL, USB, employee..."
+              iconSize={14}
+            />
 
             <label className="flex items-center gap-[6px] text-[13px] cursor-pointer">
               <input
@@ -233,7 +218,7 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
           </div>
         </div>
 
-        {error && <p className="mt-[12px] text-[13px] text-red-500">{error}</p>}
+        {error && <AlertBanner tone="error" className="mt-[12px]">{error}</AlertBanner>}
 
         <div className="mt-[14px]">
           <TableFrame label="alerts" pagination={pagination}>
