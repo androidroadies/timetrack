@@ -51,6 +51,7 @@ import {
   readSession,
   saveSession,
   type Activity,
+  type ApplicationLog,
   type Dashboard,
   type Device,
   type GalleryResponse,
@@ -487,6 +488,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [flaggingShotId, setFlaggingShotId] = useState<string | null>(null);
   const [galleryShotFilter, setGalleryShotFilter] = useState<'all' | 'flagged' | 'flagged_by_me'>('all');
+  const [galleryAppLogs, setGalleryAppLogs] = useState<ApplicationLog[]>([]);
   const galleryRequest = useRef(0);
 
   // Audit logs & modals
@@ -691,6 +693,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     setCount(0);
     setSegments([]);
     setGalleryActivities([]);
+    setGalleryAppLogs([]);
     setGalleryLoaded(false);
     setPreviewIndex(null);
   }, []);
@@ -713,6 +716,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
       setPage(nextPage);
       setSegments(result.segments);
       setGalleryActivities(result.activities ?? []);
+      setGalleryAppLogs(result.applicationLogs ?? []);
       setGalleryLoaded(true);
       setPreviewIndex(null);
     });
@@ -2794,12 +2798,94 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               </div>
             </div>
 
-            <div className="lightbox-stage">
-              {previewShot.url ? (
-                <ZoomableScreenshot src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
-              ) : (
-                <span className="muted">Image unavailable</span>
-              )}
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 16,
+                alignItems: 'stretch',
+              }}
+            >
+              <div className="lightbox-stage" style={{ flex: 1, minWidth: 0 }}>
+                {previewShot.url ? (
+                  <ZoomableScreenshot src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
+                ) : (
+                  <span className="muted">Image unavailable</span>
+                )}
+              </div>
+
+              <aside
+                style={{
+                  width: 300,
+                  flexShrink: 0,
+                  border: '1px solid var(--border, #e2e8f0)',
+                  borderRadius: 10,
+                  background: 'var(--surface, #ffffff)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  maxHeight: 520,
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderBottom: '1px solid var(--border, #e2e8f0)',
+                    fontSize: 13,
+                    fontWeight: 700,
+                  }}
+                >
+                  Application Logs
+                </div>
+                <div style={{ flex: 1, overflowY: 'auto', padding: '6px 0' }}>
+                  {(() => {
+                    const shotMs = Date.parse(previewShot.captured_at);
+                    const matching = galleryAppLogs.filter(log => {
+                      if (log.device_id !== previewShot.device_id) return false;
+                      const startMs = Date.parse(log.window_start);
+                      const endMs = Date.parse(log.window_end);
+                      return Number.isFinite(shotMs) && shotMs >= startMs && shotMs <= endMs;
+                    });
+                    const list = matching.length > 0
+                      ? matching
+                      : galleryAppLogs.filter(log => log.device_id === previewShot.device_id).slice(0, 20);
+                    if (list.length === 0) {
+                      return (
+                        <div className="muted" style={{ padding: '20px 14px', fontSize: 12, textAlign: 'center' }}>
+                          No application logs for this window
+                        </div>
+                      );
+                    }
+                    return list.map(log => (
+                      <div
+                        key={log.id}
+                        style={{
+                          padding: '8px 14px',
+                          borderBottom: '1px solid var(--border, #f1f5f9)',
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <strong style={{ fontSize: 12.5 }}>{log.app_name}</strong>
+                          <span className="muted tabular" style={{ fontSize: 11 }}>
+                            {duration(log.duration_seconds)}
+                          </span>
+                        </div>
+                        {log.url && (
+                          <div className="muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {log.url}
+                          </div>
+                        )}
+                        {log.window_title && (
+                          <div className="muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {log.window_title}
+                          </div>
+                        )}
+                      </div>
+                    ));
+                  })()}
+                </div>
+              </aside>
             </div>
 
             <div className="lightbox-foot">
