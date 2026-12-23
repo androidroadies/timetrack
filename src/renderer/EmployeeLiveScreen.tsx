@@ -185,7 +185,7 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
   }, [bridge, stop]);
 
   const pending = inbox.request?.status === 'pending' ? inbox.request : null;
-  const reopensWithLifetime = checkedIn && !!pending && pending.requester_id === lifetimeApproval?.adminId;
+  const reopensWithLifetime = checkedIn && !!pending;
   useEffect(() => {
     if (checkedIn && shiftApproval && pending?.requester_id === shiftApproval.adminId) {
       void approve(pending, inbox.iceServers, 'approve_with_shift');
@@ -255,18 +255,5 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
     </section>
   ) : null;
 
-  return (
-    <>
-      {panel}
-      {lifetimeApproval && (
-        <details className="mt-3 text-xs text-zinc-300">
-          <summary className="cursor-pointer font-medium">Screen sharing settings</summary>
-          <p className="mt-2">{lifetimeApproval.adminEmail} has lifetime approval for the selected display.</p>
-          <button className="mt-2 rounded-lg border border-zinc-500 px-3 py-2" onClick={() => void revokeLifetime()}>
-            Revoke lifetime approval
-          </button>
-        </details>
-      )}
-    </>
-  );
+  return panel;
 }

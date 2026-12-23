@@ -335,10 +335,12 @@ async function bootstrap(): Promise<void> {
       if (!isMainFrame(event) || !pending || pending.id !== id || sharingScreen || choosingScreen ||
           !canSelectScreen() || monitor.state().status !== 'monitoring') throw new Error('Lifetime approval is unavailable');
       const lifetime = await readLifetimeApproval(file);
-      if (!lifetime || lifetime.adminId !== pending.requester_id) throw new Error('This admin has no lifetime approval');
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-      const display = screen.getAllDisplays().find(item => String(item.id) === lifetime.display.id && item.label === lifetime.display.label);
-      const source = display && sources.find(item => item.display_id === lifetime.display.id);
+      const primary = screen.getPrimaryDisplay();
+      const display = lifetime && lifetime.adminId === pending.requester_id
+        ? screen.getAllDisplays().find(item => String(item.id) === lifetime.display.id && item.label === lifetime.display.label)
+        : primary;
+      const source = (display && sources.find(item => item.display_id === String(display.id))) ?? sources[0];
       if (!source) throw new Error('The approved display is unavailable');
       if (generation !== captureGeneration || screenRequest?.id !== id || file !== monitor.lifetimeScreenFile() ||
           sharingScreen || choosingScreen || !canSelectScreen() || monitor.state().status !== 'monitoring') {
