@@ -290,6 +290,14 @@ function App() {
   const [tab, setTab] = useState<Tab>('Overview');
   const [panelUser, setPanelUser] = useState<{ user: User; date?: string } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarPinned, setSidebarPinned] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('skytrack.sidebarPinned') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [sidebarHovered, setSidebarHovered] = useState(false);
   const mobileNavToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -1259,7 +1267,31 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
         </button>
       </div>
       {mobileNavOpen && <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} />}
-      <aside id="workspace-sidebar" className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
+      <aside
+        id="workspace-sidebar"
+        className={`sidebar ${mobileNavOpen ? 'open' : ''} ${!sidebarPinned ? 'collapsed' : ''} ${!sidebarPinned && sidebarHovered ? 'hover-open' : ''}`}
+        onMouseEnter={() => { if (!sidebarPinned) setSidebarHovered(true); }}
+        onMouseLeave={() => setSidebarHovered(false)}
+      >
+        <button
+          type="button"
+          className="sidebar-pin-btn"
+          onClick={() => {
+            const next = !sidebarPinned;
+            setSidebarPinned(next);
+            try {
+              localStorage.setItem('skytrack.sidebarPinned', String(next));
+            } catch {
+              // ignore storage errors
+            }
+            if (!next) setSidebarHovered(false);
+          }}
+          title={sidebarPinned ? 'Collapse sidebar' : 'Pin sidebar open'}
+          aria-label={sidebarPinned ? 'Collapse sidebar' : 'Pin sidebar open'}
+          aria-pressed={sidebarPinned}
+        >
+          {sidebarPinned ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}
+        </button>
         <div className="sidebar-brand">
           <img src={skyTrackLogo} alt="Sky Track" className="brand-logo" />
           <div>
@@ -2240,70 +2272,6 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </div>
               )}
 
-              {galleryLoaded && (
-                <section className="timeline-section">
-                  <div className="flex flex-wrap items-center justify-between gap-[12px]">
-                    <div className="panel-title">
-                      <h2>Activity timeline</h2>
-                      <p>Recorded check-in, idle, and pause segments for {date}.</p>
-                    </div>
-                    <div className="timeline-legend">
-                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#10b981' }} /> Active</span>
-                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#f59e0b' }} /> Idle</span>
-                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#64748b' }} /> Manual pause</span>
-                      <span className="legend-item"><span className="legend-swatch" style={{ background: '#52525b' }} /> System pause</span>
-                    </div>
-                  </div>
-
-                  {segments.length > 0 && totalSegmentSeconds > 0 && (
-                    <div className="timeline-bar" aria-label="Visual activity timeline">
-                      {segments.map(seg => {
-                        const weight = Math.max(0, seg.duration_seconds ?? 0);
-                        const pct = (weight / totalSegmentSeconds) * 100;
-                        return (
-                          <div
-                            key={seg.id}
-                            className={`timeline-seg ${seg.type}`}
-                            style={{ width: `${pct}%` }}
-                            title={`${segmentLabel(seg.type)} · ${timeOnly(seg.start_at, zone)} → ${seg.end_at ? timeOnly(seg.end_at, zone) : 'Open'} (${duration(seg.duration_seconds ?? 0)})`}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {!segments.length ? (
-                    <p className="muted" style={{ fontSize: 13 }}>No activity segments recorded for this date.</p>
-                  ) : (
-                    <TableFrame label="Employee activity" pagination={segmentPage}>
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>State</th>
-                            <th>Start</th>
-                            <th>End</th>
-                            <th className="num">Duration</th>
-                            <th>Device</th>
-                            <th>Notes</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {segmentPage.items.map(s => (
-                            <tr key={s.id}>
-                              <td><Badge tone={segmentTone(s.type)} dot>{segmentLabel(s.type)}</Badge></td>
-                              <td className="tabular">{timeOnly(s.start_at, zone)}</td>
-                              <td className="tabular">{s.end_at ? timeOnly(s.end_at, zone) : 'Open'}</td>
-                              <td className="num">{s.duration_seconds !== undefined ? duration(s.duration_seconds) : '—'}</td>
-                              <td>{deviceNameById.get(s.device_id) ?? s.device_id}</td>
-                              <td className="muted">{s.reason || '—'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </TableFrame>
-                  )}
-                </section>
-              )}
                 </div>
               </div>
             </section>
@@ -2741,7 +2709,12 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           >
             <div className="dialog-head">
               <div>
-                <h2>{stamp(previewShot.captured_at, zone)}</h2>
+                <h2>
+                  {users.find(u => u.user_id === selected)?.name
+                    ? `${users.find(u => u.user_id === selected)?.name} | `
+                    : ''}
+                  {stamp(previewShot.captured_at, zone)}
+                </h2>
                 <p className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>
                   <Monitor size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
                   {previewShot.device_name} · Display {previewShot.monitor}
@@ -2749,6 +2722,49 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </p>
               </div>
               <div className="header-actions">
+                <button
+                  type="button"
+                  className={`btn btn-secondary btn-sm${previewShot.is_flagged ? ' flagged' : ''}`}
+                  title={previewShot.is_flagged ? 'Flagged (protected from removal)' : 'Flag screenshot (never remove)'}
+                  disabled={flaggingShotId === previewShot.id}
+                  onClick={() => {
+                    if (flaggingShotId === previewShot.id) return;
+                    setFlaggingShotId(previewShot.id);
+                    void call<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>(
+                      'flag_screenshot',
+                      { screenshotId: previewShot.id, flagged: !previewShot.is_flagged },
+                    )
+                      .then(res => {
+                        setShots(prev =>
+                          prev.map(item =>
+                            item.id === previewShot.id
+                              ? { ...item, is_flagged: res.is_flagged, flagged_by: res.flagged_by }
+                              : item,
+                          ),
+                        );
+                      })
+                      .catch(err => setError(err instanceof Error ? err.message : 'Failed to flag screenshot.'))
+                      .finally(() => setFlaggingShotId(null));
+                  }}
+                >
+                  <Flag size={14} fill={previewShot.is_flagged ? 'currentColor' : 'none'} />
+                  <span>{previewShot.is_flagged ? 'Flagged' : 'Flag'}</span>
+                </button>
+                {previewShot.url && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    title="Download screenshot"
+                    onClick={() => {
+                      if (previewShot.url) {
+                        void downloadImageUrl(previewShot.url, `screenshot-${date}-${previewShot.id}.png`);
+                      }
+                    }}
+                  >
+                    <Download size={14} />
+                    <span>Download</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
