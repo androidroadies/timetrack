@@ -2276,14 +2276,14 @@ select option, .select option { background-color: var(--bg-elevated); color: var
   text-align: center;
 }
 
-.timeline-emp-col,
-.timeline-emp-cell {
+.timeline-matrix .timeline-emp-col,
+.timeline-matrix .timeline-emp-cell {
   position: sticky;
   left: 0;
   z-index: 2;
   background: var(--bg-elevated);
-  text-align: left !important;
-  padding: 10px 14px !important;
+  text-align: left;
+  padding: 10px 14px;
   min-width: 180px;
   border-right: 1px solid var(--border);
 }
@@ -2345,8 +2345,8 @@ select option, .select option { background-color: var(--bg-elevated); color: var
   opacity: 0.45;
 }
 
-.timeline-empty-row {
-  padding: 28px !important;
+.timeline-matrix td.timeline-empty-row {
+  padding: 28px;
   color: var(--text-secondary);
 }
 
