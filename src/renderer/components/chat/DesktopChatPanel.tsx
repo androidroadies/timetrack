@@ -155,6 +155,7 @@ export function DesktopChatPanel({
         sidebar={
           <ConversationList
             conversations={conversations}
+            employees={orgEmployees}
             currentUserId={currentUserId}
             selectedId={selectedId}
             searchQuery={searchQuery}
@@ -162,6 +163,10 @@ export function DesktopChatPanel({
             onSelect={(id) => {
               setSelectedId(id);
               onUnreadCountChange?.(0);
+            }}
+            onStartDirect={async (empId) => {
+              const id = await onCreateDirect(empId);
+              if (typeof id === 'string') setSelectedId(id);
             }}
             onNewMessage={() => setNewDmOpen((v) => !v)}
             onCreateGroup={() => setGroupModalOpen(true)}
