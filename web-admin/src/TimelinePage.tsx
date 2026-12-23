@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
+  Flag,
   RefreshCw,
   Search,
   X,
@@ -15,6 +17,7 @@ type TimelinePageProps = {
   today: string;
   users: User[];
   loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
+  onFlagShot?: (screenshotId: string, flagged: boolean) => Promise<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>;
   onOpenLightbox?: (shot: Shot) => void;
   onSelectEmployee?: (user: User, date: string) => void;
 };
@@ -136,12 +139,15 @@ function segmentTone(type: string): 'active' | 'idle' | 'paused' {
   return 'paused';
 }
 
-export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSelectEmployee }: TimelinePageProps) {
+export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLightbox, onSelectEmployee }: TimelinePageProps) {
   const [date, setDate] = useState(today);
   const [search, setSearch] = useState('');
   const [dayData, setDayData] = useState<Record<string, EmployeeDayData>>({});
   const [selectedCell, setSelectedCell] = useState<SelectedCell | null>(null);
   const [usagePeriod, setUsagePeriod] = useState<'hour' | 'day'>('hour');
+  const [shotFilter, setShotFilter] = useState<'all' | 'flagged' | 'flagged_by_me'>('all');
+  const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
+  const [flaggingId, setFlaggingId] = useState<string | null>(null);
   const [previewShot, setPreviewShot] = useState<Shot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -166,6 +172,7 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
       targetUsers.map(async u => {
         try {
           const res = await loadGallery(u.user_id, targetDate);
+          if (res.currentAdminId) setCurrentAdminId(res.currentAdminId);
           setDayData(prev => ({
             ...prev,
             [u.user_id]: {
@@ -500,34 +507,146 @@ export function TimelinePage({ today, users, loadGallery, onOpenLightbox, onSele
               </section>
 
               <section className="timeline-modal-section">
-                <h4>Screenshots</h4>
-                {modalDetails.shots.length === 0 ? (
-                  <div className="empty-shots-box">
-                    <Camera size={24} />
-                    <span>No screenshots captured during this hour.</span>
+                <div className="timeline-shots-header">
+                  <h4>Screenshots</h4>
+                  <div className="shot-filter-tabs" role="tablist" aria-label="Filter screenshots">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={shotFilter === 'all'}
+                      className={shotFilter === 'all' ? 'active' : ''}
+                      onClick={() => setShotFilter('all')}
+                    >
+                      All Screenshots
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={shotFilter === 'flagged'}
+                      className={shotFilter === 'flagged' ? 'active' : ''}
+                      onClick={() => setShotFilter('flagged')}
+                    >
+                      Flagged
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={shotFilter === 'flagged_by_me'}
+                      className={shotFilter === 'flagged_by_me' ? 'active' : ''}
+                      onClick={() => setShotFilter('flagged_by_me')}
+                    >
+                      Flagged By Me
+                    </button>
                   </div>
-                ) : (
-                  <div className="timeline-shots-grid">
-                    {modalDetails.shots.map(shot => (
-                      <button
-                        key={shot.id}
-                        type="button"
-                        className="timeline-shot-card"
-                        onClick={() => (onOpenLightbox ? onOpenLightbox(shot) : setPreviewShot(shot))}
-                      >
-                        {shot.url ? (
-                          <img src={shot.url} alt={`Screenshot at ${formatTime(shot.captured_at)}`} loading="lazy" />
-                        ) : (
-                          <div className="shot-placeholder">No preview</div>
-                        )}
-                        <div className="timeline-shot-meta">
-                          <span>{formatTime(shot.captured_at)}</span>
-                          <span>{shot.device_name}</span>
+                </div>
+                {(() => {
+                  const filteredShots = modalDetails.shots.filter(shot => {
+                    if (shotFilter === 'flagged') return Boolean(shot.is_flagged);
+                    if (shotFilter === 'flagged_by_me') {
+                      return Boolean(shot.is_flagged && currentAdminId && shot.flagged_by === currentAdminId);
+                    }
+                    return true;
+                  });
+                  if (filteredShots.length === 0) {
+                    return (
+                      <div className="empty-shots-box">
+                        <Camera size={24} />
+                        <span>
+                          {shotFilter === 'all'
+                            ? 'No screenshots captured during this hour.'
+                            : 'No flagged screenshots match this filter.'}
+                        </span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="timeline-shots-grid">
+                      {filteredShots.map(shot => (
+                        <div
+                          key={shot.id}
+                          className={`timeline-shot-card${shot.is_flagged ? ' is-flagged' : ''}`}
+                          onClick={() => (onOpenLightbox ? onOpenLightbox(shot) : setPreviewShot(shot))}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              if (onOpenLightbox) onOpenLightbox(shot);
+                              else setPreviewShot(shot);
+                            }
+                          }}
+                        >
+                          {shot.url ? (
+                            <img src={shot.url} alt={`Screenshot at ${formatTime(shot.captured_at)}`} loading="lazy" />
+                          ) : (
+                            <div className="shot-placeholder">No preview</div>
+                          )}
+                          <div className="timeline-shot-meta">
+                            <div className="timeline-shot-info">
+                              <span>{formatTime(shot.captured_at)}</span>
+                              <span>{shot.device_name}</span>
+                            </div>
+                            <div className="timeline-shot-actions" onClick={e => e.stopPropagation()}>
+                              {onFlagShot && (
+                                <button
+                                  type="button"
+                                  className={`shot-action-btn${shot.is_flagged ? ' flagged' : ''}`}
+                                  title={shot.is_flagged ? 'Unflag (keep forever)' : 'Flag (never remove)'}
+                                  aria-label={shot.is_flagged ? 'Unflag screenshot' : 'Flag screenshot'}
+                                  disabled={flaggingId === shot.id}
+                                  onClick={async () => {
+                                    if (!selectedCell) return;
+                                    setFlaggingId(shot.id);
+                                    try {
+                                      const res = await onFlagShot(shot.id, !shot.is_flagged);
+                                      setDayData(prev => {
+                                        const cur = prev[selectedCell.user.user_id];
+                                        if (!cur) return prev;
+                                        return {
+                                          ...prev,
+                                          [selectedCell.user.user_id]: {
+                                            ...cur,
+                                            shots: cur.shots.map(s =>
+                                              s.id === shot.id
+                                                ? { ...s, is_flagged: res.is_flagged, flagged_by: res.flagged_by }
+                                                : s
+                                            ),
+                                          },
+                                        };
+                                      });
+                                      setPreviewShot(prev =>
+                                        prev && prev.id === shot.id
+                                          ? { ...prev, is_flagged: res.is_flagged, flagged_by: res.flagged_by }
+                                          : prev
+                                      );
+                                    } finally {
+                                      setFlaggingId(null);
+                                    }
+                                  }}
+                                >
+                                  <Flag size={15} fill={shot.is_flagged ? 'currentColor' : 'none'} />
+                                </button>
+                              )}
+                              {shot.url && (
+                                <a
+                                  href={shot.url}
+                                  download={`screenshot-${shot.id}.png`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="shot-action-btn"
+                                  title="Download"
+                                  aria-label="Download screenshot"
+                                >
+                                  <Download size={15} />
+                                </a>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  );
+                })()}
               </section>
             </div>
           </div>

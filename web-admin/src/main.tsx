@@ -26,6 +26,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Flag,
   Images,
   Menu,
   LayoutDashboard,
@@ -330,7 +331,60 @@ function App() {
   const [count, setCount] = useState(0);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [galleryActivities, setGalleryActivities] = useState<Activity[]>([]);
+const GALLERY_AVATAR_COLORS = [
+  '#e11d48',
+  '#d97706',
+  '#059669',
+  '#0284c7',
+  '#4f46e5',
+  '#7c3aed',
+  '#0d9488',
+  '#ea580c',
+];
+
+function getGalleryInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+}
+
+function getGalleryAvatarColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return GALLERY_AVATAR_COLORS[Math.abs(hash) % GALLERY_AVATAR_COLORS.length] ?? '#0284c7';
+}
+
+async function downloadImageUrl(url: string, fileName: string): Promise<void> {
+  try {
+    const res = await fetch(url);
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(objectUrl);
+  } catch {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.target = '_blank';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+}
+
   const [galleryLoaded, setGalleryLoaded] = useState(false);
+  const [galleryUserSearch, setGalleryUserSearch] = useState('');
+  const [galleryUserPage, setGalleryUserPage] = useState(0);
+  const [downloadingAll, setDownloadingAll] = useState(false);
+  const [flaggingShotId, setFlaggingShotId] = useState<string | null>(null);
   const galleryRequest = useRef(0);
 
   // Audit logs & modals
@@ -1471,6 +1525,9 @@ function App() {
               today={today}
               users={users}
               loadGallery={loadEmployeeGallery}
+              onFlagShot={(screenshotId, flagged) =>
+                call<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>('flag_screenshot', { screenshotId, flagged })
+              }
               onSelectEmployee={openEmployee}
             />
           )}
@@ -1594,8 +1651,194 @@ function App() {
             </section>
           )}
 
-          {data && tab === 'Gallery' && (
+          {data && tab === 'Gallery' && (() => {
+            const q = galleryUserSearch.trim().toLowerCase();
+            const filteredUsers = q
+              ? users.filter(
+                  u =>
+                    u.name.toLowerCase().includes(q) ||
+                    u.user_id.toLowerCase().includes(q) ||
+                    u.role.toLowerCase().includes(q),
+                )
+              : users;
+            const usersPerPage = 10;
+            const totalUserPages = Math.max(1, Math.ceil(filteredUsers.length / usersPerPage));
+            const safeUserPage = Math.min(galleryUserPage, totalUserPages - 1);
+            const pagedUsers = filteredUsers.slice(
+              safeUserPage * usersPerPage,
+              (safeUserPage + 1) * usersPerPage,
+            );
+
+            return (
             <section className="panel">
+              <div className="flex flex-col gap-[20px] lg:flex-row lg:items-start">
+                {/* Users selection sidebar */}
+                <aside
+                  style={{
+                    width: '100%',
+                    maxWidth: 270,
+                    flexShrink: 0,
+                    border: '1px solid var(--border, #e2e8f0)',
+                    borderRadius: 12,
+                    overflow: 'hidden',
+                    background: 'var(--surface, #fff)',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '10px 14px',
+                      borderBottom: '1px solid var(--border, #e2e8f0)',
+                      fontSize: 13,
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Users size={15} />
+                      Users
+                    </span>
+                    <span className="muted" style={{ fontSize: 12, fontWeight: 500 }}>
+                      {filteredUsers.length} / {users.length}
+                    </span>
+                  </div>
+
+                  <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--border, #e2e8f0)' }}>
+                    <div style={{ position: 'relative' }}>
+                      <Search
+                        size={14}
+                        style={{
+                          position: 'absolute',
+                          left: 10,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          opacity: 0.5,
+                          pointerEvents: 'none',
+                        }}
+                      />
+                      <input
+                        className="input"
+                        type="text"
+                        value={galleryUserSearch}
+                        onChange={e => {
+                          setGalleryUserSearch(e.target.value);
+                          setGalleryUserPage(0);
+                        }}
+                        placeholder="Search users..."
+                        style={{ paddingLeft: 30, width: '100%', fontSize: 12, height: 32 }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ maxHeight: 460, overflowY: 'auto' }}>
+                    {pagedUsers.length === 0 ? (
+                      <div className="muted" style={{ padding: '20px 12px', textAlign: 'center', fontSize: 12 }}>
+                        No matching users
+                      </div>
+                    ) : (
+                      pagedUsers.map(u => {
+                        const isSelected = u.user_id === selected;
+                        return (
+                          <button
+                            key={u.user_id}
+                            type="button"
+                            onClick={() => {
+                              setSelected(u.user_id);
+                              resetGallery();
+                              void loadGalleryFor(u.user_id, date, 0);
+                            }}
+                            style={{
+                              width: '100%',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '9px 12px',
+                              border: 'none',
+                              borderBottom: '1px solid var(--border, #f1f5f9)',
+                              background: isSelected ? 'rgba(14, 165, 233, 0.1)' : 'transparent',
+                              color: 'inherit',
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 30,
+                                height: 30,
+                                borderRadius: '50%',
+                                background: getGalleryAvatarColor(u.name || u.user_id),
+                                color: '#fff',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontSize: 11,
+                                fontWeight: 700,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {getGalleryInitials(u.name || u.user_id)}
+                            </span>
+                            <span style={{ minWidth: 0, flex: 1 }}>
+                              <div
+                                style={{
+                                  fontSize: 13,
+                                  fontWeight: isSelected ? 700 : 500,
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                }}
+                              >
+                                {u.name}
+                              </div>
+                              <div className="muted" style={{ fontSize: 11 }}>
+                                {u.role}
+                              </div>
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {totalUserPages > 1 && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '6px 10px',
+                        borderTop: '1px solid var(--border, #e2e8f0)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-icon"
+                        disabled={safeUserPage <= 0}
+                        onClick={() => setGalleryUserPage(p => Math.max(0, p - 1))}
+                        aria-label="Previous users page"
+                      >
+                        <ChevronLeft size={14} />
+                      </button>
+                      <span className="muted tabular">
+                        {safeUserPage + 1} / {totalUserPages}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-icon"
+                        disabled={safeUserPage >= totalUserPages - 1}
+                        onClick={() => setGalleryUserPage(p => Math.min(totalUserPages - 1, p + 1))}
+                        aria-label="Next users page"
+                      >
+                        <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  )}
+                </aside>
+
+                {/* Main gallery content */}
+                <div style={{ flex: 1, minWidth: 0 }}>
               <form
                 className="gallery-filters"
                 onSubmit={e => {
@@ -1603,26 +1846,6 @@ function App() {
                   void loadGalleryFor(selected, date, 0);
                 }}
               >
-                <label className="field">
-                  <span className="field-label">Employee</span>
-                  <select
-                    className="select"
-                    value={selected}
-                    onChange={e => {
-                      const nextId = e.target.value;
-                      setSelected(nextId);
-                      resetGallery();
-                      if (nextId) void loadGalleryFor(nextId, date, 0);
-                    }}
-                  >
-                    <option value="">Select employee</option>
-                    {users.map(u => (
-                      <option key={u.user_id} value={u.user_id}>
-                        {u.name} ({u.role})
-                      </option>
-                    ))}
-                  </select>
-                </label>
 
                 <div className="field">
                   <span className="field-label">Date</span>
@@ -1686,6 +1909,30 @@ function App() {
                   <Images size={15} />
                   <span>Load gallery</span>
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={downloadingAll || shots.filter(s => Boolean(s.url)).length === 0}
+                  onClick={() => {
+                    const downloadable = shots.filter(s => Boolean(s.url));
+                    if (downloadable.length === 0) return;
+                    setDownloadingAll(true);
+                    void (async () => {
+                      try {
+                        for (const s of downloadable) {
+                          if (s.url) {
+                            await downloadImageUrl(s.url, `screenshot-${date}-${s.id}.png`);
+                          }
+                        }
+                      } finally {
+                        setDownloadingAll(false);
+                      }
+                    })();
+                  }}
+                >
+                  <Download size={15} />
+                  <span>{downloadingAll ? 'Downloading...' : 'Download All'}</span>
+                </button>
               </form>
 
               {galleryLoaded && (
@@ -1731,7 +1978,74 @@ function App() {
                           <div className="shot-time">{timeOnly(s.captured_at, zone)}</div>
                           <div className="shot-sub">{s.device_name}</div>
                         </div>
-                        <Badge tone="neutral">Display {s.monitor}</Badge>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Badge tone="neutral">Display {s.monitor}</Badge>
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            title={s.is_flagged ? 'Flagged (protected from removal)' : 'Flag screenshot (never remove)'}
+                            aria-label={s.is_flagged ? 'Unflag screenshot' : 'Flag screenshot'}
+                            className={`shot-action-btn${s.is_flagged ? ' flagged' : ''}`}
+                            onClick={e => {
+                              e.stopPropagation();
+                              if (flaggingShotId === s.id) return;
+                              setFlaggingShotId(s.id);
+                              void call<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>(
+                                'flag_screenshot',
+                                { screenshotId: s.id, flagged: !s.is_flagged },
+                              )
+                                .then(res => {
+                                  setShots(prev =>
+                                    prev.map(item =>
+                                      item.id === s.id
+                                        ? { ...item, is_flagged: res.is_flagged, flagged_by: res.flagged_by }
+                                        : item,
+                                    ),
+                                  );
+                                })
+                                .catch(err => setError(err instanceof Error ? err.message : 'Failed to flag screenshot.'))
+                                .finally(() => setFlaggingShotId(null));
+                            }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                (e.currentTarget as HTMLSpanElement).click();
+                              }
+                            }}
+                          >
+                            <Flag size={14} fill={s.is_flagged ? 'currentColor' : 'none'} />
+                          </span>
+                          {s.url && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              title="Download screenshot"
+                              aria-label="Download screenshot"
+                              onClick={e => {
+                                e.stopPropagation();
+                                if (s.url) void downloadImageUrl(s.url, `screenshot-${date}-${s.id}.png`);
+                              }}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  if (s.url) void downloadImageUrl(s.url, `screenshot-${date}-${s.id}.png`);
+                                }
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: 4,
+                                borderRadius: 6,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Download size={14} />
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </button>
                   ))}
@@ -1837,8 +2151,11 @@ function App() {
                   )}
                 </section>
               )}
+                </div>
+              </div>
             </section>
-          )}
+            );
+          })()}
 
           {data && tab === 'Settings' && (
             <form onSubmit={saveSettings} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

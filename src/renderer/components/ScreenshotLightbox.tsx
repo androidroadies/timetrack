@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Loader2,
   Monitor,
@@ -90,6 +91,16 @@ export function ScreenshotLightbox({
     await getDesktopApi().system.openExternalUrl(activeItem.drive_web_url);
   };
 
+  const downloadActive = () => {
+    if (!imageUrl) return;
+    const a = document.createElement('a');
+    a.href = imageUrl;
+    a.download = activeItem.file_name || `screenshot-${activeItem.id}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/95 text-white backdrop-blur-md">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-3">
@@ -138,6 +149,15 @@ export function ScreenshotLightbox({
               <ZoomIn className="h-5 w-5" />
             </button>
           </div>
+          <button
+            type="button"
+            disabled={!imageUrl}
+            onClick={downloadActive}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download
+          </button>
           <button
             type="button"
             onClick={() => void openInDrive()}

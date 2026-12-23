@@ -137,6 +137,8 @@ export type Shot = {
   height?: number;
   size_bytes?: number;
   url: string | null;
+  is_flagged?: boolean;
+  flagged_by?: string | null;
 };
 
 export type Segment = {
@@ -154,6 +156,7 @@ export type GalleryResponse = {
   items: Shot[];
   count: number;
   page: number;
+  currentAdminId?: string | null;
   activities: Activity[];
   segments: Segment[];
   applicationLogs?: ApplicationLog[];

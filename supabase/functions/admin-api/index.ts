@@ -958,7 +958,17 @@ async function handle(req: Request) {
       ...row,
       url: row.storage_bucket === 'screenshots' ? signedUrls.get(row.storage_path) ?? null : driveUrls[index],
     }))
-    return { items, count: result.count ?? 0, page, activities: checked(activities), segments: checked(segments), applicationLogs: appLogs.error ? [] : (appLogs.data ?? []) }
+    return { items, count: result.count ?? 0, page, currentAdminId: admin.user_id || admin.email || null, activities: checked(activities), segments: checked(segments), applicationLogs: appLogs.error ? [] : (appLogs.data ?? []) }
+  }
+  if (action === 'flag_screenshot') {
+    const screenshotId = stringField(body.screenshotId, 'screenshot ID', 128)
+    const flagged = Boolean(body.flagged)
+    const shot = checked(await db.from('screenshots').select('id,organization_id').eq('id', screenshotId).maybeSingle())
+    if (!shot || shot.organization_id !== orgId) fail(404, 'Screenshot not found')
+    const actor = admin.user_id || admin.email || null
+    const nextFlaggedBy = flagged ? actor : null
+    checked(await db.from('screenshots').update({ is_flagged: flagged, flagged_by: nextFlaggedBy }).eq('id', screenshotId))
+    return { ok: true, id: screenshotId, is_flagged: flagged, flagged_by: nextFlaggedBy }
   }
   if (action === 'users') return { users: checked(await db.from('approved_users').select(userFields).eq('organization_id', orgId).order('name').limit(1000)) }
   if (action === 'save_user') {

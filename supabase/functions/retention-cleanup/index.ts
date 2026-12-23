@@ -46,6 +46,7 @@ Deno.serve(async req => {
         for (let batch = 0; batch < 10; batch++) {
           const rows = checked(await db.from('screenshots').select('id,storage_bucket,storage_path')
             .eq('organization_id', orgId)
+            .eq('is_flagged', false)
             .lt('captured_at', cutoff).order('captured_at').limit(100))
           if (!rows.length) break
           const supaPaths = rows.filter(r => r.storage_bucket === 'screenshots').map(r => r.storage_path)
