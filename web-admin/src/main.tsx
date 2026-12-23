@@ -1765,19 +1765,9 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
             return (
             <section className="panel">
-              <div className="flex flex-col gap-[20px] lg:flex-row lg:items-start">
+              <div className="gallery-layout">
                 {/* Users selection sidebar */}
-                <aside
-                  style={{
-                    width: '100%',
-                    maxWidth: 270,
-                    flexShrink: 0,
-                    border: '1px solid var(--border, #e2e8f0)',
-                    borderRadius: 12,
-                    overflow: 'hidden',
-                    background: 'var(--surface, #fff)',
-                  }}
-                >
+                <aside className="gallery-users-sidebar">
                   <div
                     style={{
                       display: 'flex',
@@ -1932,7 +1922,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </aside>
 
                 {/* Main gallery content */}
-                <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="gallery-main">
               <form
                 className="gallery-filters"
                 onSubmit={e => {

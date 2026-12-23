@@ -3688,3 +3688,37 @@ select option, .select option { background-color: var(--bg-elevated); color: var
 .shot-action-btn.flagged:hover {
   background: rgba(245, 158, 11, 0.2);
 }
+
+/* Gallery two-column layout with Users sidebar */
+.gallery-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+@media (min-width: 960px) {
+  .gallery-layout {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+}
+
+.gallery-users-sidebar {
+  width: 100%;
+  flex-shrink: 0;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface, #ffffff);
+}
+
+@media (min-width: 960px) {
+  .gallery-users-sidebar {
+    width: 270px;
+  }
+}
+
+.gallery-main {
+  flex: 1;
+  min-width: 0;
+}
