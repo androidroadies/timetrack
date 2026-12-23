@@ -4,6 +4,8 @@ import { loginErrorMessage } from '@shared/loginError';
 import { ACTIVITY_REASON_MAX_LENGTH, CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
 import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 import { EmployeeLiveScreen } from './EmployeeLiveScreen';
+import { DesktopChatPanel } from './components/chat/DesktopChatPanel';
+import { UnreadBadge } from './components/chat/UnreadBadge';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
 
@@ -24,6 +26,8 @@ export function SupabaseEmployeePage() {
   const [startupBusy, setStartupBusy] = useState(false);
   const [reasonAction, setReasonAction] = useState<'pause' | 'stop' | null>(null);
   const [activityReason, setActivityReason] = useState('');
+  const [activeTab, setActiveTab] = useState<'time_tracking' | 'chat'>('time_tracking');
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -156,6 +160,50 @@ export function SupabaseEmployeePage() {
         )}
 
         {state?.user && (
+          <div className="mt-4 flex gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('time_tracking')}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === 'time_tracking'
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Time Tracking
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === 'chat'
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <span>Chat</span>
+              <UnreadBadge count={unreadChatCount} />
+            </button>
+          </div>
+        )}
+
+        {state?.user && activeTab === 'chat' && (
+          <div className="mt-4">
+            <DesktopChatPanel
+              currentUserId={state.user.email}
+              organizationId={state.user.organization_id ?? 'org_001'}
+              employees={[]}
+              conversations={[]}
+              messagesByConv={{}}
+              onSendMessage={() => undefined}
+              onCreateGroup={() => undefined}
+              onCreateDirect={() => undefined}
+              onUnreadCountChange={setUnreadChatCount}
+            />
+          </div>
+        )}
+
+        {state?.user && activeTab === 'time_tracking' && (
           <div className="mt-5 grid gap-4">
             <div className="grid grid-cols-3 gap-2.5">
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
