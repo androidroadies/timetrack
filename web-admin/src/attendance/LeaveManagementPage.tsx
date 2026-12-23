@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Download } from 'lucide-react';
 import { api, type User } from '../api';
 import { AlertBanner, Badge, EmptyState, LoadingState, PanelHeader, SegmentedControl } from '../components';
@@ -32,9 +32,11 @@ interface Props {
   organizationId?: string | null;
   employees: User[];
   initialTab?: 'requests' | 'types' | 'report';
+  onSelectEmployee?: (user: User, date?: string) => void;
 }
 
-export function LeaveManagementPage({ token, organizationId, employees, initialTab = 'requests' }: Props) {
+export function LeaveManagementPage({ token, organizationId, employees, initialTab = 'requests', onSelectEmployee }: Props) {
+  const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
   const [tab, setTab] = useState<'requests' | 'types' | 'report'>(initialTab);
   const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([]);
   const [requests, setRequests] = useState<LeaveRequest[]>([]);
@@ -175,7 +177,18 @@ export function LeaveManagementPage({ token, organizationId, employees, initialT
                 <tbody>
                   {requests.map(r => (
                     <tr key={r.id}>
-                      <td className="font-medium">{r.user?.name || r.user_id}</td>
+                      <td className="font-medium">
+                        {(() => {
+                          const emp = employeeById.get(r.user_id);
+                          return emp && onSelectEmployee ? (
+                            <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp)}>
+                              {r.user?.name || r.user_id}
+                            </button>
+                          ) : (
+                            r.user?.name || r.user_id
+                          );
+                        })()}
+                      </td>
                       <td>{r.leave_type_name}</td>
                       <td>{r.from_date} – {r.to_date}</td>
                       <td>{r.total_days}</td>
@@ -248,7 +261,18 @@ export function LeaveManagementPage({ token, organizationId, employees, initialT
                 <tbody>
                   {requests.map(r => (
                     <tr key={r.id}>
-                      <td className="font-medium">{r.user?.name || r.user_id}</td>
+                      <td className="font-medium">
+                        {(() => {
+                          const emp = employeeById.get(r.user_id);
+                          return emp && onSelectEmployee ? (
+                            <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp)}>
+                              {r.user?.name || r.user_id}
+                            </button>
+                          ) : (
+                            r.user?.name || r.user_id
+                          );
+                        })()}
+                      </td>
                       <td>{r.user?.department || 'General'}</td>
                       <td>{r.leave_type_name}</td>
                       <td>{r.from_date}</td>

@@ -23,6 +23,7 @@ interface AlertsPageProps {
   users: User[];
   today: string;
   call: <T>(action: string, body?: Record<string, unknown>) => Promise<T>;
+  onSelectEmployee?: (user: User, date?: string) => void;
 }
 
 function formatAlertTime(iso: string) {
@@ -37,7 +38,8 @@ function formatAlertTime(iso: string) {
   });
 }
 
-export function AlertsPage({ users, today, call }: AlertsPageProps) {
+export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageProps) {
+  const userById = useMemo(() => new Map(users.map((u) => [u.user_id, u])), [users]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -255,7 +257,20 @@ export function AlertsPage({ users, today, call }: AlertsPageProps) {
                           </span>
                         </td>
                         <td>
-                          <div>{item.employeeName}</div>
+                          {(() => {
+                            const user = userById.get(item.userId);
+                            return user && onSelectEmployee ? (
+                              <button
+                                type="button"
+                                className="emp-link-btn user-cell-name"
+                                onClick={() => onSelectEmployee(user, dateFilter || today)}
+                              >
+                                {item.employeeName}
+                              </button>
+                            ) : (
+                              <div>{item.employeeName}</div>
+                            );
+                          })()}
                           {item.employeeEmail && (
                             <div className="muted text-[12px]">{item.employeeEmail}</div>
                           )}

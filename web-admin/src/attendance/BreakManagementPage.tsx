@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Download } from 'lucide-react';
-import { api } from '../api';
+import { api, type User } from '../api';
 import { AlertBanner, Badge, EmptyState, LoadingState, PanelHeader, SegmentedControl, StatCard } from '../components';
 import { exportToCsv } from './exportUtils';
 
@@ -29,9 +29,12 @@ interface Props {
   token: string;
   organizationId?: string | null;
   initialTab?: 'settings' | 'daily' | 'monthly';
+  employees?: User[];
+  onSelectEmployee?: (user: User, date?: string) => void;
 }
 
-export function BreakManagementPage({ token, organizationId, initialTab = 'daily' }: Props) {
+export function BreakManagementPage({ token, organizationId, initialTab = 'daily', employees = [], onSelectEmployee }: Props) {
+  const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
   const [tab, setTab] = useState<'settings' | 'daily' | 'monthly'>(initialTab);
   const [breakTypes, setBreakTypes] = useState<BreakType[]>([]);
   const [sessions, setSessions] = useState<BreakSession[]>([]);
@@ -215,7 +218,18 @@ export function BreakManagementPage({ token, organizationId, initialTab = 'daily
                 <tbody>
                   {sessions.map(s => (
                     <tr key={s.id}>
-                      <td className="font-medium">{s.user?.name || s.user_id}</td>
+                      <td className="font-medium">
+                        {(() => {
+                          const emp = employeeById.get(s.user_id);
+                          return emp && onSelectEmployee ? (
+                            <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp, date)}>
+                              {s.user?.name || s.user_id}
+                            </button>
+                          ) : (
+                            s.user?.name || s.user_id
+                          );
+                        })()}
+                      </td>
                       <td>{s.break_type_name}</td>
                       <td><Badge tone={s.is_paid ? 'positive' : 'neutral'}>{s.is_paid ? 'Paid' : 'Unpaid'}</Badge></td>
                       <td>{s.duration_minutes}m</td>

@@ -42,6 +42,7 @@ interface Props {
   organizationId?: string | null;
   employees: User[];
   initialTab?: 'shifts' | 'assignments' | 'holidays';
+  onSelectEmployee?: (user: User, date?: string) => void;
 }
 
 function formatTime12h(timeStr: string) {
@@ -52,7 +53,8 @@ function formatTime12h(timeStr: string) {
   return `${String(hh).padStart(2, '0')}:${mmStr} ${ampm}`;
 }
 
-export function WorkSchedulePage({ token, organizationId, employees, initialTab = 'shifts' }: Props) {
+export function WorkSchedulePage({ token, organizationId, employees, initialTab = 'shifts', onSelectEmployee }: Props) {
+  const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
   const [tab, setTab] = useState<'shifts' | 'assignments' | 'holidays'>(initialTab);
   const [shifts, setShifts] = useState<WorkShift[]>([]);
   const [assignments, setAssignments] = useState<ShiftAssignment[]>([]);
@@ -380,7 +382,18 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                     const isEditing = editingAssignmentId === a.id;
                     return (
                       <tr key={a.id}>
-                        <td className="font-medium">{a.user?.name || a.user_id}</td>
+                        <td className="font-medium">
+                          {(() => {
+                            const emp = employeeById.get(a.user_id);
+                            return emp && onSelectEmployee ? (
+                              <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp)}>
+                                {a.user?.name || a.user_id}
+                              </button>
+                            ) : (
+                              a.user?.name || a.user_id
+                            );
+                          })()}
+                        </td>
                         <td>
                           {isEditing ? (
                             <select

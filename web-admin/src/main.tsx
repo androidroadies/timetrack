@@ -1664,21 +1664,21 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               onSelectEmployee={openEmployee}
             />
           )}
-          {data && tab === 'Attendance' && <AttendanceReportsPage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} />}
-          {data && tab === 'Work Schedule' && <WorkSchedulePage token={session.token} organizationId={attendanceOrganizationId} employees={users} />}
-          {data && tab === 'Breaks' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} />}
-          {data && tab === 'Leaves' && <LeaveManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} />}
+          {data && tab === 'Attendance' && <AttendanceReportsPage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Work Schedule' && <WorkSchedulePage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Breaks' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Leaves' && <LeaveManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Attendance Settings' && <AttendanceSettingsPage token={session.token} organizationId={attendanceOrganizationId} />}
           {(data && (tab === 'Reports' || tab === 'Reports/Working Hours')) && <ReportPage today={today} users={users}
             load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
             onSelectEmployee={openEmployee} />}
-          {data && tab === 'Reports/Daily Attendance' && <AttendanceReportsPage timezone={zone} key="daily" token={session.token} organizationId={attendanceOrganizationId} initialView="daily" />}
-          {data && tab === 'Reports/Monthly Attendance' && <AttendanceReportsPage timezone={zone} key="monthly" token={session.token} organizationId={attendanceOrganizationId} initialView="monthly" />}
-          {data && tab === 'Reports/Check-In / Check-Out' && <AttendanceReportsPage timezone={zone} key="checkin" token={session.token} organizationId={attendanceOrganizationId} initialView="checkin" />}
-          {data && tab === 'Reports/Break Report' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} />}
-          {data && tab === 'Reports/Leave Report' && <LeaveManagementPage key="leave-report" initialTab="report" token={session.token} organizationId={attendanceOrganizationId} employees={users} />}
-          {data && tab === 'Reports/Overtime Report' && <AttendanceReportsPage timezone={zone} key="overtime" token={session.token} organizationId={attendanceOrganizationId} initialView="overtime" />}
-          {data && tab === 'Alerts' && <AlertsPage users={users} today={today} call={call} />}
+          {data && tab === 'Reports/Daily Attendance' && <AttendanceReportsPage timezone={zone} key="daily" token={session.token} organizationId={attendanceOrganizationId} initialView="daily" employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Reports/Monthly Attendance' && <AttendanceReportsPage timezone={zone} key="monthly" token={session.token} organizationId={attendanceOrganizationId} initialView="monthly" employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Reports/Check-In / Check-Out' && <AttendanceReportsPage timezone={zone} key="checkin" token={session.token} organizationId={attendanceOrganizationId} initialView="checkin" employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Reports/Break Report' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Reports/Leave Report' && <LeaveManagementPage key="leave-report" initialTab="report" token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Reports/Overtime Report' && <AttendanceReportsPage timezone={zone} key="overtime" token={session.token} organizationId={attendanceOrganizationId} initialView="overtime" employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Alerts' && <AlertsPage users={users} today={today} call={call} onSelectEmployee={openEmployee} />}
 
           {data && tab === 'Employees' && (
             <section className="panel">

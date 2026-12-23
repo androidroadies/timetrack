@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Download, Printer, RotateCcw } from 'lucide-react';
-import { api } from '../api';
+import { api, type User } from '../api';
 import { useTablePage } from '../../../src/shared/TableFrame';
 import { AlertBanner, Badge, EmptyState, LoadingState, Modal, Pagination, PanelHeader, SearchInput, SegmentedControl, StatCard } from '../components';
 import { exportToCsv, exportToExcel, printReport } from './exportUtils';
@@ -44,6 +44,8 @@ interface Props {
   organizationId?: string | null;
   timezone: string;
   initialView?: 'daily' | 'monthly' | 'checkin' | 'overtime';
+  employees?: User[];
+  onSelectEmployee?: (user: User, date?: string) => void;
 }
 
 interface MonthlyData {
@@ -95,7 +97,8 @@ function fmtTime(iso: string | null, timezone: string) {
   return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: timezone }).format(new Date(iso));
 }
 
-export function AttendanceReportsPage({ token, organizationId, timezone, initialView = 'daily' }: Props) {
+export function AttendanceReportsPage({ token, organizationId, timezone, initialView = 'daily', employees = [], onSelectEmployee }: Props) {
+  const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
   const today = attendanceDate(timezone);
   const [view, setView] = useState<NonNullable<Props['initialView']>>(initialView);
   const [date, setDate] = useState(today);
@@ -314,7 +317,18 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               <tbody>
                 {dailyPage.items.map(r => (
                   <tr key={r.user_id}>
-                    <td className="font-medium">{r.name}</td>
+                    <td className="font-medium">
+                      {(() => {
+                        const emp = employeeById.get(r.user_id);
+                        return emp && onSelectEmployee ? (
+                          <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp, date)}>
+                            {r.name}
+                          </button>
+                        ) : (
+                          r.name
+                        );
+                      })()}
+                    </td>
                     <td>{r.department}</td>
                     <td>{r.shift_name}</td>
                     <td>{fmtTime(r.check_in_at, timezone)}</td>
