@@ -151,6 +151,7 @@ export function DesktopChatPanel({
 
       <ChatLayout
         expanded={expanded}
+        hasSelection={Boolean(selectedConv)}
         sidebar={
           <ConversationList
             conversations={conversations}
@@ -174,6 +175,7 @@ export function DesktopChatPanel({
                 currentUserId={currentUserId}
                 typingUsers={[]}
                 expanded={expanded}
+                onBack={!expanded ? () => setSelectedId(null) : undefined}
                 onToggleExpand={() => setExpanded((v) => !v)}
                 onToggleMute={() => undefined}
                 onToggleSearch={() => setMsgSearchOpen((v) => !v)}

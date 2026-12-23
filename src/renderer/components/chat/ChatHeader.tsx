@@ -1,4 +1,4 @@
-import { Bell, BellOff, FolderOpen, Maximize2, Minimize2, Search, Users } from 'lucide-react';
+import { ArrowLeft, Bell, BellOff, FolderOpen, Maximize2, Minimize2, Search, Users } from 'lucide-react';
 import type { ChatConversation } from '@shared/chat';
 import { EmployeeAvatar } from './EmployeeAvatar';
 
@@ -8,6 +8,7 @@ export function ChatHeader({
   typingUsers,
   expanded,
   onToggleExpand,
+  onBack,
   onToggleMute,
   onToggleSearch,
   onOpenSharedFiles,
@@ -18,6 +19,7 @@ export function ChatHeader({
   typingUsers: string[];
   expanded: boolean;
   onToggleExpand: () => void;
+  onBack?: () => void;
   onToggleMute: () => void;
   onToggleSearch: () => void;
   onOpenSharedFiles: () => void;
@@ -45,6 +47,16 @@ export function ChatHeader({
   return (
     <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            title="Back to conversations"
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
         {conversation.type === 'group' ? (
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-sky-400">
             <Users className="h-4 w-4" />
