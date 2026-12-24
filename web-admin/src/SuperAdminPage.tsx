@@ -228,7 +228,7 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
               <Shield size={20} />
             </div>
             <div>
-              <h1>TimeTrack Super Admin</h1>
+              <h1>Sky Track Super Admin</h1>
               <p>Multi-Organization Control Plane • {session.user.email}</p>
             </div>
           </div>
@@ -340,10 +340,10 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
                             <td>
                               <img src={skyTrackLogo} alt={org.name} className="sa-logo-badge" />
                             </td>
-                            <td className="font-semibold">{org.name}</td>
-                            <td className="mono">{org.slug}</td>
+                            <td className="font-semibold"><span className="cell-text">{org.name}</span></td>
+                            <td className="mono"><span className="cell-text">{org.slug}</span></td>
                             <td className="secondary-text">
-                              {org.admins.length ? org.admins.map(a => a.email).join(', ') : <span className="muted">None</span>}
+                              {org.admins.length ? <span className="cell-text">{org.admins.map(a => a.email).join(', ')}</span> : <span className="muted">None</span>}
                             </td>
                             <td className="num">{org.total_employees}</td>
                             <td className="num">{org.active_employees}</td>
@@ -510,7 +510,7 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
                       {auditPage.items.map(log => (
                         <tr key={log.id}>
                           <td className="secondary-text tabular">{new Date(log.timestamp).toLocaleString()}</td>
-                          <td>{log.actor_email}</td>
+                          <td><span className="cell-text">{log.actor_email}</span></td>
                           <td className="mono">{log.action}</td>
                           <td className="mono secondary-text">{log.organization_id ?? '—'}</td>
                           <td className="secondary-text table-wrap-cell">{log.details ?? '—'}</td>

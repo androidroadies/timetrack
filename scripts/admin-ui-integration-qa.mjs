@@ -49,7 +49,9 @@ async function openNavigation() {
 }
 async function openSection(name) {
   await openNavigation();
-  await nav.getByRole('button',{name,exact:true}).click();
+  const button = nav.getByRole('button',{name,exact:true});
+  if (name === 'Attendance Policy' && !(await button.count())) await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  await button.click();
 }
 async function signup(label, email) {
   await page.getByRole('tab',{name:/create organization/i}).click();
@@ -89,6 +91,7 @@ try {
     await dialog.locator('[name=name]').fill(workerName);
     await dialog.locator('[name=email]').fill(workerEmail);
     await dialog.locator('[name=password]').fill(password);
+    await dialog.locator('[name=shiftId]').selectOption({label:'Day Shift, 10:30 AM – 7:30 PM'});
     await dialog.getByRole('button',{name:'Save user',exact:true}).click();
     const row = page.getByRole('row').filter({hasText:workerEmail});
     await row.waitFor();
@@ -107,7 +110,10 @@ try {
     employeeSession = await localApi('desktop_login', null, {email:workerEmail,password});
     const admin = await page.evaluate(() => JSON.parse(sessionStorage.getItem('timetrack.admin.session')));
     const {shift} = await localApi('save_shift', admin.token, {name:shiftName,start_time:'07:45:00',end_time:'16:15:00'});
-    await localApi('assign_shift', admin.token, {shift_id:shift.id, user_ids:[employeeSession.user.user_id], effective_from:'2025-01-01'});
+    const userId = employeeSession.user.user_id;
+    const {assignments} = await localApi('list_shift_assignments', admin.token);
+    const replaced = assignments.find(assignment => assignment.user_id === userId);
+    await localApi('assign_shift', admin.token, {shift_id:shift.id, user_ids:[userId], effective_from:'2025-01-01', replace_assignment_id:replaced.id});
     await openSection('Work Schedule');
     await page.getByText(shiftName,{exact:true}).waitFor();
     await page.getByRole('tab',{name:/assignments/i}).click();

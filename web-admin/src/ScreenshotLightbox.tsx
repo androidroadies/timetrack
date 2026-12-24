@@ -37,18 +37,16 @@ export function ScreenshotLightbox({
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    const opener = document.activeElement;
     if (!dialog.open) dialog.showModal();
     return () => {
       if (dialog.open) dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, []);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        onClose();
-        return;
-      }
       if (e.key === 'ArrowLeft' && index > 0) {
         onChangeIndex(index - 1);
       } else if (e.key === 'ArrowRight' && index < shots.length - 1) {
@@ -57,7 +55,7 @@ export function ScreenshotLightbox({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [index, shots.length, onChangeIndex, onClose]);
+  }, [index, shots.length, onChangeIndex]);
 
   if (!previewShot) return null;
 

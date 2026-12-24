@@ -2,13 +2,16 @@ import { Menu, Tray, nativeImage } from 'electron';
 import path from 'node:path';
 import { APP_NAME } from '@shared/constants';
 import { formatDurationHms } from '@shared/time';
+import type { BreakTypeOption } from '@shared/supabaseDesktop';
 import type { MonitorRuntimeState } from '@shared/types';
 
 export interface TrayActions {
   onShowWindow: () => void;
   onOpenChat?: () => void;
   onStart: () => void;
-  onPause: () => void;
+  onPause?: () => void;
+  /** Offered in place of a plain pause when the state lists break types. */
+  onBreak?: (type: BreakTypeOption) => void;
   onResume: () => void;
   onStop: () => void;
   onStopLiveScreen?: () => void;
@@ -23,6 +26,7 @@ export class TrayManager {
   private lastTooltip = '';
   private lastMenuKey = '';
   private unreadChatCount = 0;
+  private chatEnabled = false;
   private lastState: MonitorRuntimeState | null = null;
   private lastSharingScreen?: 'live' | 'ready';
   private lastLifetimeApproval = false;
@@ -43,8 +47,19 @@ export class TrayManager {
     this.update(initialState);
   }
 
+  setChatEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    const nextUnread = next ? this.unreadChatCount : 0;
+    if (next === this.chatEnabled && nextUnread === this.unreadChatCount) return;
+    this.chatEnabled = next;
+    this.unreadChatCount = nextUnread;
+    if (this.lastState) {
+      this.update(this.lastState, this.lastSharingScreen, this.lastLifetimeApproval);
+    }
+  }
+
   setUnreadChatCount(count: number): void {
-    const safeCount = Math.max(0, Math.floor(count));
+    const safeCount = this.chatEnabled ? Math.max(0, Math.floor(count)) : 0;
     if (safeCount === this.unreadChatCount) return;
     this.unreadChatCount = safeCount;
     if (this.lastState) {
@@ -81,6 +96,9 @@ export class TrayManager {
     this.lastLifetimeApproval = lifetimeApproval;
     if (!this.tray) return;
 
+    const { onBreak } = this.actions;
+    const breakTypes = onBreak ? state.breakTypes ?? [] : [];
+    const offersBreaks = breakTypes.length > 0;
     let iconKey = 'tray-idle.png';
     let statusLabel = 'Idle';
     let macTitle = '';
@@ -94,7 +112,7 @@ export class TrayManager {
       macTitle = '●';
     } else if (state.status === 'paused_manual') {
       iconKey = 'tray-paused.png';
-      statusLabel = 'Paused';
+      statusLabel = offersBreaks ? 'On break' : 'Paused';
       macTitle = '❚❚';
     } else if (state.status === 'paused_system') {
       iconKey = 'tray-paused.png';
@@ -118,7 +136,7 @@ export class TrayManager {
 
     const duration = formatDurationHms(state.todayMonitoredSeconds);
     const unreadSuffix =
-      this.unreadChatCount > 0
+      this.chatEnabled && this.unreadChatCount > 0
         ? ` · ${this.unreadChatCount} unread ${this.unreadChatCount === 1 ? 'message' : 'messages'}`
         : '';
     const nextTooltip = `${APP_NAME} — ${statusLabel} (${duration})${unreadSuffix}`;
@@ -128,7 +146,8 @@ export class TrayManager {
     }
 
     const minuteBucket = Math.floor(state.todayMonitoredSeconds / 60);
-    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}|${sharingScreen}|${lifetimeApproval}|${this.unreadChatCount}`;
+    const breakKey = JSON.stringify(breakTypes);
+    const menuKey = `${breakKey}|${state.status}|${state.consentRequired}|${minuteBucket}|${sharingScreen}|${lifetimeApproval}|${this.chatEnabled}|${this.unreadChatCount}`;
     if (menuKey === this.lastMenuKey) {
       return;
     }
@@ -141,7 +160,7 @@ export class TrayManager {
       { label: 'Open Dashboard', click: () => this.actions.onShowWindow() },
       {
         label: this.unreadChatCount > 0 ? `Open Chat (${this.unreadChatCount} unread)` : 'Open Chat',
-        visible: Boolean(this.actions.onOpenChat),
+        visible: Boolean(this.actions.onOpenChat) && this.chatEnabled,
         click: () => this.actions.onOpenChat?.(),
       },
       { label: 'Stop live screen access', visible: !!sharingScreen && !lifetimeApproval, click: () => this.actions.onStopLiveScreen?.() },
@@ -151,13 +170,21 @@ export class TrayManager {
         enabled: state.status === 'idle' && !state.consentRequired,
         click: () => this.actions.onStart(),
       },
-      {
+      offersBreaks ? {
+        label: 'Take a break',
+        enabled: state.status === 'monitoring',
+        submenu: breakTypes.map(type => ({
+          // Electron reads a single & as a keyboard shortcut marker
+          label: (type.allowedMinutes === null ? type.name : `${type.name} (${type.allowedMinutes} min)`).replace(/&/g, '&&'),
+          click: () => onBreak?.(type),
+        })),
+      } : {
         label: 'Pause',
         enabled: state.status === 'monitoring',
-        click: () => this.actions.onPause(),
+        click: () => this.actions.onPause?.(),
       },
       {
-        label: 'Resume',
+        label: offersBreaks && state.status === 'paused_manual' ? 'End break' : 'Resume',
         enabled: state.status === 'paused_manual' || state.status === 'paused_system',
         click: () => this.actions.onResume(),
       },

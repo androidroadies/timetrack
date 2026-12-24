@@ -258,3 +258,10 @@ export function isSameOrganization(orgA: string | null | undefined, orgB: string
   if (!orgA || !orgB) return false;
   return orgA.trim() === orgB.trim();
 }
+
+export function isDesktopChatEnabled(
+  orgSettings?: { chat_enabled?: boolean } | null,
+  myPermissions?: { chat_enabled?: boolean } | null,
+): boolean {
+  return Boolean(orgSettings?.chat_enabled) && myPermissions?.chat_enabled !== false;
+}

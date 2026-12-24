@@ -32,6 +32,7 @@ export function Modal({
   ariaLabel,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
@@ -50,8 +51,15 @@ export function Modal({
       ref={dialogRef}
       className="sa-modal-backdrop shared-modal"
       aria-label={ariaLabel ?? title}
-      onCancel={event => { event.preventDefault(); onClose(); }}
-      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+      onCancel={event => {
+        // File pickers inside the dialog also send a cancel event.
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onClose();
+      }}
+      // Selecting text in a field and releasing outside the dialog also ends in a click on the backdrop.
+      onMouseDown={event => { pressedBackdrop.current = event.target === event.currentTarget; }}
+      onClick={event => { if (event.target === event.currentTarget && pressedBackdrop.current) onClose(); }}
     >
       <div
         className={`sa-modal ${SIZE_CLASS[size]}`.trim()}

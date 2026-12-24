@@ -170,8 +170,8 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
       { minute: '2026-12-16T10:04', timestamp: '2026-12-16T10:04:15.000Z' },
     ]);
 
-    await expect(monitor.control('pause')).rejects.toThrow('Enter a reason to pause.');
-    await expect(monitor.control('pause', true, '   ')).rejects.toThrow('Enter a reason to pause.');
+    await expect(monitor.control('pause')).rejects.toThrow('Choose a break type.');
+    await expect(monitor.control('pause', true, '   ')).rejects.toThrow('Choose a break type.');
     await expect(monitor.control('pause', true, 'x'.repeat(501))).rejects.toThrow('500 characters');
     expect(monitor.state().status).toBe('monitoring');
     const pauseReason = 'Wrapping up a longer phone call before returning to regular work on this computer. '.repeat(2).trim();
@@ -294,6 +294,108 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
     expect((historical?.segments as Array<{ end_at: string }>)[0]?.end_at).toBe('2026-12-17T00:00:00.000Z');
     expect(syncCalls.at(-1)).toMatchObject({ localDate: '2026-12-17', status: 'monitoring', historical: false });
     await monitor.shutdown();
+  });
+
+  describe('breaks', () => {
+    const LUNCH = '11111111-1111-4111-8111-111111111111';
+    const MEETING = '22222222-2222-4222-8222-222222222222';
+
+    async function checkedIn(breakTypes?: unknown) {
+      const dir = await makeTempDir();
+      const syncCalls: Array<Record<string, unknown>> = [];
+      globalThis.fetch = vi.fn(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (body.action === 'desktop_login') return Response.json({
+          token: 'a'.repeat(64), expires: null, user: { user_id: 'emp-1', name: 'Alice', email: 'alice@example.com' },
+        });
+        if (body.action === 'desktop_settings') return Response.json({ settings: {
+          timezone: 'UTC', screenshot_interval_seconds: 3600, sync_interval_seconds: 60,
+          screenshot_quality: 75, screenshot_max_width: 1920, retention_days: 7, break_types: breakTypes,
+        } });
+        if (body.action === 'desktop_sync') syncCalls.push(body);
+        return Response.json({ ok: true });
+      }) as typeof fetch;
+      const monitor = new SupabaseDesktopMonitor({
+        dir, crypto: new CryptoService(dir, mockSafe),
+        device: { device_id: 'DEV-1', device_name: 'PC', os: 'Windows', platform: 'win32' },
+        capture: { getMacScreenPermissionStatus: () => 'not-applicable', captureAllMonitors: async () => [] } as unknown as ScreenshotCaptureService,
+        guard: { check: async () => ({ excluded: false }) } as unknown as SensitiveAppGuard,
+      });
+      await monitor.login('alice@example.com', 'password');
+      await monitor.control('start');
+      const sentBreaks = () => (syncCalls.at(-1)?.segments as Array<Record<string, unknown>>).filter(s => s.type === 'paused_manual');
+      return { monitor, syncCalls, sentBreaks, tick: () => (monitor as unknown as { tick(): Promise<void> }).tick() };
+    }
+    const companyTypes = [
+      { id: LUNCH, name: 'Lunch Break', is_paid: false, max_duration_minutes: 45 },
+      { id: MEETING, name: 'Meeting', is_paid: true, max_duration_minutes: 60 },
+    ];
+
+    it('starts a break from the company list, counts it, and ends it', async () => {
+      const { monitor, sentBreaks } = await checkedIn(companyTypes);
+      expect(monitor.state().breakTypes).toEqual([
+        { id: LUNCH, name: 'Lunch Break', isPaid: false, allowedMinutes: 45 },
+        { id: MEETING, name: 'Meeting', isPaid: true, allowedMinutes: 60 },
+      ]);
+      expect(monitor.state().currentBreak).toBeNull();
+
+      await expect(monitor.control('pause', true, undefined, 'gone')).rejects.toThrow('Choose a break type.');
+      expect(monitor.state().status).toBe('monitoring');
+
+      await monitor.control('pause', true, undefined, LUNCH);
+      expect(sentBreaks()).toEqual([expect.objectContaining({ break_type_id: LUNCH, pause_reason: 'Lunch Break', reason: 'user_paused' })]);
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      expect(monitor.state().currentBreak).toEqual({ name: 'Lunch Break', allowedMinutes: 45, elapsedSeconds: 300 });
+
+      await monitor.control('resume');
+      expect(monitor.state().currentBreak).toBeNull();
+
+      await monitor.control('pause', true, '  with a client  ', MEETING);
+      expect(sentBreaks().at(-1)).toMatchObject({ break_type_id: MEETING, pause_reason: 'Meeting: with a client' });
+      await monitor.control('stop', true, 'Done for today');
+      expect(monitor.state().currentBreak).toBeNull();
+      await monitor.shutdown();
+    });
+
+    it('keeps the longest note within what the server accepts', async () => {
+      const { monitor, sentBreaks } = await checkedIn(companyTypes);
+      await monitor.control('pause', true, 'x'.repeat(500), LUNCH);
+      expect(String(sentBreaks()[0]?.pause_reason)).toHaveLength(500);
+      await monitor.shutdown();
+    });
+
+    it('does not call an automatic pause a break', async () => {
+      const { monitor } = await checkedIn(companyTypes);
+      await monitor.systemPause();
+      expect(monitor.state()).toMatchObject({ status: 'paused_system', currentBreak: null });
+      await monitor.shutdown();
+    });
+
+    it('carries the break and its type past midnight', async () => {
+      vi.setSystemTime(new Date('2026-12-16T23:50:00Z'));
+      const { monitor, syncCalls, tick } = await checkedIn(companyTypes);
+      await monitor.control('pause', true, undefined, MEETING);
+      vi.setSystemTime(new Date('2026-12-17T00:10:00Z'));
+      await tick();
+      expect(monitor.state().currentBreak).toEqual({ name: 'Meeting', allowedMinutes: 60, elapsedSeconds: 1200 });
+      const breakOn = (date: string) => (syncCalls.filter(call => call.localDate === date).at(-1)?.segments as Array<Record<string, unknown>>)
+        .find(segment => segment.type === 'paused_manual');
+      expect(breakOn('2026-12-16')).toMatchObject({ break_type_id: MEETING, end_at: '2026-12-17T00:00:00.000Z' });
+      expect(breakOn('2026-12-17')).toMatchObject({ break_type_id: MEETING, reason: 'day_rollover', end_at: null });
+      await monitor.shutdown();
+    });
+
+    it('offers one plain break when the server lists no usable types', async () => {
+      for (const listed of [undefined, [], [{ id: 7, name: '' }]]) {
+        const { monitor, sentBreaks } = await checkedIn(listed);
+        expect(monitor.state().breakTypes).toEqual([{ id: null, name: 'Break', isPaid: false, allowedMinutes: null }]);
+        await monitor.control('pause', true, 'Break');
+        expect(sentBreaks()[0]).toMatchObject({ pause_reason: 'Break' });
+        expect(sentBreaks()[0]).not.toHaveProperty('break_type_id');
+        expect(monitor.state().currentBreak).toEqual({ name: 'Break', allowedMinutes: null, elapsedSeconds: 0 });
+        await monitor.shutdown();
+      }
+    });
   });
 
   it('reports live idle notification state across idle start, repeat, resume, pause, and midnight rollover', async () => {

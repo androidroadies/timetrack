@@ -19,13 +19,14 @@ import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
+import { isDesktopChatEnabled } from '@shared/chat';
 import {
   sendOpenConversationToWindow,
   showDesktopChatNotification,
   updateAppUnreadBadge,
 } from './chat/notifications';
 import type { LiveScreenRequest } from '@shared/liveScreen';
-import { CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED } from '@shared/supabaseDesktop';
+import { CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED } from '@shared/supabaseDesktop';
 import { AuthorizationService } from './auth/authorizationService';
 import { OAuthService } from './auth/oauthService';
 import { SessionStore } from './auth/sessionStore';
@@ -622,6 +623,8 @@ async function bootstrap(): Promise<void> {
       chatCallActive = false;
       activeChatCallId = null;
       verifiedChatCallIds.clear();
+      trayManagerRef?.setChatEnabled(false);
+      updateAppUnreadBadge(0, mainWindow);
       idleNotifier.dismiss();
       return next;
     });
@@ -637,12 +640,12 @@ async function bootstrap(): Promise<void> {
         await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
       }
     });
-    ipcMain.handle('supabase:control', async (event, action: unknown, consent: unknown, reason: unknown) => {
+    ipcMain.handle('supabase:control', async (event, action: unknown, consent: unknown, reason: unknown, breakTypeId: unknown) => {
       assertMainFrame(event);
       if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
         throw new Error('Invalid action.');
       // Only tear down active live screen / idle notice AFTER monitor.control succeeds (never on validation error)
-      const next = await monitor.control(action, consent === true, reason);
+      const next = await monitor.control(action, consent === true, reason, breakTypeId);
       if (action === 'stop' || action === 'pause') {
         stopLiveScreen();
         idleNotifier.dismiss();
@@ -659,6 +662,17 @@ async function bootstrap(): Promise<void> {
         ? (payload as Record<string, unknown>)
         : {};
       const res = await monitor.chat(op, data);
+      if (op === 'bootstrap' || op === 'sync') {
+        const boot = res as {
+          orgSettings?: { chat_enabled?: boolean } | null;
+          myPermissions?: { chat_enabled?: boolean } | null;
+        };
+        const enabled = isDesktopChatEnabled(boot?.orgSettings, boot?.myPermissions);
+        trayManagerRef?.setChatEnabled(enabled);
+        if (!enabled) {
+          updateAppUnreadBadge(0, mainWindow);
+        }
+      }
       if (op === 'call_start' || op === 'call_join') {
         const callObj = (res as { call?: { id?: unknown; status?: unknown } })?.call;
         if (callObj && typeof callObj.id === 'string' && (callObj.status === 'ringing' || callObj.status === 'active')) {
@@ -866,16 +880,15 @@ async function bootstrap(): Promise<void> {
         void updaterRef.checkForUpdates();
       });
     }
-    const controlFromTray = (action: 'start' | 'pause' | 'resume' | 'stop') => {
+    const controlFromTray = (action: 'start' | 'pause' | 'resume' | 'stop', reason?: string, breakTypeId?: string) => {
       if (action === 'stop' || action === 'pause') stopLiveScreen();
-      void monitor.control(action).then(() => {
+      void monitor.control(action, true, reason, breakTypeId).then(() => {
         if (action === 'stop' || action === 'pause') idleNotifier.dismiss();
       }).catch((error: unknown) => {
         showOrFocusWindow();
         if (!mainWindow || mainWindow.isDestroyed()) return;
         const message = error instanceof Error ? error.message : 'The action could not be completed.';
         let detail: string | undefined;
-        if (message === PAUSE_REASON_REQUIRED) detail = 'Select Pause in Sky Track to enter your reason.';
         if (message === EARLY_CHECKOUT_REASON_REQUIRED) detail = 'Select Check out in Sky Track to enter your reason.';
         void dialog.showMessageBox(mainWindow, {
           type: 'info',
@@ -894,7 +907,7 @@ async function bootstrap(): Promise<void> {
         }
       },
       onStart: () => controlFromTray('start'),
-      onPause: () => controlFromTray('pause'),
+      onBreak: type => type.id ? controlFromTray('pause', undefined, type.id) : controlFromTray('pause', type.name),
       onResume: () => controlFromTray('resume'),
       onStop: () => controlFromTray('stop'),
       onStopLiveScreen: stopLiveScreen,

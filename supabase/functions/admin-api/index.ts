@@ -472,6 +472,7 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         { organization_id: orgId, name: 'Lunch Break', code: 'lunch', is_paid: false, max_duration_minutes: 45, is_active: true },
         { organization_id: orgId, name: 'Tea Break', code: 'tea', is_paid: true, max_duration_minutes: 15, is_active: true },
         { organization_id: orgId, name: 'Personal Break', code: 'personal', is_paid: false, max_duration_minutes: 15, is_active: true },
+        { organization_id: orgId, name: 'Meeting', code: 'meeting', is_paid: true, max_duration_minutes: 60, is_active: true },
         { organization_id: orgId, name: 'Other Break', code: 'other', is_paid: false, max_duration_minutes: 15, is_active: true },
       ], { onConflict: 'organization_id,code' }),
       db.from('leave_types').upsert([
@@ -672,11 +673,16 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         return { ok: true }
       }
       if (action === 'desktop_settings') {
-        const [settingsRes, teamCtx] = await Promise.all([
+        const [settingsRes, teamCtx, breakTypesRes] = await Promise.all([
           db.from('workspace_settings').select('*').eq('organization_id', orgId).single(),
           loadTeamHierarchy(db, checked, orgId),
+          db.from('break_types').select('id,name,is_paid,max_duration_minutes')
+            .eq('organization_id', orgId).eq('is_active', true).order('name'),
         ])
         const settings = checked(settingsRes)
+        settings.break_types = ((checked(breakTypesRes) ?? []) as Array<{
+          id: string; name: string; is_paid: boolean; max_duration_minutes: number
+        }>).map(({ id, name, is_paid, max_duration_minutes }) => ({ id, name, is_paid, max_duration_minutes }))
         const today = getLocalDate(new Date(), settings.timezone)
         const shift = await resolveEmployeeShift({ db, checked }, orgId, user.user_id, today, teamCtx)
         if (shift) {
@@ -775,6 +781,7 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         let explicitCheckout = false
         let explicitCheckoutAt: string | null = null
         const pauseReasons = new Map<string, string>()
+        const breakTypeIds = new Map<string, string>()
         const segments = []
         if (Array.isArray(body.segments) && body.segments.length <= 100) {
           for (const segment of body.segments) {
@@ -790,6 +797,11 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
             const pauseReason = segment.pause_reason === undefined ? null : stringField(segment.pause_reason, 'pause reason', 500)
             if (pauseReason && (normalized.type !== 'paused_manual' || normalized.reason !== 'user_paused')) fail(400, 'Invalid manual pause')
             if (pauseReason) pauseReasons.set(segmentId, pauseReason)
+            if (segment.break_type_id !== undefined) {
+              // A break that runs past midnight continues as a day_rollover segment, so any manual pause may carry a type
+              if (normalized.type !== 'paused_manual' || !isValidUuid(segment.break_type_id)) fail(400, 'Invalid break type')
+              breakTypeIds.set(segmentId, segment.break_type_id)
+            }
             if (normalized.reason === 'user_checked_out') {
               if (normalized.type !== 'idle' || normalized.start_at !== normalized.end_at || normalized.duration_seconds !== 0) {
                 fail(400, 'Invalid checkout event')
@@ -1002,6 +1014,7 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
             explicitCheckoutAt,
             legacyCheckout,
             pauseReasons,
+            breakTypeIds,
           })
         } catch (err) {
           console.error('syncDesktopAttendance error:', err instanceof Error ? err.message : 'unknown')
@@ -1550,6 +1563,23 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         const targetTeam = checked(await db.from('teams').select('id').eq('id', teamId).eq('organization_id', orgId).maybeSingle())
         if (!targetTeam) fail(404, 'Selected team not found in this organization')
       }
+      const shiftId = body.shiftId === undefined || body.shiftId === null || body.shiftId === '' ? null : String(body.shiftId).trim()
+      let newUserShift: { id: string; name: string; effectiveFrom: string } | null = null
+      if (shiftId) {
+        if (body.userId) fail(400, 'Change an existing employee\'s shift in Work Schedule')
+        if (body.role !== 'employee') fail(400, 'Only employees can have a shift')
+        if (!isValidUuid(shiftId)) fail(400, 'Invalid shift')
+        const [shiftRes, settingsRes] = await Promise.all([
+          db.from('work_shifts').select('id,name').eq('id', shiftId).eq('organization_id', orgId).eq('is_active', true).maybeSingle(),
+          db.from('workspace_settings').select('timezone').eq('organization_id', orgId).maybeSingle(),
+        ])
+        const shift = checked(shiftRes)
+        if (!shift) fail(404, 'Shift not found')
+        newUserShift = {
+          id: shift.id, name: shift.name,
+          effectiveFrom: getLocalDate(new Date(), checked(settingsRes)?.timezone || 'Asia/Kolkata'),
+        }
+      }
       const id = typeof body.userId === 'string' && body.userId ? body.userId : random(16)
       if (id === admin.user_id && (body.role !== 'admin' || body.status !== 'active')) fail(400, 'You cannot disable your own admin access')
       const values: Record<string, unknown> = {
@@ -1634,11 +1664,29 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         const result = await db.from('approved_users').insert(values)
         if (result.error?.code === '23505') fail(409, 'Email already exists')
         checked(result)
+        if (newUserShift) {
+          const assigned = await db.from('employee_shift_assignments').insert({
+            organization_id: orgId,
+            user_id: id,
+            shift_id: newUserShift.id,
+            effective_from: newUserShift.effectiveFrom,
+            effective_to: null,
+            assigned_by: admin.user_id,
+          })
+          if (assigned.error) {
+            // Take the user back out so the admin can press Save again without "Email already exists"
+            await db.from('approved_users').delete().eq('user_id', id).eq('organization_id', orgId)
+            checked(assigned)
+          }
+        }
         await adminAudit({
           actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
           organization_id: orgId, action: 'user_created', target_id: id,
           details: `Created ${body.role} user ${email}`,
-          metadata: { name, email, department: department ?? null, role: body.role, status: body.status },
+          metadata: {
+            name, email, department: department ?? null, role: body.role, status: body.status,
+            ...(newUserShift ? { shift_id: newUserShift.id, shift_name: newUserShift.name, shift_effective_from: newUserShift.effectiveFrom } : {}),
+          },
         })
       }
       if (hasTeamIdField) {

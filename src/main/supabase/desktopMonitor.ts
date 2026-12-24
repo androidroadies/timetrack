@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
 import { getLocalDateParts, isWithinWorkingSchedule, startOfLocalDay } from '@shared/time';
-import { ACTIVITY_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
-import type { SupabaseDesktopState, TeamTrackingSettingsDTO } from '@shared/supabaseDesktop';
+import { ACTIVITY_REASON_MAX_LENGTH, BREAK_TYPE_REQUIRED, EARLY_CHECKOUT_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
+import type { BreakTypeOption, SupabaseDesktopState, TeamTrackingSettingsDTO } from '@shared/supabaseDesktop';
 import type { LiveScreenInbox, LiveScreenOperation } from '@shared/liveScreen';
 import type { DailyActivityRecord, GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
 import { ActivityStore } from '../storage/activityStore';
@@ -31,6 +31,7 @@ type DesktopSession = {
   };
 };
 const sessionFile = 'supabase-session.enc';
+const PLAIN_BREAK: BreakTypeOption = { id: null, name: 'Break', isPaid: false, allowedMinutes: null };
 
 declare const __BUILD_SUPABASE_URL__: string | undefined;
 declare const __BUILD_SUPABASE_KEY__: string | undefined;
@@ -77,6 +78,9 @@ export class SupabaseDesktopMonitor {
     break_tracking: true,
     alert_monitoring: true,
   };
+  private breakTypes: BreakTypeOption[] = [PLAIN_BREAK];
+  // The latest break taken. It is the current one only while the status is paused_manual.
+  private lastBreak: { type: BreakTypeOption; startedAtMs: number } | null = null;
   private appliedBrowserPolicy: string | undefined;
   private browserPolicyWarning: string | undefined;
   private browserPolicyNeedsAdmin = false;
@@ -215,6 +219,12 @@ export class SupabaseDesktopMonitor {
     const teamId = typeof s.team_id === 'string' && s.team_id ? s.team_id : null;
     const teamName = typeof s.team_name === 'string' && s.team_name ? s.team_name : null;
     this.teamInfo = teamId && teamName ? { id: teamId, name: teamName } : null;
+    const breakTypes = (Array.isArray(s.break_types) ? s.break_types as Array<Record<string, unknown> | null> : [])
+      .flatMap((type): BreakTypeOption[] => typeof type?.id === 'string' && type.id && typeof type.name === 'string' && type.name.trim()
+        ? [{ id: type.id, name: type.name.trim(), isPaid: type.is_paid === true,
+          allowedMinutes: Number.isInteger(type.max_duration_minutes) ? Number(type.max_duration_minutes) : null }]
+        : []);
+    this.breakTypes = breakTypes.length ? breakTypes : [PLAIN_BREAK];
     const rawTracking = s.team_tracking_settings as Partial<TeamTrackingSettingsDTO> | undefined;
     if (rawTracking && typeof rawTracking === 'object') {
       const effectiveInterval = Number(rawTracking.screenshot_interval_seconds);
@@ -351,7 +361,8 @@ export class SupabaseDesktopMonitor {
       await activity.loadOrCreateToday(session.user.user_id, zone);
       if (this.status !== 'idle') {
         const segType = this.status === 'monitoring' && this.isIdle ? 'idle' : this.status;
-        await activity.openSegment(session.user.user_id, zone, segType, 'day_rollover', adjacentDay ? todayStart : new Date());
+        await activity.openSegment(session.user.user_id, zone, segType, 'day_rollover', adjacentDay ? todayStart : new Date(),
+          undefined, segType === 'paused_manual' ? this.lastBreak?.type.id ?? undefined : undefined);
       }
     }
     if (this.status === 'monitoring' && this.deps.getIdleSeconds) {
@@ -525,6 +536,7 @@ export class SupabaseDesktopMonitor {
   }
   state(): SupabaseDesktopState {
     const snap = this.activity?.getSnapshot();
+    const currentBreak = this.status === 'paused_manual' ? this.lastBreak : null;
     return { enabled: true, user: this.session?.user ?? null, team: this.teamInfo,
       teamTrackingSettings: { ...this.teamTrackingSettings },
       status: this.status, seconds: snap?.monitored_seconds ?? 0,
@@ -533,7 +545,12 @@ export class SupabaseDesktopMonitor {
       pending: this.queue?.getPendingStats().count ?? 0,
       message: this.message, browserPolicyWarning: this.browserPolicyWarning,
       browserPolicyNeedsAdmin: this.browserPolicyNeedsAdmin, macPermission: this.deps.capture.getMacScreenPermissionStatus(),
-      showCheckInReminder: this.checkInReminder() !== null, checkoutReasonRequired: this.checkoutReasonRequired() };
+      showCheckInReminder: this.checkInReminder() !== null, checkoutReasonRequired: this.checkoutReasonRequired(),
+      breakTypes: this.breakTypes,
+      currentBreak: currentBreak && {
+        name: currentBreak.type.name, allowedMinutes: currentBreak.type.allowedMinutes,
+        elapsedSeconds: Math.max(0, Math.floor((Date.now() - currentBreak.startedAtMs) / 1000)),
+      } };
   }
   private checkoutReasonRequired(now = new Date()): boolean {
     if (this.status === 'idle') return false;
@@ -579,11 +596,11 @@ export class SupabaseDesktopMonitor {
     }
   }
 
-  async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true, reason?: unknown) {
-    return this.runSessionAction(() => this.performControl(action, reason));
+  async control(action: 'start' | 'pause' | 'resume' | 'stop', _consent = true, reason?: unknown, breakTypeId?: unknown) {
+    return this.runSessionAction(() => this.performControl(action, reason, breakTypeId));
   }
 
-  private async performControl(action: 'start' | 'pause' | 'resume' | 'stop', inputReason: unknown) {
+  private async performControl(action: 'start' | 'pause' | 'resume' | 'stop', inputReason: unknown, breakTypeId: unknown) {
     if (!this.session || !this.activity) throw new Error('Sign in first.');
     if (this.accessRevoked && action !== 'stop' && action !== 'pause') throw new Error('Access revoked. Sign out and sign in again.');
     if (this.session.expires !== null && Date.parse(this.session.expires) <= Date.now() && action !== 'stop' && action !== 'pause')
@@ -594,9 +611,9 @@ export class SupabaseDesktopMonitor {
       throw new Error(`Enter a reason of ${ACTIVITY_REASON_MAX_LENGTH} characters or fewer.`);
     }
     const reason = typeof inputReason === 'string' ? inputReason.trim() : '';
-    if (action === 'pause' && previous === 'monitoring') {
-      if (!reason) throw new Error(PAUSE_REASON_REQUIRED);
-    }
+    const typeChosen = breakTypeId !== undefined && breakTypeId !== null;
+    const breakType = typeChosen ? this.breakTypes.find(type => type.id === breakTypeId) : reason ? PLAIN_BREAK : undefined;
+    if (action === 'pause' && previous === 'monitoring' && !breakType) throw new Error(BREAK_TYPE_REQUIRED);
     if (this.status !== 'monitoring') this.stopInputAudits();
     if (this.work) await this.work;
     if (action === 'stop' && this.status !== 'idle' &&
@@ -622,14 +639,18 @@ export class SupabaseDesktopMonitor {
       this.lastActiveAuditMinute = resumedAt.toISOString().slice(0, 16);
       this.lastActiveTransitionMs = resumedAt.getTime();
       await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed', resumedAt);
-    } else if (action === 'pause' && previous === 'monitoring') {
+    } else if (action === 'pause' && previous === 'monitoring' && breakType) {
+      const startedAt = new Date();
+      const label = !breakType.id ? reason : reason ? `${breakType.name}: ${reason}` : breakType.name;
       this.status = 'paused_manual';
       try {
-        await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused', new Date(), reason);
+        await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused', startedAt,
+          label.slice(0, ACTIVITY_REASON_MAX_LENGTH), breakType.id ?? undefined);
       } catch (error) {
         this.status = previous;
         throw error;
       }
+      this.lastBreak = { type: breakType, startedAtMs: startedAt.getTime() };
       this.stopInputAudits();
       this.isIdle = false;
       this.idleStartedAtMs = null;
@@ -648,7 +669,8 @@ export class SupabaseDesktopMonitor {
       this.isIdle = false;
       this.idleStartedAtMs = null;
     }
-    this.message = this.status === 'monitoring' ? 'Checked in.' : this.status === 'idle' ? 'Checked out.' : 'Paused.';
+    this.message = this.status === 'monitoring' ? 'Checked in.' : this.status === 'idle' ? 'Checked out.'
+      : this.status === 'paused_manual' ? 'On break.' : 'Paused.';
     this.nextSync = 0;
     await this.tick();
     return this.state();
@@ -717,7 +739,8 @@ export class SupabaseDesktopMonitor {
       pendingUploadsCount: s.pending, pendingUploadsBytes: this.queue?.getPendingStats().totalBytes ?? 0,
       driveStatus: this.session ? 'connected' : 'unconfigured', lastSyncAt: null, lastCaptureMessage: s.message,
       deviceId: this.deps.device.device_id, deviceName: this.deps.device.device_name, osName: this.deps.device.os,
-      macScreenPermission: this.deps.capture.getMacScreenPermissionStatus(), consentRequired: false, outsideWorkingHours: false };
+      macScreenPermission: this.deps.capture.getMacScreenPermissionStatus(), consentRequired: false, outsideWorkingHours: false,
+      breakTypes: s.breakTypes };
   }
 }
 function CryptoHash(buffer: Buffer) { return crypto.createHash('sha256').update(buffer).digest('hex'); }

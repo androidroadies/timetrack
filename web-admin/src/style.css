@@ -47,6 +47,13 @@
   --neutral-border: rgba(161, 161, 170, 0.25);
   --neutral-text: #d4d4d8;
 
+  --chart-online: #a78bfa;
+  --chart-active: #60a5fa;
+  --chart-productive: #2dd4bf;
+  --chart-idle: #94a3b8;
+  --chart-warning: #fbbf24;
+  --chart-danger: #fb7185;
+
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.65);
 
@@ -107,6 +114,13 @@
   --neutral-border: #cbd5e1;
   --neutral-text: #475569;
 
+  --chart-online: #7c3aed;
+  --chart-active: #2563eb;
+  --chart-productive: #0f766e;
+  --chart-idle: #64748b;
+  --chart-warning: #d97706;
+  --chart-danger: #e11d48;
+
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
   --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.2);
 }
@@ -129,6 +143,15 @@ body {
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* The page behind an open dialog must not scroll */
+html {
+  scrollbar-gutter: stable;
+}
+
+html:has(dialog[open]) {
+  overflow: hidden;
 }
 
 /* Smooth focus rings & subtle scrollbars */
@@ -876,8 +899,7 @@ textarea.input {
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--text-muted, var(--text-secondary));
-  opacity: 0.72;
+  color: var(--text-muted);
   user-select: none;
 }
 
@@ -1178,6 +1200,7 @@ textarea.input {
 }
 
 .breadcrumb-link {
+  min-height: 24px;
   background: none;
   border: 0;
   padding: 0;
@@ -1384,6 +1407,13 @@ textarea.input {
 .toolbar-select {
   width: auto;
   min-width: 150px;
+  max-width: 220px;
+}
+
+/* Buttons share the height of the inputs they sit next to */
+.toolbar .btn-sm,
+.sa-modal-footer .btn-sm {
+  height: var(--control-h);
 }
 
 /* Tables */
@@ -1444,6 +1474,50 @@ td.actions-col {
   width: 1%;
 }
 
+/* Row actions stay in reach when a wide table scrolls sideways */
+@media (min-width: 901px) {
+  th.actions-col,
+  td.actions-col {
+    position: sticky;
+    right: 0;
+    background: var(--bg-surface);
+    box-shadow: -1px 0 0 var(--border);
+  }
+
+  th.actions-col {
+    background: var(--bg-elevated);
+  }
+
+  /* A control that receives focus must not end up underneath the pinned column */
+  .table-wrap:has(.actions-col) {
+    scroll-padding-right: 290px;
+  }
+
+  tr:hover > td.actions-col {
+    background: var(--bg-surface-hover);
+  }
+}
+
+/* Column heading that sorts the table */
+.table-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.table-sort:hover {
+  color: var(--text);
+}
+
 th.perm-col,
 td.perm-col {
   text-align: center;
@@ -1463,6 +1537,7 @@ td.perm-col {
 
 td.table-wrap-cell {
   white-space: normal;
+  min-width: 150px;
   max-width: 340px;
   overflow-wrap: anywhere;
 }
@@ -1506,6 +1581,23 @@ td.table-wrap-cell {
   min-width: 0;
 }
 
+.user-cell-name,
+.user-cell-sub,
+.cell-text {
+  width: max-content;
+  max-width: 220px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.cell-text {
+  display: block;
+}
+
+.attendance-daily-table .user-cell-name {
+  max-width: 140px;
+}
+
 .user-cell-name {
   font-weight: 600;
   color: var(--text);
@@ -1522,6 +1614,7 @@ td.table-wrap-cell {
 .badge {
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
   gap: 6px;
   height: 24px;
   padding: 0 9px;
@@ -2569,7 +2662,7 @@ dialog.overlay::backdrop {
     flex: 1 1 100%;
   }
   .overview-date-bar, .date-nav { width: 100%; }
-  .date-nav .input { min-width: 0; width: 0; }
+  .date-nav .input { min-width: 0; width: 0; padding-inline: 6px; }
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   table { font-size: 14px; }
   th { font-size: 12px; }
@@ -3010,11 +3103,25 @@ select option, .select option { background-color: var(--bg-elevated); color: var
 .emp-drawer-backdrop {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
   background: rgba(15, 23, 42, 0.45);
   backdrop-filter: blur(2px);
-  z-index: 1200;
+}
+
+.emp-drawer-backdrop[open] {
   display: flex;
   justify-content: flex-end;
+}
+
+.emp-drawer-backdrop::backdrop {
+  background: transparent;
 }
 
 .emp-drawer {
@@ -3839,12 +3946,6 @@ select option, .select option { background-color: var(--bg-elevated); color: var
   font-weight: 600;
 }
 
-.overview-legend-scroll {
-  max-height: 160px;
-  overflow-y: auto;
-  padding-right: 6px;
-}
-
 .overview-chart-empty {
   color: var(--text-secondary);
   font-size: 13px;
@@ -3984,23 +4085,6 @@ select option, .select option { background-color: var(--bg-elevated); color: var
   height: 10px;
   border-radius: 2px;
   display: inline-block;
-}
-
-.overview-sort {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: none;
-  color: inherit;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 0;
-}
-
-.overview-sort:hover {
-  color: var(--text);
 }
 
 /* Screenshot flag & filter UI */
@@ -4174,7 +4258,33 @@ select option, .select option { background-color: var(--bg-elevated); color: var
 }
 
 /* Print / PDF Report Styles */
+.print-only {
+  display: none;
+}
+
 @media print {
+  @page {
+    size: landscape;
+    margin: 10mm;
+  }
+
+  .print-only {
+    display: block;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+  }
+
+  th.actions-col,
+  td.actions-col {
+    display: none;
+  }
+
   :root,
   :root[data-theme='light'] {
     --bg: #ffffff;
@@ -4218,5 +4328,30 @@ select option, .select option { background-color: var(--bg-elevated); color: var
   .attendance-calendar-wrap {
     max-height: none;
     overflow: visible;
+  }
+
+  /* The employee column and all 31 days have to fit on one landscape page */
+  .attendance-calendar-table {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  .attendance-calendar-table th,
+  .attendance-calendar-table td {
+    position: static;
+    padding: 4px 1px;
+    font-size: 9px;
+    letter-spacing: normal;
+  }
+
+  .attendance-calendar-table .attendance-calendar-corner {
+    width: 120px;
+  }
+
+  .attendance-calendar-table span {
+    width: auto;
+    min-width: 0;
+    padding: 1px 2px;
+    font-size: 9px;
   }
 }

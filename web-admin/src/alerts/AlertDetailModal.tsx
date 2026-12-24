@@ -208,7 +208,7 @@ export function AlertDetailModal({
           ) : notifications.length === 0 ? (
             <p className="muted text-[12px]">No email notifications recorded for this alert.</p>
           ) : (
-            <div className="table-wrap">
+            <div className="table-wrap" role="region" aria-label="Notification deliveries" tabIndex={0}>
               <table>
                 <thead>
                   <tr>

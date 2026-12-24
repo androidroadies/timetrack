@@ -14,7 +14,7 @@ import {
   Mail,
   MessageSquare,
   Moon,
-  Pause,
+  Coffee,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -30,8 +30,9 @@ import {
   EARLY_CHECKOUT_REASON_REQUIRED,
   SIGN_OUT_REQUIRES_CHECKOUT,
 } from '@shared/supabaseDesktop';
-import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
+import type { AppUpdateState, BreakTypeOption, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 import { EmployeeLiveScreen } from './EmployeeLiveScreen';
+import { BreakPicker, BreakStatus } from './components/BreakPanel';
 import { UnreadBadge } from './components/chat/UnreadBadge';
 import { CallAudioMixer } from './components/chat/calls/CallAudioMixer';
 import { useChatCalls } from './hooks/useChatCalls';
@@ -53,7 +54,6 @@ const IncomingCallOverlay = lazy(() =>
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
 const THEME_KEY = 'skytrack.desktop.theme';
 const SHIFT_TARGET_SECONDS = 8 * 3600;
-const PAUSE_PRESETS = ['Lunch break', 'Tea / Coffee', 'Meeting', 'Personal'];
 
 function readDesktopTheme(): 'dark' | 'light' {
   try {
@@ -95,6 +95,8 @@ function isSameDesktopState(a: SupabaseDesktopState | null, b: SupabaseDesktopSt
     a.macPermission === b.macPermission &&
     a.showCheckInReminder === b.showCheckInReminder &&
     a.checkoutReasonRequired === b.checkoutReasonRequired &&
+    JSON.stringify(a.currentBreak) === JSON.stringify(b.currentBreak) &&
+    JSON.stringify(a.breakTypes) === JSON.stringify(b.breakTypes) &&
     a.user?.user_id === b.user?.user_id &&
     a.user?.name === b.user?.name &&
     a.user?.email === b.user?.email &&
@@ -120,7 +122,7 @@ export function SupabaseEmployeePage() {
   const [updateBusy, setUpdateBusy] = useState(false);
   const [startup, setStartup] = useState<{ enabled: boolean; supported: boolean } | null>(null);
   const [startupBusy, setStartupBusy] = useState(false);
-  const [reasonAction, setReasonAction] = useState<'pause' | 'stop' | null>(null);
+  const [openPrompt, setOpenPrompt] = useState<'break' | 'checkout' | null>(null);
   const [activityReason, setActivityReason] = useState('');
   const [activeTab, setActiveTab] = useState<'time_tracking' | 'chat'>('time_tracking');
   const [chatExpanded, setChatExpanded] = useState(false);
@@ -140,7 +142,10 @@ export function SupabaseEmployeePage() {
     }
   }, [theme]);
 
+  const chatEnabledRef = useRef(false);
+
   const handleOpenFromNotification = useCallback(() => {
+    if (!chatEnabledRef.current) return;
     setActiveTab('chat');
     void bridge.chatSetWindowMode?.(chatExpandedRef.current ? 'chat_expanded' : 'chat_compact').catch(() => undefined);
   }, []);
@@ -152,7 +157,19 @@ export function SupabaseEmployeePage() {
     onNotificationOpenConversation: handleOpenFromNotification,
   });
 
+  const chatEnabled = chat.chatEnabled;
+  chatEnabledRef.current = chatEnabled;
+
+  useEffect(() => {
+    if (!chatEnabled && activeTab === 'chat') {
+      setActiveTab('time_tracking');
+      setChatExpanded(false);
+      void bridge.chatSetWindowMode?.('compact').catch(() => undefined);
+    }
+  }, [chatEnabled, activeTab]);
+
   const handleExpandForCall = useCallback(() => {
+    if (!chatEnabledRef.current) return;
     setActiveTab('chat');
     setChatExpanded(true);
     void bridge.chatSetWindowMode?.('chat_expanded').catch(() => undefined);
@@ -169,7 +186,7 @@ export function SupabaseEmployeePage() {
 
   const calls = useChatCalls({
     bridge,
-    userEmail: state?.user?.email ?? null,
+    userEmail: chatEnabled ? (state?.user?.email ?? null) : null,
     notificationPrefs: callNotificationPrefs,
     bootstrapActiveCallsByConv: chat.activeCallsByConv,
     bootstrapIncomingCalls: chat.incomingCalls,
@@ -199,6 +216,7 @@ export function SupabaseEmployeePage() {
   const allowVideoCalls = chat.orgSettings?.allow_video_calls !== false;
 
   const switchTab = (next: 'time_tracking' | 'chat') => {
+    if (next === 'chat' && !chatEnabled) return;
     setActiveTab(next);
     if (next === 'time_tracking') {
       setChatExpanded(false);
@@ -286,7 +304,7 @@ export function SupabaseEmployeePage() {
     setError('');
     try {
       setState(await fn());
-      setReasonAction(null);
+      setOpenPrompt(null);
       setActivityReason('');
     } catch (e) {
       setError(loginErrorMessage(e instanceof Error ? e.message : 'Request failed'));
@@ -308,19 +326,29 @@ export function SupabaseEmployeePage() {
     void run(() => bridge.login(String(form.get('email')), String(form.get('password'))));
   }
 
-  function requestActivityAction(action: 'pause' | 'stop', reason?: string) {
-    if (reason === undefined && (action === 'pause' || state?.checkoutReasonRequired)) {
-      setError('');
-      setActivityReason('');
-      setReasonAction(action);
+  function showPrompt(prompt: 'break' | 'checkout') {
+    setError('');
+    setActivityReason('');
+    setOpenPrompt(prompt);
+  }
+
+  function startBreak(type: BreakTypeOption, note: string) {
+    void run(() => type.id
+      ? bridge.control('pause', undefined, note || undefined, type.id)
+      : bridge.control('pause', undefined, note || type.name));
+  }
+
+  function checkOut(reason?: string) {
+    if (reason === undefined && state?.checkoutReasonRequired) {
+      showPrompt('checkout');
       return;
     }
     void run(async () => {
       try {
-        return await bridge.control(action, undefined, reason);
+        return await bridge.control('stop', undefined, reason);
       } catch (err) {
         if (err instanceof Error && loginErrorMessage(err.message) === EARLY_CHECKOUT_REASON_REQUIRED) {
-          setReasonAction('stop');
+          setOpenPrompt('checkout');
         }
         throw err;
       }
@@ -330,10 +358,13 @@ export function SupabaseEmployeePage() {
   const checkedIn = state?.status === 'monitoring';
   const paused = state?.status === 'paused_manual' || state?.status === 'paused_system';
   const mustCheckOut = checkedIn || paused;
-  const reasonPrompt = reasonAction === 'pause' && checkedIn ? 'pause' : reasonAction === 'stop' && mustCheckOut ? 'stop' : null;
+  const currentBreak = state?.currentBreak ?? null;
+  const prompt = (openPrompt === 'break' && checkedIn) || (openPrompt === 'checkout' && mustCheckOut) ? openPrompt : null;
   const updateRequired = Boolean(updateState?.availableVersion);
-  const statusLabel = paused ? 'Paused' : !checkedIn ? 'Checked out' : state?.isIdle ? 'Idle' : 'Checked in';
-  const statusDetail = paused
+  const statusLabel = currentBreak ? 'On break' : paused ? 'Paused' : !checkedIn ? 'Checked out' : state?.isIdle ? 'Idle' : 'Checked in';
+  const statusDetail = currentBreak
+    ? 'On break · Timer stopped'
+    : paused
     ? 'Session paused · Resume when ready'
     : !checkedIn
       ? 'Ready to start your workday'
@@ -366,7 +397,7 @@ export function SupabaseEmployeePage() {
         };
 
   const shiftProgressPct = Math.min(100, Math.round(((state?.seconds ?? 0) / SHIFT_TARGET_SECONDS) * 100));
-  const isChatView = Boolean(state?.user && activeTab === 'chat');
+  const isChatView = Boolean(state?.user && chatEnabled && activeTab === 'chat');
 
   return (
     <main className="dt-shell flex h-screen w-screen flex-col overflow-hidden select-none">
@@ -441,8 +472,8 @@ export function SupabaseEmployeePage() {
         </div>
       </header>
 
-      {/* Primary Segmented Navigation (Signed In) */}
-      {state?.user && (
+      {/* Primary Segmented Navigation (Signed In & Chat Enabled) */}
+      {state?.user && chatEnabled && (
         <div
           className="shrink-0 border-b px-4 py-2"
           style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-elevated)' }}
@@ -489,7 +520,7 @@ export function SupabaseEmployeePage() {
       )}
 
       {/* In-App Chat Notification Toasts (visible on both Time Tracking & Chat tabs when focused) */}
-      {state?.user && chat.inAppNotifications.length > 0 && (
+      {state?.user && chatEnabled && chat.inAppNotifications.length > 0 && (
         <div
           aria-live="polite"
           className="pointer-events-none fixed right-3 top-14 z-50 flex w-72 max-w-[calc(100vw-24px)] flex-col gap-2"
@@ -536,11 +567,11 @@ export function SupabaseEmployeePage() {
       )}
 
       {/* Always-mounted remote call audio mixer while a call is active */}
-      {state?.user && calls.activeCall && <CallAudioMixer remotePeers={calls.remotePeers} />}
+      {state?.user && chatEnabled && calls.activeCall && <CallAudioMixer remotePeers={calls.remotePeers} />}
 
       {/* Minimized Persistent Call Bar (works on both Chat & Time Tracking tabs) */}
       <Suspense fallback={null}>
-        {state?.user && calls.activeCall && calls.minimized && (
+        {state?.user && chatEnabled && calls.activeCall && calls.minimized && (
           <CallFloatingBar
             call={calls.activeCall}
             title={activeCallTitle}
@@ -556,7 +587,7 @@ export function SupabaseEmployeePage() {
         )}
 
         {/* Incoming Call Ringing Overlay (works on both Chat & Time Tracking tabs) */}
-        {state?.user && calls.incomingCall && (
+        {state?.user && chatEnabled && calls.incomingCall && (
           <IncomingCallOverlay
             call={calls.incomingCall}
             allowVideoCalls={allowVideoCalls}
@@ -568,7 +599,7 @@ export function SupabaseEmployeePage() {
         )}
 
         {/* Full Active Call View */}
-        {state?.user && calls.activeCall && !calls.minimized && (
+        {state?.user && chatEnabled && calls.activeCall && !calls.minimized && (
           <ActiveCallView
             call={calls.activeCall}
             title={activeCallTitle}
@@ -941,8 +972,10 @@ export function SupabaseEmployeePage() {
                   </div>
                 </section>
 
+                {currentBreak && <BreakStatus current={currentBreak} />}
+
                 {/* Primary Controls */}
-                {!reasonPrompt && (
+                {!prompt && (
                   <div className={`grid gap-2.5 ${mustCheckOut ? 'grid-cols-2' : 'grid-cols-1'}`}>
                     {state.status === 'idle' && (
                       <button
@@ -963,7 +996,7 @@ export function SupabaseEmployeePage() {
                         onClick={() => void run(() => bridge.control('resume', true))}
                       >
                         <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                        <span>Resume</span>
+                        <span>{currentBreak ? 'End break' : 'Resume'}</span>
                       </button>
                     )}
                     {checkedIn && (
@@ -971,10 +1004,10 @@ export function SupabaseEmployeePage() {
                         type="button"
                         className="dt-btn-secondary flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold disabled:opacity-50"
                         disabled={busy}
-                        onClick={() => requestActivityAction('pause')}
+                        onClick={() => showPrompt('break')}
                       >
-                        <Pause className="h-4 w-4" aria-hidden="true" />
-                        <span>Pause</span>
+                        <Coffee className="h-4 w-4" aria-hidden="true" />
+                        <span>Take a break</span>
                       </button>
                     )}
                     {mustCheckOut && (
@@ -982,7 +1015,7 @@ export function SupabaseEmployeePage() {
                         type="button"
                         className="dt-btn-danger flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold shadow-sm disabled:opacity-50"
                         disabled={busy}
-                        onClick={() => requestActivityAction('stop')}
+                        onClick={() => checkOut()}
                       >
                         <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                         <span>Check out</span>
@@ -991,70 +1024,40 @@ export function SupabaseEmployeePage() {
                   </div>
                 )}
 
-                {/* Pause / Early Checkout Reason Prompt */}
-                {reasonPrompt && (
+                {prompt === 'break' && (
+                  <BreakPicker types={state.breakTypes} busy={busy} onStart={startBreak} onCancel={() => setOpenPrompt(null)} />
+                )}
+
+                {/* Early Checkout Reason Prompt */}
+                {prompt === 'checkout' && (
                   <form
                     className="dt-card space-y-2.5 p-3.5"
                     onSubmit={event => {
                       event.preventDefault();
-                      if (activityReason.trim()) requestActivityAction(reasonPrompt, activityReason);
+                      if (activityReason.trim()) checkOut(activityReason);
                     }}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[var(--dt-text)]">
-                        {reasonPrompt === 'pause' ? 'Pause reason' : 'Early checkout reason'}
+                        Early checkout reason
                       </span>
                       <span className="text-[10px] text-[var(--dt-text-muted)]">
                         {activityReason.length}/{ACTIVITY_REASON_MAX_LENGTH}
                       </span>
                     </div>
 
-                    {reasonPrompt === 'pause' && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {PAUSE_PRESETS.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => setActivityReason(preset)}
-                            className="rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors"
-                            style={
-                              activityReason === preset
-                                ? {
-                                    background: 'var(--dt-accent-soft)',
-                                    borderColor: 'var(--dt-accent)',
-                                    color: 'var(--dt-accent-text)',
-                                  }
-                                : {
-                                    background: 'var(--dt-elevated)',
-                                    borderColor: 'var(--dt-border)',
-                                    color: 'var(--dt-text-secondary)',
-                                  }
-                            }
-                          >
-                            {preset}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
                     <textarea
                       autoFocus
                       required
                       maxLength={ACTIVITY_REASON_MAX_LENGTH}
                       rows={2}
-                      placeholder={
-                        reasonPrompt === 'pause'
-                          ? 'Briefly describe your break or pause…'
-                          : 'Enter reason for checking out early…'
-                      }
-                      aria-label={reasonPrompt === 'pause' ? 'Pause reason' : 'Early checkout reason'}
+                      placeholder="Enter reason for checking out early…"
+                      aria-label="Early checkout reason"
                       className="dt-input w-full resize-none px-3 py-2 text-xs"
                       value={activityReason}
                       onChange={event => setActivityReason(event.target.value)}
                     />
-                    {reasonPrompt === 'stop' && (
-                      <p className="text-[11px] text-[var(--dt-text-muted)]">{EARLY_CHECKOUT_REASON_REQUIRED}</p>
-                    )}
+                    <p className="text-[11px] text-[var(--dt-text-muted)]">{EARLY_CHECKOUT_REASON_REQUIRED}</p>
 
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -1062,7 +1065,7 @@ export function SupabaseEmployeePage() {
                         className="dt-btn-secondary rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
                         disabled={busy}
                         onClick={() => {
-                          setReasonAction(null);
+                          setOpenPrompt(null);
                           setActivityReason('');
                         }}
                       >
@@ -1070,10 +1073,10 @@ export function SupabaseEmployeePage() {
                       </button>
                       <button
                         type="submit"
-                        className={`${reasonPrompt === 'pause' ? 'dt-btn-primary' : 'dt-btn-danger'} rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50`}
+                        className="dt-btn-danger rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
                         disabled={busy || !activityReason.trim()}
                       >
-                        {reasonPrompt === 'pause' ? 'Confirm pause' : 'Confirm checkout'}
+                        Confirm checkout
                       </button>
                     </div>
                   </form>

@@ -282,7 +282,7 @@ export function DailyOverview({
                 {columns.map(({ key, label }) => (
                   <th key={key} className={key === 'name' ? undefined : 'num'}
                     aria-sort={sort.key === key ? (sort.ascending ? 'ascending' : 'descending') : undefined}>
-                    <button type="button" className="overview-sort" onClick={() => setSort(previous => ({
+                    <button type="button" className="table-sort" onClick={() => setSort(previous => ({
                       key, ascending: previous.key === key ? !previous.ascending : key === 'name',
                     }))}>
                       {label}<span aria-hidden="true">{sort.key === key ? (sort.ascending ? '↑' : '↓') : '↕'}</span>
@@ -328,10 +328,10 @@ export function DailyOverview({
 
   const avgDivisor = Math.max(1, totals.synced);
   const timeRows = [
-    { label: 'Avg Online time', seconds: Math.round(totals.online / avgDivisor), color: '#8b5cf6' },
-    { label: 'Avg Active time', seconds: Math.round(totals.active / avgDivisor), color: 'var(--accent)' },
-    { label: 'Avg Productive time', seconds: Math.round(totals.productive / avgDivisor), color: '#0d9488' },
-    { label: 'Avg Idle time', seconds: Math.round(totals.idle / avgDivisor), color: '#94a3b8' },
+    { label: 'Avg Online time', seconds: Math.round(totals.online / avgDivisor), color: 'var(--chart-online)' },
+    { label: 'Avg Active time', seconds: Math.round(totals.active / avgDivisor), color: 'var(--chart-active)' },
+    { label: 'Avg Productive time', seconds: Math.round(totals.productive / avgDivisor), color: 'var(--chart-productive)' },
+    { label: 'Avg Idle time', seconds: Math.round(totals.idle / avgDivisor), color: 'var(--chart-idle)' },
   ];
   const maxTime = Math.max(1, ...timeRows.map(row => row.seconds));
 
@@ -356,7 +356,7 @@ export function DailyOverview({
   }> = [
     { key: 'present', label: 'Present', value: `${attendance.present} / ${employees.length}`, detail: `${attendancePct.toFixed(1)}% attendance`, pct: attendancePct, icon: Users, tone: 'green' },
     { key: 'late', label: 'Late arrivals', value: attendance.late, detail: `${latePct.toFixed(1)}% of present`, pct: latePct, icon: Clock, tone: 'red' },
-    { key: 'early', label: 'Early out', value: attendance.earlyOut, detail: `${earlyOutPct.toFixed(1)}% of present`, pct: earlyOutPct, icon: LogOut, tone: 'amber' },
+    { key: 'early', label: 'Early departures', value: attendance.earlyOut, detail: `${earlyOutPct.toFixed(1)}% of present`, pct: earlyOutPct, icon: LogOut, tone: 'amber' },
     { key: 'ontime', label: 'On time', value: attendance.onTime, detail: `${onTimePct.toFixed(1)}% of present`, pct: onTimePct, icon: CheckCircle2, tone: 'blue' },
   ];
 
@@ -409,7 +409,7 @@ export function DailyOverview({
               <div className="overview-ring" style={{ backgroundImage: donutGradient }}>
                 <div><strong>{duration(usage.totalSeconds)}</strong><span>Total Usage</span></div>
               </div>
-              <ul className="overview-legend overview-legend-scroll">
+              <ul className="overview-legend">
                 {categorySlices.map(slice => (
                   <li key={slice.label} title={`${slice.label}: ${duration(slice.seconds)} (${slice.pct}%)`}>
                     <i aria-hidden="true" style={{ background: slice.color }} />

@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 
 const DEFAULT_PAGE_SIZE = 20;
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
@@ -15,12 +16,25 @@ export function useTablePage<T>(rows: readonly T[], ...filters: string[]) {
   const key = JSON.stringify(filters);
   const [pageSize, setPageSizeState] = useState(DEFAULT_PAGE_SIZE);
   const [state, setState] = useState({ key, page: 1 });
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    // A printout or PDF has to contain every row, not only the page on screen.
+    const showAll = () => flushSync(() => setPrinting(true));
+    const restore = () => setPrinting(false);
+    window.addEventListener('beforeprint', showAll);
+    window.addEventListener('afterprint', restore);
+    return () => {
+      window.removeEventListener('beforeprint', showAll);
+      window.removeEventListener('afterprint', restore);
+    };
+  }, []);
   const result = tablePage(rows, state.key === key ? state.page : 1, pageSize);
   if (state.key !== key || state.page !== result.page) {
     setState({ key, page: result.page });
   }
   return {
     ...result,
+    items: printing ? [...rows] : result.items,
     pageSize,
     total: rows.length,
     goTo: (page: number) => setState({ key, page }),
@@ -47,7 +61,9 @@ export function TableFrame({ label, pagination, children, desktop, showPageSize 
   const showControls = pages > 1 || (showPageSize && !desktop && total > PAGE_SIZE_OPTIONS[0]);
   return (
     <>
-      <div className={desktop ? 'overflow-x-auto' : 'table-wrap'}>{children}</div>
+      {desktop ? <div className="overflow-x-auto">{children}</div> : (
+        <div className="table-wrap" role="region" aria-label={label} tabIndex={0}>{children}</div>
+      )}
       {showControls && (
         <nav
           aria-label={label + ' pagination'}

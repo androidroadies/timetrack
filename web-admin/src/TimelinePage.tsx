@@ -9,11 +9,11 @@ import {
   ChevronRight,
   Download,
   Flag,
-  RefreshCw,
 } from 'lucide-react';
 import type { ApplicationLog, GalleryResponse, Segment, Shot, User } from './api';
 
 type TimelinePageProps = {
+  refreshKey?: number;
   today: string;
   timezone?: string;
   users: User[];
@@ -114,6 +114,7 @@ function segmentTone(type: string): 'active' | 'idle' | 'paused' {
 export function TimelinePage({
   today,
   timezone = 'Asia/Kolkata',
+  refreshKey,
   users,
   loadGallery,
   onFlagShot,
@@ -129,7 +130,6 @@ export function TimelinePage({
   const [flaggingId, setFlaggingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [previewShot, setPreviewShot] = useState<Shot | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const batchCounter = useRef(0);
 
   const activeUsers = useMemo(() => {
@@ -141,18 +141,18 @@ export function TimelinePage({
   }, [users, search]);
 
   const timelinePage = useTablePage(activeUsers, search, date);
-  const visibleUserIdsKey = timelinePage.items.map(u => u.user_id).join(',');
-  const visibleUsersRef = useRef<User[]>(timelinePage.items);
-  visibleUsersRef.current = timelinePage.items;
+  // Only the rows on screen are loaded: printing lists every row and must not request them all
+  const visibleUsers = activeUsers.slice(timelinePage.start, timelinePage.start + timelinePage.pageSize);
+  const visibleUserIdsKey = visibleUsers.map(u => u.user_id).join(',');
+  const visibleUsersRef = useRef<User[]>(visibleUsers);
+  visibleUsersRef.current = visibleUsers;
 
   const fetchAllForDate = useCallback(async (targetDate: string, targetUsers: User[]) => {
     const requestId = ++batchCounter.current;
     if (targetUsers.length === 0) {
       setDayData({});
-      setRefreshing(false);
       return;
     }
-    setRefreshing(true);
     setDayData(prev => {
       const next = { ...prev };
       for (const u of targetUsers) {
@@ -199,7 +199,6 @@ export function TimelinePage({
 
     const workers = Array.from({ length: Math.min(MAX_CONCURRENT_REQUESTS, targetUsers.length) }, () => worker());
     await Promise.all(workers);
-    if (requestId === batchCounter.current) setRefreshing(false);
   }, [loadGallery]);
 
   useEffect(() => {
@@ -208,7 +207,7 @@ export function TimelinePage({
 
   useEffect(() => {
     void fetchAllForDate(date, visibleUsersRef.current);
-  }, [date, visibleUserIdsKey, fetchAllForDate]);
+  }, [date, visibleUserIdsKey, fetchAllForDate, refreshKey]);
 
   // Precompute hourly buckets per employee once per data update for snappy rendering
   const hourlySummaries = useMemo(() => {
@@ -302,15 +301,6 @@ export function TimelinePage({
             iconSize={14}
             className="timeline-search-input"
           />
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void fetchAllForDate(date, timelinePage.items)}
-            disabled={refreshing}
-          >
-            <RefreshCw size={14} className={refreshing ? 'spin' : ''} />
-            <span>Refresh</span>
-          </button>
         </div>
       </div>
 

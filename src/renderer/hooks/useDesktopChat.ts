@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  isDesktopChatEnabled,
   sanitizeChatText,
   validateChatAttachment,
   type ChatAttachment,
@@ -115,6 +116,9 @@ export function useDesktopChat(params: {
   activeConvRef.current = selectedConversationId;
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+  const chatEnabled = isDesktopChatEnabled(orgSettings, myPermissions);
+  const chatEnabledRef = useRef(chatEnabled);
+  chatEnabledRef.current = chatEnabled;
   const messagesByConvRef = useRef<Record<string, ChatMessage[]>>({});
   messagesByConvRef.current = messagesByConv;
   const windowFocusedRef = useRef<boolean>(
@@ -216,12 +220,26 @@ export function useDesktopChat(params: {
         setConversations(res.conversations ?? []);
         setOrgSettings(res.orgSettings ?? null);
         setMyPermissions(res.myPermissions ?? null);
+        const enabled = isDesktopChatEnabled(res.orgSettings, res.myPermissions);
+        if (!enabled) {
+          setSelectedConversationId(null);
+          for (const timer of toastTimersRef.current.values()) {
+            window.clearTimeout(timer);
+          }
+          toastTimersRef.current.clear();
+          setInAppNotifications([]);
+          pendingRetryRef.current = [];
+        }
         setTypingByConv(res.typingByConv ?? {});
-        setActiveCallsByConv(res.activeCallsByConv ?? {});
-        setIncomingCalls(res.incomingCalls ?? []);
-        const unread = res.totalUnread ?? 0;
+        setActiveCallsByConv(enabled ? (res.activeCallsByConv ?? {}) : {});
+        setIncomingCalls(enabled ? (res.incomingCalls ?? []) : []);
+        const unread = enabled ? (res.totalUnread ?? 0) : 0;
         setTotalUnread(unread);
         publishUnreadCount(unread);
+
+        if (!enabled) {
+          return;
+        }
 
         // Evaluate desktop & in-app notifications respecting org policy, DND, mute, mentions, and window focus
         const prefs = res.myPermissions;
@@ -444,7 +462,7 @@ export function useDesktopChat(params: {
       if (!alive) return;
       if (timer !== null) window.clearTimeout(timer);
       const visible = isWindowVisibleAndFocused();
-      const delay = !visible ? 15000 : activeTab === 'chat' ? 3500 : 5000;
+      const delay = !visible ? 15000 : !chatEnabledRef.current ? 10000 : activeTab === 'chat' ? 3500 : 5000;
       timer = window.setTimeout(() => {
         void syncBootstrap(true).finally(schedule);
       }, delay);
@@ -867,6 +885,7 @@ export function useDesktopChat(params: {
   );
 
   return {
+    chatEnabled,
     employees,
     conversations,
     messagesByConv,

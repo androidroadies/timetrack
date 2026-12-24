@@ -45,6 +45,7 @@ interface Props {
   timezone?: string;
   employees: User[];
   initialTab?: 'shifts' | 'assignments' | 'holidays';
+  refreshKey?: number;
   onSelectEmployee?: (user: User, date?: string) => void;
 }
 
@@ -54,6 +55,7 @@ export function WorkSchedulePage({
   timezone = 'Asia/Kolkata',
   employees,
   initialTab = 'shifts',
+  refreshKey,
   onSelectEmployee,
 }: Props) {
   const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
@@ -102,6 +104,7 @@ export function WorkSchedulePage({
 
   // Holiday form
   const [holidayDate, setHolidayDate] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [holidayName, setHolidayName] = useState('');
   const [holidayType, setHolidayType] = useState('public');
 
@@ -129,11 +132,13 @@ export function WorkSchedulePage({
         api<{ assignments: ShiftAssignment[] }>('list_shift_assignments', token, { organization_id: organizationId }),
         api<{ holidays: Holiday[] }>('list_holidays', token, { organization_id: organizationId }),
       ]);
+      setLoadFailed(false);
       setShifts(sRes.shifts);
       setAssignments(aRes.assignments);
       setHolidays(hRes.holidays);
       setAssignShiftId((cur) => (sRes.shifts.some((s) => s.id === cur) ? cur : (sRes.shifts[0]?.id ?? '')));
     } catch (e) {
+      setLoadFailed(true);
       setError(e instanceof Error ? e.message : 'Failed to load work schedule');
     } finally {
       setLoading(false);
@@ -142,7 +147,12 @@ export function WorkSchedulePage({
 
   useEffect(() => {
     void loadAll();
-  }, [token, organizationId]);
+  }, [token, organizationId, refreshKey]);
+
+  const failedState = (<EmptyState
+    title="Work schedule could not be loaded"
+    action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadAll()}>Try again</button>}
+  />);
 
   async function saveShift(e: FormEvent) {
     e.preventDefault();
@@ -306,7 +316,7 @@ export function WorkSchedulePage({
 
           {loading && shifts.length === 0 ? (
             <LoadingState message="Loading shifts…" />
-          ) : shifts.length === 0 ? (
+          ) : loadFailed && shifts.length === 0 ? failedState : shifts.length === 0 ? (
             <EmptyState title="No shifts configured" description="Create your first work shift." />
           ) : (
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
@@ -326,7 +336,7 @@ export function WorkSchedulePage({
                   </div>
                   <div className="space-y-1 text-xs muted">
                     <div>Break: {formatMinutes(s.break_duration_minutes)} (Unpaid: {formatMinutes(s.unpaid_break_minutes)}, Paid: {formatMinutes(s.paid_break_minutes)})</div>
-                    <div>Grace: Late {s.late_grace_minutes}m · Early {s.early_departure_grace_minutes}m</div>
+                    <div>Grace: Late {formatMinutes(s.late_grace_minutes)} · Early {formatMinutes(s.early_departure_grace_minutes)}</div>
                   </div>
                   <div className="flex justify-end">
                     <button
@@ -419,7 +429,7 @@ export function WorkSchedulePage({
 
           {loading && assignments.length === 0 ? (
             <LoadingState message="Loading shift assignments…" />
-          ) : !error && filteredAssignments.length === 0 ? (
+          ) : loadFailed && assignments.length === 0 ? failedState : filteredAssignments.length === 0 ? (
             <EmptyState
               title={assignments.length ? 'No matching shift assignments' : 'No shift assignments'}
               description={assignments.length ? 'Try adjusting your search or shift filter.' : 'Assign employees to a shift above.'}
@@ -447,7 +457,7 @@ export function WorkSchedulePage({
                                 {a.user?.name || a.user_id}
                               </button>
                             ) : (
-                              a.user?.name || a.user_id
+                              <span className="cell-text">{a.user?.name || a.user_id}</span>
                             );
                           })()}
                         </td>
@@ -576,8 +586,8 @@ export function WorkSchedulePage({
 
           {loading && holidays.length === 0 ? (
             <LoadingState message="Loading holidays…" />
-          ) : !error && holidays.length === 0 ? (
-            <EmptyState title="No holidays configured" description="Add organisation or public holidays above." />
+          ) : loadFailed && holidays.length === 0 ? failedState : holidays.length === 0 ? (
+            <EmptyState title="No holidays configured" description="Add organization or public holidays above." />
           ) : (
             <TableFrame label="Holidays" pagination={holidayPage}>
               <table>

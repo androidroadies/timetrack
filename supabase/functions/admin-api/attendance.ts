@@ -541,16 +541,23 @@ function deterministicUuidFromHex(hexStr: string): string {
   return `${clean.slice(0, 8)}-${clean.slice(8, 12)}-4${clean.slice(13, 16)}-8${clean.slice(17, 20)}-${clean.slice(20, 32)}`
 }
 
+// Desktop apps that predate break types send only the typed reason
 function matchDesktopBreakType(
   reasonText: string | null | undefined,
   breakTypes: Array<{ id: string; name: string; code: string; is_paid: boolean; max_duration_minutes: number }>,
 ) {
-  const lower = String(reasonText ?? '').toLowerCase()
+  const lower = String(reasonText ?? '').trim().toLowerCase()
+  const sameName = breakTypes.find(bt => bt.name.trim().toLowerCase() === lower)
+  if (sameName) return sameName
   const byCode = (code: string) => breakTypes.find(bt => bt.code.toLowerCase() === code)
   const byName = (term: string) => breakTypes.find(bt => bt.name.toLowerCase().includes(term))
   if (lower.includes('lunch')) return byCode('lunch') ?? byName('lunch') ?? breakTypes[0] ?? null
   if (lower.includes('tea') || lower.includes('coffee')) return byCode('tea') ?? byName('tea') ?? byName('coffee') ?? breakTypes[0] ?? null
   if (lower.includes('personal')) return byCode('personal') ?? byName('personal') ?? breakTypes[0] ?? null
+  if (lower.includes('meeting')) {
+    const meeting = byCode('meeting') ?? byName('meeting')
+    if (meeting) return meeting
+  }
   return byCode('other') ?? byName('other') ?? breakTypes[0] ?? null
 }
 
@@ -572,10 +579,11 @@ export async function syncDesktopAttendance(
     explicitCheckoutAt: string | null
     legacyCheckout?: boolean
     pauseReasons?: Map<string, string>
+    breakTypeIds?: Map<string, string>
   },
 ): Promise<void> {
   const { db, checked } = h
-  const { orgId, userId, localDate, status, historical, monitoredSeconds, explicitCheckout, explicitCheckoutAt, legacyCheckout, pauseReasons } = params
+  const { orgId, userId, localDate, status, historical, monitoredSeconds, explicitCheckout, explicitCheckoutAt, legacyCheckout, pauseReasons, breakTypeIds } = params
 
   const existing = checked(
     await db.from('attendance_records').select('*')
@@ -608,13 +616,16 @@ export async function syncDesktopAttendance(
     db.from('organization_attendance_settings').select('*').eq('organization_id', orgId).maybeSingle(),
     db.from('organization_holidays').select('id').eq('organization_id', orgId).eq('holiday_date', localDate).maybeSingle(),
     db.from('leave_requests').select('id,is_half_day').eq('organization_id', orgId).eq('user_id', userId).eq('status', 'approved').lte('from_date', localDate).gte('to_date', localDate).maybeSingle(),
-    db.from('break_types').select('id,name,code,is_paid,max_duration_minutes').eq('organization_id', orgId).eq('is_active', true),
+    db.from('break_types').select('id,name,code,is_paid,max_duration_minutes,is_active').eq('organization_id', orgId),
   ])
   const settings = checked(settingsRes)
   const tz = settings?.timezone || 'Asia/Kolkata'
   const isHoliday = Boolean(checked(holidayRes))
   const approvedLeave = checked(leaveRes)
-  const breakTypes = (checked(breakTypesRes) ?? []) as Array<{ id: string; name: string; code: string; is_paid: boolean; max_duration_minutes: number }>
+  const allBreakTypes = (checked(breakTypesRes) ?? []) as Array<{
+    id: string; name: string; code: string; is_paid: boolean; max_duration_minutes: number; is_active: boolean
+  }>
+  const activeBreakTypes = allBreakTypes.filter(bt => bt.is_active)
   const weeklyOffs: string[] = settings?.weekly_offs ?? ['sun']
   const isWeeklyOff = weeklyOffs.map(d => d.toLowerCase()).includes(getWeekdayName(localDate))
   const isNonWorkingDay = isHoliday || isWeeklyOff
@@ -670,17 +681,26 @@ export async function syncDesktopAttendance(
   const manualPauses = allSegments.filter(s => s.type === 'paused_manual')
   if (manualPauses.length > 0) {
     const existingBreaks = (checked(
-      await db.from('break_sessions').select('id,end_at,notes')
+      await db.from('break_sessions').select('id,end_at,notes,break_type_id,break_type_name,is_paid,allowed_minutes')
         .eq('organization_id', orgId).eq('attendance_record_id', record.id),
-    ) ?? []) as Array<{ id: string; end_at: string | null; notes: string | null }>
+    ) ?? []) as Array<{
+      id: string; end_at: string | null; notes: string | null
+      break_type_id: string | null; break_type_name: string; is_paid: boolean; allowed_minutes: number
+    }>
     const existingOpenOther = existingBreaks.find(b => !b.end_at && !String(b.notes ?? '').startsWith('[desktop]'))
     const breakRowsToUpsert: Array<Record<string, unknown>> = []
 
     for (const seg of manualPauses) {
       const breakUuid = deterministicUuidFromHex(seg.id)
-      const pauseLabel = pauseReasons?.get(seg.id) ?? seg.reason ?? 'Manual pause'
-      const matched = matchDesktopBreakType(pauseLabel, breakTypes)
-      const allowed = Number(matched?.max_duration_minutes ?? 30)
+      const pauseReason = pauseReasons?.get(seg.id)
+      const chosenId = breakTypeIds?.get(seg.id)
+      // The type may have been removed since the employee chose it, so look past the active ones
+      const chosen = chosenId ? allBreakTypes.find(bt => bt.id === chosenId) : undefined
+      const pauseLabel = pauseReason ?? chosen?.name ?? seg.reason ?? 'Manual pause'
+      // This sync may cover only part of the day or another device. What it says nothing about stays as recorded.
+      const recorded = !chosen && !pauseReason ? existingBreaks.find(b => b.id === breakUuid) : undefined
+      const matched = chosen ?? matchDesktopBreakType(pauseLabel, activeBreakTypes)
+      const allowed = Number(recorded?.allowed_minutes ?? matched?.max_duration_minutes ?? 30)
       const dur = seg.end_at ? diffMinutes(seg.start_at, seg.end_at) : 0
       const excess = seg.end_at ? Math.max(0, dur - allowed) : 0
 
@@ -702,15 +722,15 @@ export async function syncDesktopAttendance(
         organization_id: orgId,
         attendance_record_id: record.id,
         user_id: userId,
-        break_type_id: matched?.id ?? null,
-        break_type_name: matched?.name ?? 'Break',
-        is_paid: Boolean(matched?.is_paid ?? false),
+        break_type_id: recorded ? recorded.break_type_id : (matched?.id ?? null),
+        break_type_name: recorded?.break_type_name ?? matched?.name ?? 'Break',
+        is_paid: Boolean((recorded ?? matched)?.is_paid ?? false),
         allowed_minutes: allowed,
         start_at: seg.start_at,
         end_at: seg.end_at,
         duration_minutes: dur,
         excess_minutes: excess,
-        notes: `[desktop] ${String(pauseLabel).slice(0, 480)}`,
+        notes: recorded ? recorded.notes : `[desktop] ${String(pauseLabel).slice(0, 480)}`,
         updated_at: nowIso,
       })
     }

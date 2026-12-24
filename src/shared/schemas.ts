@@ -185,6 +185,7 @@ export const timeSegmentSchema = z.object({
   reason: z.string().optional(),
   checkout_reason: z.string().optional(),
   pause_reason: z.string().optional(),
+  break_type_id: z.string().optional(),
 });
 
 export const appUsageEntrySchema = z.object({

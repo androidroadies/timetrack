@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
 const AlertsPage = lazyWithRetry(() => import('./AlertsPage').then(m => ({ default: m.AlertsPage })));
+const AlertRulesTab = lazyWithRetry(() => import('./alerts/AlertRulesTab').then(m => ({ default: m.AlertRulesTab })));
 const DevicesPage = lazyWithRetry(() => import('./DevicesPage').then(m => ({ default: m.DevicesPage })));
 const EmployeeDetailDrawer = lazyWithRetry(() => import('./EmployeeDetailDrawer').then(m => ({ default: m.EmployeeDetailDrawer })));
 const GalleryPage = lazyWithRetry(() => import('./GalleryPage').then(m => ({ default: m.GalleryPage })));
@@ -90,6 +91,8 @@ import {
   type TeamSummary,
   type User,
 } from './api';
+import { ShiftTimingField } from './attendance/ShiftTimingField';
+import { NEW_TIMING, newShiftPayload } from './attendance/shiftTiming';
 import skyTrackLogo from './logo.svg';
 import './style.css';
 
@@ -108,9 +111,23 @@ const adminRoutes = ADMIN_NAV_GROUPS.flatMap(group =>
   group.items.flatMap(item => [item, ...(item.children ?? [])]),
 );
 
+// Menu entries that only open a submenu have no page of their own. Links to them lead to this one.
+const SUBMENU_PAGES: Partial<Record<Tab, Tab>> = {
+  Reports: 'Reports/Working Hours',
+  Settings: 'Settings/Monitoring',
+};
+
 function readAdminRoute(): Tab {
-  return adminRoutes.find(route => '#' + encodeURIComponent(route.id) === window.location.hash)?.id ?? 'Overview';
+  const route = adminRoutes.find(item => '#' + encodeURIComponent(item.id) === window.location.hash)?.id ?? 'Overview';
+  return SUBMENU_PAGES[route] ?? route;
 }
+
+const ATTENDANCE_REPORTS = {
+  daily: 'Reports/Daily Attendance',
+  monthly: 'Reports/Monthly Attendance',
+  checkin: 'Reports/Check-In / Check-Out',
+  overtime: 'Reports/Overtime Report',
+} as const satisfies Record<string, Tab>;
 
 const THEME_KEY = 'skytrack.admin.theme';
 
@@ -197,9 +214,31 @@ function App() {
   const [session, setSession] = useState<Session | null>(readSession);
   const [selectedOrg, setSelectedOrg] = useState<Organization | null>(null);
   const [tab, setTab] = useState<Tab>(readAdminRoute);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+
+  // Unsaved edits on the current page, and where the user was heading when they were asked about them
+  const dirtyRef = useRef(false);
+  const [pendingRoute, setPendingRoute] = useState<Tab | null>(null);
+  const reportDirty = useCallback((dirty: boolean) => { dirtyRef.current = dirty; }, []);
 
   useEffect(() => {
-    const restoreRoute = () => setTab(readAdminRoute());
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => { if (dirtyRef.current) event.preventDefault(); };
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+  }, []);
+
+  useEffect(() => {
+    const restoreRoute = () => {
+      const next = readAdminRoute();
+      if (next === tabRef.current) return;
+      if (dirtyRef.current) {
+        window.history.pushState(null, '', '#' + encodeURIComponent(tabRef.current));
+        setPendingRoute(next);
+        return;
+      }
+      setTab(next);
+    };
     window.addEventListener('hashchange', restoreRoute);
     window.addEventListener('popstate', restoreRoute);
     return () => {
@@ -219,17 +258,26 @@ function App() {
   });
   const mobileNavToggle = useRef<HTMLButtonElement>(null);
 
+  const closeMobileNav = useCallback(() => {
+    setMobileNavOpen(false);
+    mobileNavToggle.current?.focus();
+  }, []);
+
   useEffect(() => {
     if (!mobileNavOpen) return;
+    // The page behind the open menu is inert, so it has to close when the window grows past the mobile layout.
+    const desktop = window.matchMedia('(min-width: 901px)');
+    const closeOnDesktop = () => setMobileNavOpen(false);
+    desktop.addEventListener('change', closeOnDesktop);
     function handleEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        setMobileNavOpen(false);
-        mobileNavToggle.current?.focus();
-      }
+      if (event.key === 'Escape') closeMobileNav();
     }
     window.addEventListener('keydown', handleEscape);
-    return () => window.removeEventListener('keydown', handleEscape);
-  }, [mobileNavOpen]);
+    return () => {
+      desktop.removeEventListener('change', closeOnDesktop);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [mobileNavOpen, closeMobileNav]);
 
   const [data, setData] = useState<Dashboard | null>(null);
   const [overviewDate, setOverviewDate] = useState('');
@@ -251,7 +299,6 @@ function App() {
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [bulkTeamTargetId, setBulkTeamTargetId] = useState<string>('unassigned');
   const [updatingTeamUserId, setUpdatingTeamUserId] = useState<string | null>(null);
-  const [alertsInitialSubTab, setAlertsInitialSubTab] = useState<'logs' | 'rules'>('logs');
   const [logQuery, setLogQuery] = useState('');
   const [logActionFilter, setLogActionFilter] = useState('all');
   const [logDeviceFilter, setLogDeviceFilter] = useState<{ key: string; label: string } | null>(null);
@@ -268,6 +315,9 @@ function App() {
   // Audit logs & modals
   const [logs, setLogs] = useState<Log[]>([]);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
+  const [newUserRole, setNewUserRole] = useState('employee');
+  // A shift made while adding a user is kept, so saving again after an error does not make it twice
+  const createdShift = useRef<{ id: string; name: string } | null>(null);
   const [deletingUser, setDeletingUser] = useState<User | null>(null);
   const [appDownload, setAppDownload] = useState<AppDownloadInfo>({
     url: LATEST_RELEASE_PAGE,
@@ -281,6 +331,13 @@ function App() {
   const zone = data?.settings?.timezone ?? 'Asia/Kolkata';
   const attendanceOrganizationId = selectedOrg?.id ?? session?.user.organization_id;
   const pageTitle = adminRoutes.find(route => route.id === tab)?.label ?? tab;
+
+  useEffect(() => {
+    if (!session) return;
+    const initialTitle = document.title;
+    document.title = session.user.role === 'super_admin' && !selectedOrg ? 'Super Admin · Sky Track' : `${pageTitle} · Sky Track`;
+    return () => { document.title = initialTitle; };
+  }, [pageTitle, session, selectedOrg]);
 
   const visibleNavGroups = useMemo(
     () =>
@@ -358,10 +415,20 @@ function App() {
   }, []);
 
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = theme;
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    // Paper is white, so printing always uses the light colours
+    const switchToLight = () => { root.dataset.theme = 'light'; };
+    const restore = () => { root.dataset.theme = theme; };
+    window.addEventListener('beforeprint', switchToLight);
+    window.addEventListener('afterprint', restore);
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch { /* ignore storage errors */ }
+    return () => {
+      window.removeEventListener('beforeprint', switchToLight);
+      window.removeEventListener('afterprint', restore);
+    };
   }, [theme]);
 
   const call = useCallback(async <T,>(action: string, payload: Record<string, unknown> = {}) => {
@@ -420,8 +487,11 @@ function App() {
     if (token) void run(refresh);
   }, [token, refresh, run]);
 
+  // Raised by the Refresh button in the page header; pages that load their own data reload with it
+  const [refreshKey, setRefreshKey] = useState(0);
   const [logRefresh, setLogRefresh] = useState(0);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logsFailed, setLogsFailed] = useState(false);
   const loadingLogsRef = useRef(false);
   loadingLogsRef.current = loadingLogs;
 
@@ -432,10 +502,14 @@ function App() {
     setError('');
     void call<{ logs: Log[] }>('logs', { eventAction: logActionFilter })
       .then(result => {
-        if (active) setLogs(result.logs);
+        if (!active) return;
+        setLogs(result.logs);
+        setLogsFailed(false);
       })
       .catch(e => {
-        if (active) setError(e instanceof Error ? e.message : 'Request failed');
+        if (!active) return;
+        setLogsFailed(true);
+        setError(e instanceof Error ? e.message : 'Request failed');
       })
       .finally(() => {
         if (active) setLoadingLogs(false);
@@ -510,9 +584,15 @@ function App() {
     });
   }
 
-  function navigate(next: Tab) {
+  function navigate(target: Tab) {
+    const next = SUBMENU_PAGES[target] ?? target;
+    if (dirtyRef.current && next !== tab) {
+      setPendingRoute(next);
+      return;
+    }
     const hash = '#' + encodeURIComponent(next);
     if (window.location.hash !== hash) window.history.pushState(null, '', hash);
+    if (next !== tab) window.scrollTo(0, 0);
     setTab(next);
     setError('');
     setNotice('');
@@ -530,6 +610,15 @@ function App() {
     const f = new FormData(e.currentTarget);
     const rawTeamId = String(f.get('teamId') ?? '').trim();
     await run(async () => {
+      let shiftId = f.get('shiftId');
+      if (shiftId === NEW_TIMING) {
+        const newShift = newShiftPayload(String(f.get('shiftStart')), String(f.get('shiftEnd')));
+        if (createdShift.current?.name !== newShift.name) {
+          const { shift } = await call<{ shift: { id: string } }>('save_shift', { ...newShift, organization_id: attendanceOrganizationId });
+          createdShift.current = { id: shift.id, name: newShift.name };
+        }
+        shiftId = createdShift.current.id;
+      }
       await call('save_user', {
         userId: editing && editing !== 'new' ? editing.user_id : undefined,
         name: f.get('name'),
@@ -538,6 +627,7 @@ function App() {
         role: f.get('role'),
         status: f.get('status'),
         teamId: rawTeamId || null,
+        shiftId: shiftId ?? undefined,
         isHr: f.has('isHr'),
         password: f.get('password'),
       });
@@ -767,7 +857,11 @@ function App() {
   const activeNavGroup = ADMIN_NAV_GROUPS.find(g =>
     g.items.some(item => item.id === tab || item.children?.some(c => c.id === tab)),
   );
-  const isNestedReport = tab.startsWith('Reports/');
+  const parentNavItem = activeNavGroup?.items.find(item => item.children?.some(child => child.id === tab));
+  // Managers may open a page of a submenu but not the page its parent leads to. The parent link then keeps them here.
+  const parentPage = (parentNavItem && SUBMENU_PAGES[parentNavItem.id]) ?? tab;
+  const attendanceReportView = (Object.keys(ATTENDANCE_REPORTS) as Array<keyof typeof ATTENDANCE_REPORTS>)
+    .find(view => ATTENDANCE_REPORTS[view] === tab);
   const commSection: 'overview' | 'groups' | 'files' | 'settings' | null =
     tab === 'Chat Overview' ? 'overview'
     : tab === 'Groups' ? 'groups'
@@ -843,7 +937,7 @@ function App() {
         activeRoute={tab}
         onSelectRoute={navigate}
         mobileOpen={mobileNavOpen}
-        onCloseMobile={() => setMobileNavOpen(false)}
+        onCloseMobile={() => { if (mobileNavOpen) closeMobileNav(); }}
         pinned={sidebarPinned}
         onTogglePinned={() => {
           const next = !sidebarPinned;
@@ -873,24 +967,22 @@ function App() {
         }
       />
 
-      <main className="main-area">
+      <main className="main-area" inert={mobileNavOpen}>
         <div className="page-container">
           <header className="page-header">
             <div className="flex flex-col gap-[4px]">
-              {tab !== 'Timeline' && (
-                isNestedReport ? (
-                  <nav className="page-breadcrumb" aria-label="Breadcrumb">
-                    <span>{activeNavGroup?.label ?? 'REPORTS & AUDIT'}</span>
-                    <span aria-hidden="true">/</span>
-                    <button type="button" className="breadcrumb-link" onClick={() => navigate('Reports')}>
-                      Reports
-                    </button>
-                    <span aria-hidden="true">/</span>
-                    <span>{pageTitle}</span>
-                  </nav>
-                ) : (
-                  <p className="eyebrow">{activeNavGroup?.label ?? 'ADMIN WORKSPACE'}</p>
-                )
+              {parentNavItem ? (
+                <nav className="page-breadcrumb" aria-label="Breadcrumb">
+                  <span>{activeNavGroup?.label}</span>
+                  <span aria-hidden="true">/</span>
+                  <button type="button" className="breadcrumb-link" onClick={() => navigate(allowedRouteIds.has(parentPage) ? parentPage : tab)}>
+                    {parentNavItem.label}
+                  </button>
+                  <span aria-hidden="true">/</span>
+                  <span>{pageTitle}</span>
+                </nav>
+              ) : (
+                <p className="eyebrow">{activeNavGroup?.label ?? 'ADMIN WORKSPACE'}</p>
               )}
               <h1>{pageTitle}</h1>
             </div>
@@ -917,6 +1009,8 @@ function App() {
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
+                    // Reloading a page with unsaved edits would throw them away
+                    if (!dirtyRef.current) setRefreshKey(value => value + 1);
                     await refresh();
                     if (tab === 'Audit log') {
                       setLogRefresh(value => value + 1);
@@ -1160,15 +1254,15 @@ function App() {
                           const devName = deviceNameById.get(s.device_id) ?? s.device_id;
                           return (
                             <tr key={s.id}>
-                              <td>{empName}</td>
-                              <td>{devName}</td>
+                              <td><span className="cell-text">{empName}</span></td>
+                              <td><span className="cell-text">{devName}</span></td>
                               <td>
                                 <Badge tone={segmentTone(s.type)} dot>{segmentLabel(s.type)}</Badge>
                               </td>
                               <td className="tabular">{timeOnly(s.start_at, zone)}</td>
                               <td className="tabular">{s.end_at ? timeOnly(s.end_at, zone) : 'Open'}</td>
                               <td className="num">{s.duration_seconds !== undefined ? duration(s.duration_seconds) : '—'}</td>
-                              <td>{s.reason ?? '—'}</td>
+                              <td className="table-wrap-cell">{s.reason ?? '—'}</td>
                             </tr>
                           );
                         })}
@@ -1195,6 +1289,7 @@ function App() {
           )}
           {data && tab === 'Timeline' && allowedRouteIds.has(tab) && (
             <TimelinePage
+              refreshKey={refreshKey}
               today={today}
               timezone={zone}
               users={users}
@@ -1236,8 +1331,9 @@ function App() {
               }}
             />
           )}
-          {data && data.settings && tab === 'Settings' && allowedRouteIds.has(tab) && (
+          {data && data.settings && tab === 'Settings/Monitoring' && allowedRouteIds.has(tab) && (
             <SettingsPage
+              key={data.settings.organization_id}
               settings={data.settings}
               zone={zone}
               busy={busy}
@@ -1248,27 +1344,37 @@ function App() {
                 setNotice('Workspace settings updated.');
               }}
               onNavigateWorkSchedule={() => navigate('Work Schedule')}
+              onDirtyChange={reportDirty}
             />
           )}
           {data && tab === 'Attendance' && allowedRouteIds.has(tab) && (
-            <AttendanceReportsPage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
+            <AttendanceReportsPage refreshKey={refreshKey} timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
           )}
           {data && tab === 'Work Schedule' && allowedRouteIds.has(tab) && (
-            <WorkSchedulePage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
+            <WorkSchedulePage refreshKey={refreshKey} timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
           )}
           {data && tab === 'Breaks' && allowedRouteIds.has(tab) && (
-            <BreakManagementPage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
+            <BreakManagementPage refreshKey={refreshKey} timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
           )}
           {data && tab === 'Leaves' && allowedRouteIds.has(tab) && (
-            <LeaveManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
+            <LeaveManagementPage refreshKey={refreshKey} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
+          )}
+          {data && tab === 'Settings/Breaks' && allowedRouteIds.has(tab) && (
+            <BreakManagementPage key="break-settings" initialTab="settings" refreshKey={refreshKey} timezone={zone} token={session.token} organizationId={attendanceOrganizationId} onDirtyChange={reportDirty} />
+          )}
+          {data && tab === 'Settings/Alert Rules' && allowedRouteIds.has(tab) && (
+            <AlertRulesTab refreshKey={refreshKey} teams={orgTeams} users={users} timezone={zone} call={call} />
+          )}
+          {data && tab === 'Settings/Leave Types' && allowedRouteIds.has(tab) && (
+            <LeaveManagementPage key="leave-types" initialTab="types" refreshKey={refreshKey} token={session.token} organizationId={attendanceOrganizationId} employees={users} />
           )}
           {data && tab === 'Attendance Settings' && allowedRouteIds.has(tab) && (
-            <AttendanceSettingsPage token={session.token} organizationId={attendanceOrganizationId} />
+            <AttendanceSettingsPage token={session.token} organizationId={attendanceOrganizationId} onDirtyChange={reportDirty} />
           )}
           {data && commSection && allowedRouteIds.has(tab) && (
-            <AdminCommunicationPage section={commSection} timezone={zone} token={session.token} organizationId={attendanceOrganizationId} />
+            <AdminCommunicationPage section={commSection} refreshKey={refreshKey} timezone={zone} token={session.token} organizationId={attendanceOrganizationId} onDirtyChange={reportDirty} />
           )}
-          {data && (tab === 'Reports' || tab === 'Reports/Working Hours') && allowedRouteIds.has(tab) && (
+          {data && tab === 'Reports/Working Hours' && allowedRouteIds.has(tab) && (
             <ReportPage
               today={today}
               users={users}
@@ -1276,23 +1382,24 @@ function App() {
               onSelectEmployee={openEmployee}
             />
           )}
-          {data && tab === 'Reports/Daily Attendance' && allowedRouteIds.has(tab) && (
-            <AttendanceReportsPage timezone={zone} key="daily" token={session.token} organizationId={attendanceOrganizationId} initialView="daily" employees={users} onSelectEmployee={openEmployee} />
-          )}
-          {data && tab === 'Reports/Monthly Attendance' && allowedRouteIds.has(tab) && (
-            <AttendanceReportsPage timezone={zone} key="monthly" token={session.token} organizationId={attendanceOrganizationId} initialView="monthly" employees={users} onSelectEmployee={openEmployee} />
-          )}
-          {data && tab === 'Reports/Check-In / Check-Out' && allowedRouteIds.has(tab) && (
-            <AttendanceReportsPage timezone={zone} key="checkin" token={session.token} organizationId={attendanceOrganizationId} initialView="checkin" employees={users} onSelectEmployee={openEmployee} />
+          {data && attendanceReportView && allowedRouteIds.has(tab) && (
+            <AttendanceReportsPage
+              key="report"
+              view={attendanceReportView}
+              onViewChange={view => navigate(ATTENDANCE_REPORTS[view])}
+              refreshKey={refreshKey}
+              timezone={zone}
+              token={session.token}
+              organizationId={attendanceOrganizationId}
+              employees={users}
+              onSelectEmployee={openEmployee}
+            />
           )}
           {data && tab === 'Reports/Break Report' && allowedRouteIds.has(tab) && (
-            <BreakManagementPage timezone={zone} key="break-report" token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
+            <BreakManagementPage key="break-report" refreshKey={refreshKey} timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
           )}
           {data && tab === 'Reports/Leave Report' && allowedRouteIds.has(tab) && (
-            <LeaveManagementPage key="leave-report" initialTab="report" token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
-          )}
-          {data && tab === 'Reports/Overtime Report' && allowedRouteIds.has(tab) && (
-            <AttendanceReportsPage timezone={zone} key="overtime" token={session.token} organizationId={attendanceOrganizationId} initialView="overtime" employees={users} onSelectEmployee={openEmployee} />
+            <LeaveManagementPage key="leave-report" initialTab="report" onOpenRequests={() => navigate('Leaves')} refreshKey={refreshKey} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />
           )}
           {data && tab === 'Teams' && allowedRouteIds.has(tab) && (
             <TeamsPage
@@ -1301,10 +1408,8 @@ function App() {
               call={call}
               onSelectEmployee={openEmployee}
               onDataChanged={() => void refresh()}
-              onOpenAlertRules={() => {
-                setAlertsInitialSubTab('rules');
-                navigate('Alerts');
-              }}
+              refreshKey={refreshKey}
+              onOpenAlertRules={() => navigate('Settings/Alert Rules')}
             />
           )}
           {data && tab === 'Alerts' && allowedRouteIds.has(tab) && (
@@ -1312,7 +1417,8 @@ function App() {
               users={users}
               today={today}
               timezone={zone}
-              initialSubTab={alertsInitialSubTab}
+              onOpenRules={() => navigate('Settings/Alert Rules')}
+              refreshKey={refreshKey}
               initialTeams={orgTeams}
               userRole={session.user.role}
               call={call}
@@ -1371,7 +1477,12 @@ function App() {
                       <option value="suspended">Suspended</option>
                     </select>
                     {!isManager && (
-                      <button type="button" className="btn btn-primary" onClick={() => { setError(''); setEditing('new'); }}>
+                      <button type="button" className="btn btn-primary" onClick={() => {
+                        setError('');
+                        setNewUserRole('employee');
+                        createdShift.current = null;
+                        setEditing('new');
+                      }}>
                         <UserPlus size={15} />
                         <span>Add user</span>
                       </button>
@@ -1486,7 +1597,7 @@ function App() {
                                 <div className="flex items-center gap-[4px]">
                                   <Badge tone={live.tone} dot>{live.label}</Badge>
                                   {'reason' in live && live.reason && (
-                                    <span className="muted text-[11px]" title={live.reason}>
+                                    <span className="muted max-w-[110px] truncate text-[11px]" title={live.reason}>
                                       {live.reason}
                                     </span>
                                   )}
@@ -1494,13 +1605,13 @@ function App() {
                               </div>
                             </div>
                           </td>
-                          <td className="text-[12.5px]">{u.email}</td>
+                          <td className="text-[12.5px]"><span className="cell-text">{u.email}</span></td>
                           <td className="mono text-[12px]">{u.employee_code || u.user_id.slice(0, 10)}</td>
                           <td>
                             {canEditTeam ? (
                               <select
                                 className="select toolbar-select"
-                                style={{ minWidth: 145, height: 30, fontSize: 12.5 }}
+                                style={{ width: 160, height: 32, fontSize: 12.5 }}
                                 aria-label={`Assign team for ${u.name}`}
                                 disabled={updatingTeamUserId === u.user_id}
                                 value={u.team_id || 'unassigned'}
@@ -1517,7 +1628,7 @@ function App() {
                               <span className="text-[12.5px] muted">{u.team_name || 'Unassigned'}</span>
                             )}
                           </td>
-                          <td className="text-[12.5px]">{u.shift_name || 'Default Shift'}</td>
+                          <td className="text-[12.5px]"><span className="cell-text">{u.shift_name || 'Default Shift'}</span></td>
                           <td>
                             <div className="flex flex-wrap items-center gap-[4px]">
                               <Badge tone={u.role === 'admin' ? 'accent' : u.role === 'manager' ? 'warning' : 'neutral'}>
@@ -1635,6 +1746,11 @@ function App() {
 
               {loadingLogs && !filteredLogs.length ? (
                 <LoadingState message="Loading audit entries…" />
+              ) : logsFailed && !logs.length ? (
+                <EmptyState
+                  title="Audit entries could not be loaded"
+                  action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => setLogRefresh(value => value + 1)}>Try again</button>}
+                />
               ) : !filteredLogs.length ? (
                 <EmptyState
                   title={hasAuditFilters ? 'No matching employee audit entries' : 'No employee audit entries yet'}
@@ -1669,9 +1785,9 @@ function App() {
                                 <span className="mono muted">{l.user_id || '—'}</span>
                               )}
                             </td>
-                            <td>{devName}</td>
+                            <td><span className="cell-text">{devName}</span></td>
                             <td><Badge tone={auditActionTone(l.action)} dot>{formatActionLabel(l.action)}</Badge></td>
-                            <td>{l.details ?? '—'}</td>
+                            <td className="table-wrap-cell">{l.details ?? '—'}</td>
                           </tr>
                         );
                       })}
@@ -1750,7 +1866,13 @@ function App() {
             <div className="fields-grid">
               <label className="field">
                 <span className="field-label">Role</span>
-                <select className="select" name="role" disabled={busy} defaultValue={editing === 'new' ? 'employee' : editing.role}>
+                <select
+                  className="select"
+                  name="role"
+                  disabled={busy}
+                  defaultValue={editing === 'new' ? 'employee' : editing.role}
+                  onChange={event => setNewUserRole(event.target.value)}
+                >
                   <option value="employee">Employee</option>
                   <option value="manager">Team Manager</option>
                   <option value="admin">Admin</option>
@@ -1765,6 +1887,10 @@ function App() {
                 </select>
               </label>
             </div>
+
+            {editing === 'new' && newUserRole === 'employee' && (
+              <ShiftTimingField call={call} organizationId={attendanceOrganizationId} disabled={busy} />
+            )}
 
             <label className="checkbox-row text-[13px]">
               <input
@@ -1812,6 +1938,21 @@ function App() {
           </form>
         </Modal>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingRoute)}
+        title="Discard unsaved changes?"
+        description={`Your unsaved changes on ${pageTitle} will be lost.`}
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        onClose={() => setPendingRoute(null)}
+        onConfirm={() => {
+          if (!pendingRoute) return;
+          dirtyRef.current = false;
+          setPendingRoute(null);
+          navigate(pendingRoute);
+        }}
+      />
 
       {deletingUser && (
         <ConfirmDialog

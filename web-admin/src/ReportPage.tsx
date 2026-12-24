@@ -153,8 +153,8 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
             <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(names.get(row.user_id)!, row.local_date)}>
               {row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id}
             </button>
-          ) : (row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id)}</td>
-          {byDevice && <td>{row.device_name ?? row.device_id ?? '—'}</td>}
+          ) : <span className="cell-text">{row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id}</span>}</td>
+          {byDevice && <td><span className="cell-text">{row.device_name ?? row.device_id ?? '—'}</span></td>}
           <td className="num">{hours(row.monitored_seconds)}</td>
           <td className="num">{hours(row.idle_seconds ?? 0)}</td>
           <td className="num">{hours(row.manual_pause_seconds + (row.system_pause_seconds ?? 0))}</td>

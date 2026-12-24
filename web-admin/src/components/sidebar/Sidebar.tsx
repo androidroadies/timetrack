@@ -177,6 +177,7 @@ export function SidebarSubMenu({
     <div
       ref={containerRef}
       className="sidebar-submenu-wrapper"
+      data-submenu={item.id}
       onMouseEnter={() => {
         if (collapsed) {
           updatePopoverPosition();
@@ -430,6 +431,24 @@ export function Sidebar({
 }: SidebarProps) {
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(readExpandedGroups);
   const [tooltip, setTooltip] = useState<{ label: string; top: number } | null>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const toggledGroup = useRef<string | null>(null);
+
+  // Direct links and long menus can leave the current page's item outside the visible part of the menu.
+  // A submenu that was just opened can be outside it too, and then matters more than the current page.
+  useEffect(() => {
+    const nav = navRef.current;
+    const item = nav?.querySelector(toggledGroup.current ? `[data-submenu="${toggledGroup.current}"]` : '[aria-current=page]');
+    toggledGroup.current = null;
+    if (!nav || !item) return;
+    // Show the current page together with the rest of its submenu when there is room for all of it
+    const submenu = item.closest('[data-submenu]');
+    const target = submenu && submenu.clientHeight <= nav.clientHeight ? submenu : item;
+    const box = nav.getBoundingClientRect();
+    const { top, bottom } = target.getBoundingClientRect();
+    if (top < box.top) nav.scrollTop -= box.top - top + 8;
+    else if (bottom > box.bottom) nav.scrollTop += bottom - box.bottom + 8;
+  }, [activeRoute, expandedGroups, mobileOpen]);
 
   // Auto-expand parent submenu when a child route becomes active
   useEffect(() => {
@@ -448,6 +467,7 @@ export function Sidebar({
   }, [activeRoute, groups]);
 
   const handleToggleGroup = (groupId: string) => {
+    toggledGroup.current = groupId;
     setExpandedGroups((prev) => {
       const next = { ...prev, [groupId]: !prev[groupId] };
       saveExpandedGroups(next);
@@ -480,6 +500,7 @@ export function Sidebar({
         />
         {header}
         <nav
+          ref={navRef}
           className="sidebar-nav"
           aria-label="Primary navigation"
           onScroll={() => setTooltip(null)}

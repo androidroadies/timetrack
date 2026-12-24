@@ -1,4 +1,5 @@
 import { formatMinutes, formatTime12h, getLocalDateString } from '../../src/shared/attendanceUtils';
+import { formatActionLabel } from './audit';
 import type { BadgeTone } from './components/Badge';
 
 export { formatMinutes, formatTime12h, getLocalDateString };
@@ -186,6 +187,6 @@ export function getAttendanceStatusDisplay(
     case 'missing_checkout':
       return { label: 'Missing Check-Out', tone: 'danger' };
     default:
-      return { label: status.replace(/_/g, ' '), tone: 'neutral' };
+      return { label: formatActionLabel(status), tone: 'neutral' };
   }
 }

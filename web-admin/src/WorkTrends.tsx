@@ -295,7 +295,7 @@ export function WorkTrends({
         {[
           { label: 'Present', value: `${presentPct}%`, detail: `${presentCount} of ${totalUsers} employees`, pct: presentPct, icon: Users, tone: 'green' },
           { label: 'Late arrivals', value: `${latePct}%`, detail: `${lateCount} of ${presentCount} present`, pct: latePct, icon: Clock, tone: 'red' },
-          { label: 'Early outs', value: `${earlyOutPct}%`, detail: `${earlyOutCount} of ${presentCount} present`, pct: earlyOutPct, icon: LogOut, tone: 'amber' },
+          { label: 'Early departures', value: `${earlyOutPct}%`, detail: `${earlyOutCount} of ${presentCount} present`, pct: earlyOutPct, icon: LogOut, tone: 'amber' },
           { label: 'On time', value: `${onTimePct}%`, detail: `${onTimeCount} of ${presentCount} present`, pct: onTimePct, icon: CheckCircle2, tone: 'blue' },
         ].map(({ label, value, detail, pct, icon: Icon, tone }) => (
           <article className={`stat-card overview-metric overview-${tone}`} key={label}>
@@ -319,16 +319,16 @@ export function WorkTrends({
           <svg viewBox="0 0 460 170" preserveAspectRatio="xMidYMid meet" className="trend-svg" role="img" aria-label="Attendance trend chart">
             <defs>
               <linearGradient id="attFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#7c3aed" stopOpacity="0.28" />
-                <stop offset="100%" stopColor="#7c3aed" stopOpacity="0.02" />
+                <stop offset="0%" stopColor="var(--chart-active)" stopOpacity="0.28" />
+                <stop offset="100%" stopColor="var(--chart-active)" stopOpacity="0.02" />
               </linearGradient>
             </defs>
             <ChartGrid ticks={attendanceTicks} maxVal={maxAttendance} width={460} height={170} />
             <path d={buildAreaPath(attPresentCoords, 158)} fill="url(#attFill)" />
             <path d={buildSmoothPath(attTotalCoords)} fill="none" stroke="var(--text-muted)" strokeOpacity="0.55" strokeWidth="2" />
-            <path d={buildSmoothPath(attPresentCoords)} fill="none" stroke="#7c3aed" strokeWidth="2.5" />
+            <path d={buildSmoothPath(attPresentCoords)} fill="none" stroke="var(--chart-active)" strokeWidth="2.5" />
             {attPresentCoords.map((pt, i) => (
-              <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="#7c3aed">
+              <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="var(--chart-active)">
                 <title>{`${days[i]?.label}: ${days[i]?.presentUsers} present / ${days[i]?.totalUsers} total`}</title>
               </circle>
             ))}
@@ -338,7 +338,7 @@ export function WorkTrends({
           </div>
           <div className="trend-legend">
             <span><i style={{ background: 'var(--text-muted)' }} /> Total Users</span>
-            <span><i style={{ background: '#7c3aed' }} /> Present Users</span>
+            <span><i style={{ background: 'var(--chart-active)' }} /> Present Users</span>
           </div>
         </section>
 
@@ -349,22 +349,22 @@ export function WorkTrends({
           <div className="trend-kpis">
             <div>
               <span className="trend-kpi-label">Average Active Time / Day</span>
-              <strong className="trend-kpi-val" style={{ color: '#7c3aed' }}>{duration(avgActiveSec)}</strong>
+              <strong className="trend-kpi-val" style={{ color: 'var(--chart-active)' }}>{duration(avgActiveSec)}</strong>
               <span className="trend-kpi-sub">Across all users</span>
             </div>
             <div>
               <span className="trend-kpi-label">Average Productive Time / Day</span>
-              <strong className="trend-kpi-val" style={{ color: '#0d9488' }}>{duration(avgProductiveSec)}</strong>
+              <strong className="trend-kpi-val" style={{ color: 'var(--chart-productive)' }}>{duration(avgProductiveSec)}</strong>
               <span className="trend-kpi-sub">Across all users</span>
             </div>
           </div>
           <svg viewBox="0 0 460 170" preserveAspectRatio="xMidYMid meet" className="trend-svg" role="img" aria-label="Working time trend chart">
             <ChartGrid ticks={timeTicks} maxVal={maxTimeHours} width={460} height={170} formatTick={v => `${v}h`} />
-            <path d={buildSmoothPath(timeOnlineCoords)} fill="none" stroke="#a78bfa" strokeWidth="2" />
-            <path d={buildSmoothPath(timeActiveCoords)} fill="none" stroke="#7c3aed" strokeWidth="2.5" />
-            <path d={buildSmoothPath(timeProdCoords)} fill="none" stroke="#0d9488" strokeWidth="2.5" />
+            <path d={buildSmoothPath(timeOnlineCoords)} fill="none" stroke="var(--chart-online)" strokeWidth="2" />
+            <path d={buildSmoothPath(timeActiveCoords)} fill="none" stroke="var(--chart-active)" strokeWidth="2.5" />
+            <path d={buildSmoothPath(timeProdCoords)} fill="none" stroke="var(--chart-productive)" strokeWidth="2.5" />
             {timeActiveCoords.map((pt, i) => (
-              <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="#7c3aed">
+              <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="var(--chart-active)">
                 <title>{`${days[i]?.label}: Online ${duration(days[i]?.avgOnline ?? 0)}, Active ${duration(days[i]?.avgActive ?? 0)}, Productive ${duration(days[i]?.avgProductive ?? 0)}`}</title>
               </circle>
             ))}
@@ -373,9 +373,9 @@ export function WorkTrends({
             {days.map(d => <span key={d.label}>{d.label}</span>)}
           </div>
           <div className="trend-legend">
-            <span><i style={{ background: '#a78bfa' }} /> Average Online Time</span>
-            <span><i style={{ background: '#7c3aed' }} /> Average Active Time</span>
-            <span><i style={{ background: '#0d9488' }} /> Average Productive Time</span>
+            <span><i style={{ background: 'var(--chart-online)' }} /> Average Online Time</span>
+            <span><i style={{ background: 'var(--chart-active)' }} /> Average Active Time</span>
+            <span><i style={{ background: 'var(--chart-productive)' }} /> Average Productive Time</span>
           </div>
         </section>
       </div>
@@ -383,16 +383,16 @@ export function WorkTrends({
       <section className="panel overview-chart">
         <div className="panel-title">
           <h2>Wellness Trend</h2>
-          <p>Healthy, Overburdened (&gt;9h), and Underutilised (&lt;3h) users</p>
+          <p>Healthy, Overburdened (&gt;9h), and Underutilized (&lt;3h) users</p>
         </div>
         <svg viewBox="0 0 880 160" preserveAspectRatio="xMidYMid meet" className="trend-svg trend-svg-wide" role="img" aria-label="Wellness trend chart">
           <ChartGrid ticks={wellnessTicks} maxVal={maxWellness} width={880} height={160} />
-          <path d={buildSmoothPath(wellHealthyCoords)} fill="none" stroke="#0d9488" strokeWidth="2.5" />
-          <path d={buildSmoothPath(wellOverCoords)} fill="none" stroke="#f59e0b" strokeWidth="2" />
-          <path d={buildSmoothPath(wellUnderCoords)} fill="none" stroke="#f43f5e" strokeWidth="2" />
+          <path d={buildSmoothPath(wellHealthyCoords)} fill="none" stroke="var(--chart-productive)" strokeWidth="2.5" />
+          <path d={buildSmoothPath(wellOverCoords)} fill="none" stroke="var(--chart-warning)" strokeWidth="2" />
+          <path d={buildSmoothPath(wellUnderCoords)} fill="none" stroke="var(--chart-danger)" strokeWidth="2" />
           {wellHealthyCoords.map((pt, i) => (
-            <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="#0d9488">
-              <title>{`${days[i]?.label}: Healthy ${days[i]?.healthy}, Overburdened ${days[i]?.overburdened}, Underutilised ${days[i]?.underutilised}`}</title>
+            <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="var(--chart-productive)">
+              <title>{`${days[i]?.label}: Healthy ${days[i]?.healthy}, Overburdened ${days[i]?.overburdened}, Underutilized ${days[i]?.underutilised}`}</title>
             </circle>
           ))}
         </svg>
@@ -400,9 +400,9 @@ export function WorkTrends({
           {days.map(d => <span key={d.label}>{d.label}</span>)}
         </div>
         <div className="trend-legend">
-          <span><i style={{ background: '#0d9488' }} /> Healthy Users</span>
-          <span><i style={{ background: '#f59e0b' }} /> Overburdened Users</span>
-          <span><i style={{ background: '#f43f5e' }} /> Underutilised Users</span>
+          <span><i style={{ background: 'var(--chart-productive)' }} /> Healthy Users</span>
+          <span><i style={{ background: 'var(--chart-warning)' }} /> Overburdened Users</span>
+          <span><i style={{ background: 'var(--chart-danger)' }} /> Underutilized Users</span>
         </div>
       </section>
 
@@ -441,7 +441,7 @@ export function WorkTrends({
                       title={`${row.label} · ${HOURS[idx]}: ${count} active ${count === 1 ? 'user' : 'users'}`}
                       style={{
                         background: heatColor(count, heatmap.maxCount),
-                        color: count > 0 ? '#ffffff' : 'var(--text-muted)',
+                        color: count <= 0 ? 'var(--text-muted)' : count / heatmap.maxCount >= 0.75 ? '#ffffff' : '#0f172a',
                       }}
                     >
                       {count}

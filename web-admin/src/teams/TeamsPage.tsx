@@ -44,10 +44,12 @@ import {
   StatCard,
 } from '../components';
 import { formatTimestamp, getInitials } from '../formatters';
+import { ALERT_TYPE_META, AlertTypeIcon } from '../alerts/alertTypes';
 
 interface TeamsPageProps {
   users: User[];
   timezone?: string;
+  refreshKey?: number;
   call: <T>(action: string, body?: Record<string, unknown>) => Promise<T>;
   onSelectEmployee?: (user: User, date?: string) => void;
   onDataChanged?: () => void;
@@ -69,13 +71,6 @@ interface TeamDetailPayload {
   alertRules: AlertRule[];
   childTeams: Array<{ id: string; name: string; code: string | null; is_active: boolean; direct_member_count: number }>;
 }
-
-const ALERT_TYPE_LABELS: Record<string, string> = {
-  overtime_break: 'Overtime Break',
-  inactivity: 'Inactivity',
-  restricted_website: 'Restricted Website',
-  job_portal: 'Job Portal',
-};
 
 function buildTree(teams: TeamSummary[]): TeamTreeNode[] {
   const byId = new Map(teams.map((t) => [t.id, t]));
@@ -122,6 +117,7 @@ function collectSubtreeIds(teams: TeamSummary[], rootId: string): Set<string> {
 export function TeamsPage({
   users,
   timezone = 'Asia/Kolkata',
+  refreshKey = 0,
   call,
   onSelectEmployee,
   onDataChanged,
@@ -136,6 +132,7 @@ export function TeamsPage({
   const [canManageAllTeams, setCanManageAllTeams] = useState(true);
   const [loadingList, setLoadingList] = useState(true);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [modalError, setModalError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -204,6 +201,7 @@ export function TeamsPage({
         managers: Array<{ user_id: string; name: string; email: string; role: string }>;
       }>('list_teams');
       const nextTeams = res.teams ?? [];
+      setLoadFailed(false);
       setTeams(nextTeams);
       setUnassignedCount(res.unassignedCount ?? 0);
       setCanManageAllTeams(res.canManageAllTeams !== false);
@@ -218,6 +216,7 @@ export function TeamsPage({
         return nextTeams[0]?.id ?? (res.canManageAllTeams !== false ? 'unassigned' : '');
       });
     } catch (err) {
+      setLoadFailed(true);
       setError(err instanceof Error ? err.message : 'Failed to load teams');
     } finally {
       setLoadingList(false);
@@ -268,12 +267,12 @@ export function TeamsPage({
   }, [call]);
 
   useEffect(() => {
-    void loadTeams(false);
-  }, [loadTeams]);
+    void loadTeams(true);
+  }, [loadTeams, refreshKey]);
 
   useEffect(() => {
     if (selectedId) void loadDetail(selectedId);
-  }, [selectedId, loadDetail]);
+  }, [selectedId, loadDetail, refreshKey]);
 
   const tree = useMemo(() => buildTree(teams), [teams]);
   const selectedTeam = useMemo(
@@ -520,6 +519,7 @@ export function TeamsPage({
   }, [detail?.members, memberSearch]);
 
   const membersPagination = useTablePage(filteredMembers, selectedId, memberSearch);
+  const rulesPagination = useTablePage(detail?.alertRules ?? [], selectedId);
 
   const availableEmployeesForPicker = useMemo(() => {
     const existingIds = new Set((detail?.members ?? []).map((m) => m.user_id));
@@ -546,14 +546,14 @@ export function TeamsPage({
             <button
               type="button"
               className="btn btn-ghost btn-icon"
-              style={{ width: 22, height: 22, padding: 0 }}
+              style={{ width: 24, height: 24, minHeight: 24, minWidth: 24, padding: 0 }}
               aria-label={isExpanded ? `Collapse ${node.team.name}` : `Expand ${node.team.name}`}
               onClick={() => setCollapsedIds((prev) => ({ ...prev, [node.team.id]: !prev[node.team.id] }))}
             >
               {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
           ) : (
-            <span style={{ width: 22, display: 'inline-block' }} />
+            <span style={{ width: 24, display: 'inline-block' }} />
           )}
           <button
             type="button"
@@ -604,7 +604,7 @@ export function TeamsPage({
       )}
 
       <section className="panel">
-        <div className="gallery-layout" style={{ alignItems: 'start' }}>
+        <div className="gallery-layout">
           {/* LEFT PANEL: Hierarchical Team Tree */}
           <aside className="gallery-users-sidebar" style={{ minWidth: 280 }} aria-label="Organization teams">
             <div className="gallery-users-header">
@@ -656,6 +656,11 @@ export function TeamsPage({
             <div className="gallery-users-list flex flex-col gap-[3px] p-[8px]" style={{ maxHeight: 560, overflowY: 'auto' }}>
               {loadingList && teams.length === 0 ? (
                 <LoadingState message="Loading teams…" />
+              ) : loadFailed && teams.length === 0 ? (
+                <EmptyState
+                  title="Teams could not be loaded"
+                  action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadTeams(true)}>Try again</button>}
+                />
               ) : teams.length === 0 ? (
                 <div className="muted px-[8px] py-[16px] text-center text-[13px]">
                   No teams yet.{canManageAllTeams ? ' Click "Add Team" to create your first team.' : ''}
@@ -884,7 +889,7 @@ export function TeamsPage({
                               onClick={() => setSelectedId(child.id)}
                             >
                               <div className="min-w-0">
-                                <div className="truncate font-medium">{child.name}</div>
+                                <div className="truncate font-medium" title={child.name}>{child.name}</div>
                                 {child.code && <div className="muted text-[11px]">{child.code}</div>}
                               </div>
                               <div className="flex items-center gap-[6px]">
@@ -1209,7 +1214,7 @@ export function TeamsPage({
                       <EmptyState
                         icon={<Bell size={24} />}
                         title="No alert rules assigned"
-                        description="Configure team-specific or organization-wide alert rules from the Alerts → Alert Rules tab."
+                        description="Configure team-specific or organization-wide alert rules in Settings → Alert Rules."
                         action={
                           onOpenAlertRules ? (
                             <button type="button" className="btn btn-primary btn-sm" onClick={onOpenAlertRules}>
@@ -1219,7 +1224,7 @@ export function TeamsPage({
                         }
                       />
                     ) : (
-                      <div className="table-wrap">
+                      <TableFrame label="Applicable alert rules" pagination={rulesPagination}>
                         <table>
                           <thead>
                             <tr>
@@ -1231,14 +1236,17 @@ export function TeamsPage({
                             </tr>
                           </thead>
                           <tbody>
-                            {detail.alertRules.map((rule) => (
+                            {rulesPagination.items.map((rule) => (
                               <tr key={rule.id}>
-                                <td>
+                                <td className="table-wrap-cell">
                                   <strong>{rule.name}</strong>
                                   {rule.description && <div className="muted text-[12px]">{rule.description}</div>}
                                 </td>
                                 <td>
-                                  <Badge tone="accent">{ALERT_TYPE_LABELS[rule.rule_type] ?? rule.rule_type}</Badge>
+                                  <Badge tone={ALERT_TYPE_META[rule.rule_type].tone}>
+                                    <AlertTypeIcon type={rule.rule_type} />
+                                    {ALERT_TYPE_META[rule.rule_type].label}
+                                  </Badge>
                                 </td>
                                 <td>
                                   {rule.assignment_source === 'direct' ? (
@@ -1261,7 +1269,7 @@ export function TeamsPage({
                             ))}
                           </tbody>
                         </table>
-                      </div>
+                      </TableFrame>
                     )}
                   </div>
                 )}

@@ -242,6 +242,7 @@ export class ActivityStore {
     reason?: string,
     now = new Date(),
     pauseReason?: string,
+    breakTypeId?: string,
   ): Promise<DailyActivityRecord> {
     const rec = await this.loadOrCreateToday(userId, timeZone, now);
     this.closeOpenSegmentSync(rec, now);
@@ -253,6 +254,7 @@ export class ActivityStore {
       duration_seconds: 0,
       ...(reason ? { reason } : {}),
       ...(pauseReason ? { pause_reason: pauseReason } : {}),
+      ...(breakTypeId ? { break_type_id: breakTypeId } : {}),
     });
     const totals = recalculateActivityTotals(rec, now.getTime());
     Object.assign(rec, totals, { updated_at: now.toISOString() });

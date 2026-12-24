@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Download } from 'lucide-react';
 import type { Dashboard } from './api';
 import { Badge } from './components';
+import { useReportDirty } from './hooks/useReportDirty';
 import { macWebsiteBlockProfile } from './macWebsiteBlockProfile';
 
 const WEEK_DAYS = [
@@ -22,6 +23,7 @@ interface SettingsPageProps {
   call: <T>(action: string, payload?: Record<string, unknown>) => Promise<T>;
   onSaved: () => Promise<void>;
   onNavigateWorkSchedule: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function SettingsPage({
@@ -32,12 +34,10 @@ export function SettingsPage({
   call,
   onSaved,
   onNavigateWorkSchedule,
+  onDirtyChange,
 }: SettingsPageProps) {
   const [settingsDirty, setSettingsDirty] = useState(false);
-
-  useEffect(() => {
-    setSettingsDirty(false);
-  }, [settings.organization_id]);
+  useReportDirty(settingsDirty, onDirtyChange);
 
   async function saveSettings(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -85,7 +85,6 @@ export function SettingsPage({
 
   return (
     <form
-      key={settings.organization_id}
       onSubmit={saveSettings}
       onChange={() => setSettingsDirty(true)}
       onReset={() => setSettingsDirty(false)}

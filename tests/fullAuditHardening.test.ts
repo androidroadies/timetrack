@@ -624,13 +624,29 @@ describe('Full Audit Hardening Regression Suite', () => {
     expect(mgrRoutes.has('Teams')).toBe(true);
     expect(mgrRoutes.has('Alerts')).toBe(true);
     expect(mgrRoutes.has('Reports/Working Hours')).toBe(true);
-    expect(mgrRoutes.has('Settings')).toBe(false);
+    expect(mgrRoutes.has('Settings/Alert Rules')).toBe(true);
+    expect(mgrRoutes.has('Settings/Monitoring')).toBe(false);
+    expect(mgrRoutes.has('Settings/Breaks')).toBe(false);
+    expect(mgrRoutes.has('Settings/Leave Types')).toBe(false);
+    expect(mgrRoutes.has('Audit log')).toBe(true);
+    expect(mgrRoutes.has('Attendance Settings')).toBe(false);
+    expect(mgrRoutes.has('Chat Settings')).toBe(false);
     expect(mgrRoutes.has('Attendance')).toBe(false);
     expect(mgrRoutes.has('Work Schedule')).toBe(false);
     expect(mgrRoutes.has('Breaks')).toBe(false);
     expect(mgrRoutes.has('Leaves')).toBe(false);
     expect(mgrRoutes.has('Chat Overview')).toBe(false);
     expect(mgrRoutes.has('Reports/Daily Attendance')).toBe(false);
+
+    // The Communication section is hidden for everyone, Chat Settings stays available to admins
+    const adminRoutes = new Set(
+      filterNavGroups(ADMIN_NAV_GROUPS, { role: 'admin', isSuperAdmin: false, hasOrganization: true })
+        .flatMap(g => g.items.flatMap(i => [i.id, ...(i.children?.map(c => c.id) ?? [])])),
+    );
+    expect(adminRoutes.has('Chat Settings')).toBe(true);
+    expect(adminRoutes.has('Chat Overview')).toBe(false);
+    expect(adminRoutes.has('Groups')).toBe(false);
+    expect(adminRoutes.has('Shared Files')).toBe(false);
   });
 
   it('verifies PostgreSQL hardening migration is non-destructive and includes required security & index DDL', () => {

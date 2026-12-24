@@ -1,3 +1,5 @@
+import type { BreakTypeOption } from './supabaseDesktop';
+
 export type UserRole = 'admin' | 'employee';
 
 export type MonitoringStatus =
@@ -74,6 +76,7 @@ export interface TimeSegment {
   reason?: string;
   checkout_reason?: string;
   pause_reason?: string;
+  break_type_id?: string;
 }
 
 export interface AppUsageEntry {
@@ -200,6 +203,7 @@ export interface MonitorRuntimeState {
   macScreenPermission: ScreenPermissionStatus;
   consentRequired: boolean;
   outsideWorkingHours: boolean;
+  breakTypes?: BreakTypeOption[];
 }
 
 export interface OfflineQueueItem {

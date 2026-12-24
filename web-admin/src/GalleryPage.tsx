@@ -471,7 +471,7 @@ export function GalleryPage({
                   ? galleryShotFilter === 'all'
                     ? 'No uploaded screenshots were found for the selected employee and date.'
                     : 'Try switching back to All Screenshots.'
-                  : 'Choose an employee above to view their captured screenshots and daily activity timeline.'
+                  : 'Choose an employee from the list to view their captured screenshots and daily activity timeline.'
               }
             />
           )}

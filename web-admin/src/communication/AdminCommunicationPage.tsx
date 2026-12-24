@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FolderOpen, MessageSquare, MessagesSquare, PhoneCall, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
 import type { ChatOrgSettings } from '../../../src/shared/chat';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
+import { useReportDirty } from '../hooks/useReportDirty';
 import { api } from '../api';
 import {
   AlertBanner,
@@ -104,11 +105,15 @@ export function AdminCommunicationPage({
   token,
   organizationId,
   timezone = 'Asia/Kolkata',
+  refreshKey,
+  onDirtyChange,
 }: {
   section: CommunicationSection;
   token: string;
   organizationId?: string | null;
   timezone?: string;
+  refreshKey?: number;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [data, setData] = useState<AdminChatOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -154,7 +159,7 @@ export function AdminCommunicationPage({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   const filteredEmployees = useMemo(() => {
     const list = data?.employees ?? [];
@@ -212,6 +217,8 @@ export function AdminCommunicationPage({
       allowedTypesText !== currentAllowed
     );
   }, [data?.settings, draftSettings, allowedTypesText]);
+
+  useReportDirty(section === 'settings' && settingsDirty, onDirtyChange);
 
   async function saveSettings() {
     if (!draftSettings || saving) return;
@@ -314,7 +321,7 @@ export function AdminCommunicationPage({
     section === 'overview'
       ? 'Chat Overview'
       : section === 'groups'
-        ? 'Organisation Groups'
+        ? 'Organization Groups'
         : section === 'files'
           ? 'Shared Files'
           : 'Chat Settings';
@@ -323,7 +330,7 @@ export function AdminCommunicationPage({
     <div className="space-y-4">
       <PanelHeader
         title={`Communication — ${title}`}
-        subtitle="Organisation-isolated messaging and file sharing controls. Private employee direct messages are never exposed to administrators; all policy and moderation actions are logged."
+        subtitle="Organization-isolated messaging and file sharing controls. Private employee direct messages are never exposed to administrators; all policy and moderation actions are logged."
       />
 
       {error && (
@@ -493,7 +500,7 @@ export function AdminCommunicationPage({
                       <tbody>
                         {reportPage.items.map((r) => (
                           <tr key={r.id}>
-                            <td>{r.reported_by}</td>
+                            <td><span className="cell-text">{r.reported_by}</span></td>
                             <td className="table-wrap-cell">{r.reason}</td>
                             <td className="capitalize">
                               <Badge tone={reportTone(r.status)} dot>{r.status.replace(/_/g, ' ')}</Badge>
@@ -546,7 +553,7 @@ export function AdminCommunicationPage({
                         {auditPage.items.map((ev) => (
                           <tr key={ev.id}>
                             <td className="tabular">{formatTimestamp(ev.created_at, timezone)}</td>
-                            <td>{ev.actor_email ?? '—'}</td>
+                            <td><span className="cell-text">{ev.actor_email ?? '—'}</span></td>
                             <td><Badge tone="neutral">{ev.action.replace(/_/g, ' ')}</Badge></td>
                             <td className="mono">{ev.target_type}: {ev.target_id}</td>
                           </tr>
@@ -580,11 +587,11 @@ export function AdminCommunicationPage({
                   description={
                     data.groups.length
                       ? 'Try clearing your search filter.'
-                      : 'Groups created by team members in this organisation will appear here.'
+                      : 'Groups created by team members in this organization will appear here.'
                   }
                 />
               ) : (
-                <TableFrame label="Organisation groups" pagination={groupPage}>
+                <TableFrame label="Organization groups" pagination={groupPage}>
                   <table>
                     <thead>
                       <tr>
@@ -605,7 +612,7 @@ export function AdminCommunicationPage({
                             </div>
                           </td>
                           <td className="num">{g.member_count}</td>
-                          <td>{g.created_by ?? '—'}</td>
+                          <td><span className="cell-text">{g.created_by ?? '—'}</span></td>
                           <td>
                             <Badge tone={g.archived_at ? 'neutral' : 'positive'} dot>
                               {g.archived_at ? 'Archived' : 'Active'}
@@ -661,7 +668,7 @@ export function AdminCommunicationPage({
                   description={
                     data.sharedFiles.length
                       ? 'Try adjusting your search query.'
-                      : 'Attachments shared in organisation conversations will appear here.'
+                      : 'Attachments shared in organization conversations will appear here.'
                   }
                 />
               ) : (
@@ -679,10 +686,10 @@ export function AdminCommunicationPage({
                     <tbody>
                       {filePage.items.map((f) => (
                         <tr key={f.id}>
-                          <td className="font-medium">{f.file_name}</td>
+                          <td className="font-medium"><span className="cell-text">{f.file_name}</span></td>
                           <td><Badge tone="neutral">{f.file_ext.toUpperCase()}</Badge></td>
                           <td className="num">{formatBytes(f.file_size)}</td>
-                          <td>{f.uploader_name}</td>
+                          <td><span className="cell-text">{f.uploader_name}</span></td>
                           <td className="tabular">{formatTimestamp(f.created_at, timezone)}</td>
                         </tr>
                       ))}
@@ -709,7 +716,7 @@ export function AdminCommunicationPage({
 
               <div className="space-y-2">
                 <label className="checkbox-row justify-between">
-                  <span>Enable organisation internal chat</span>
+                  <span>Enable organization internal chat</span>
                   <input
                     type="checkbox"
                     checked={draftSettings.chat_enabled}

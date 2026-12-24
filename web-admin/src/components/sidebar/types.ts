@@ -24,9 +24,13 @@ export type AdminRoute =
   | 'Chat Overview'
   | 'Groups'
   | 'Shared Files'
-  | 'Chat Settings'
+  | 'Settings'
+  | 'Settings/Monitoring'
+  | 'Settings/Breaks'
+  | 'Settings/Leave Types'
+  | 'Settings/Alert Rules'
   | 'Attendance Settings'
-  | 'Settings';
+  | 'Chat Settings';
 
 export type UserRole = 'super_admin' | 'admin' | 'manager' | 'employee' | string;
 

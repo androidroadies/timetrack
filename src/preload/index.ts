@@ -105,7 +105,8 @@ const supabaseDesktop: SupabaseDesktopApi = {
   state: () => ipcRenderer.invoke('supabase:state'),
   login: (email, password) => ipcRenderer.invoke('supabase:login', email, password),
   logout: () => ipcRenderer.invoke('supabase:logout'),
-  control: (action, consent, reason) => ipcRenderer.invoke('supabase:control', action, consent, reason),
+  control: (action, consent, reason, breakTypeId) =>
+    ipcRenderer.invoke('supabase:control', action, consent, reason, breakTypeId),
   openScreenPermission: () => ipcRenderer.invoke('supabase:screen-permission'),
   applyBrowserPolicyAsAdmin: () => ipcRenderer.invoke('supabase:browser-policy-apply'),
   getUpdateState: () => ipcRenderer.invoke('supabase:update-state'),

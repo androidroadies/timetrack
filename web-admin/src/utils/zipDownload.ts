@@ -1,12 +1,12 @@
 const GALLERY_AVATAR_COLORS = [
   '#e11d48',
-  '#d97706',
-  '#059669',
-  '#0284c7',
+  '#b45309',
+  '#047857',
+  '#0369a1',
   '#4f46e5',
   '#7c3aed',
-  '#0d9488',
-  '#ea580c',
+  '#0f766e',
+  '#c2410c',
 ];
 
 export function getGalleryAvatarColor(seed: string): string {
@@ -14,7 +14,7 @@ export function getGalleryAvatarColor(seed: string): string {
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) | 0;
   }
-  return GALLERY_AVATAR_COLORS[Math.abs(hash) % GALLERY_AVATAR_COLORS.length] ?? '#0284c7';
+  return GALLERY_AVATAR_COLORS[Math.abs(hash) % GALLERY_AVATAR_COLORS.length] ?? '#0369a1';
 }
 
 const CRC32_TABLE = (() => {

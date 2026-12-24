@@ -40,11 +40,16 @@ interface DailySummary {
   missing_checkouts: number;
 }
 
+type ReportView = 'daily' | 'monthly' | 'checkin' | 'overtime';
+
 interface Props {
   token: string;
   organizationId?: string | null;
   timezone: string;
-  initialView?: 'daily' | 'monthly' | 'checkin' | 'overtime';
+  /** Controlled by the route on report pages; the Attendance page keeps its own view. */
+  view?: ReportView;
+  onViewChange?: (view: ReportView) => void;
+  refreshKey?: number;
   employees?: User[];
   onSelectEmployee?: (user: User, date?: string) => void;
 }
@@ -71,11 +76,11 @@ const MONTHLY_STATUS = {
 const MONTHLY_STATUS_CLASS: Record<keyof typeof MONTHLY_STATUS, string> = {
   P: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
   A: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
-  HD: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  HD: 'bg-amber-500/15 text-amber-800 dark:text-amber-300',
   L: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
   WO: 'bg-slate-500/10 text-slate-600 dark:text-slate-400',
   H: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
-  MC: 'bg-orange-500/15 text-orange-700 dark:text-orange-300',
+  MC: 'bg-orange-500/15 text-orange-800 dark:text-orange-300',
   '—': 'text-slate-400 dark:text-slate-500',
 };
 const RECORD_STATUS: Partial<Record<string, keyof typeof MONTHLY_STATUS>> = {
@@ -83,10 +88,11 @@ const RECORD_STATUS: Partial<Record<string, keyof typeof MONTHLY_STATUS>> = {
 };
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
-export function AttendanceReportsPage({ token, organizationId, timezone, initialView = 'daily', employees = [], onSelectEmployee }: Props) {
+export function AttendanceReportsPage({ token, organizationId, timezone, view: routeView, onViewChange, refreshKey, employees = [], onSelectEmployee }: Props) {
   const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
   const today = getLocalDateString(new Date(), timezone);
-  const [view, setView] = useState<NonNullable<Props['initialView']>>(initialView);
+  const [localView, setLocalView] = useState<ReportView>('daily');
+  const view = routeView ?? localView;
   const [date, setDate] = useState(today);
   const [year, setYear] = useState(today.slice(0, 4));
   const [month, setMonth] = useState(today.slice(5, 7));
@@ -143,7 +149,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
     }
     void load();
     return () => { active = false; };
-  }, [monthly, dayOrPeriod, refresh, token, organizationId]);
+  }, [monthly, dayOrPeriod, refresh, refreshKey, token, organizationId]);
 
   const filteredDaily = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -233,6 +239,15 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
     }
   }
 
+  function statusOf(r: DailyRow) {
+    return getAttendanceStatusDisplay(r.status, {
+      onBreak: r.on_break,
+      checkedIn: Boolean(r.check_in_at),
+      checkedOut: Boolean(r.check_out_at),
+      isToday: date === today,
+    });
+  }
+
   function handleExport(type: 'csv' | 'excel') {
     const headers = ['Employee', 'Department', 'Shift', 'Check-In', 'Check-Out', 'Gross', 'Break', 'Net', 'Late', 'Overtime', 'Status'];
     const rows = filteredDaily.map(r => [
@@ -246,7 +261,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
       formatMinutes(r.net_minutes),
       r.is_late ? formatMinutes(r.late_minutes) : '0h 00m',
       formatMinutes(r.overtime_minutes),
-      r.status,
+      statusOf(r).label,
     ]);
     if (type === 'csv') exportToCsv(`daily-attendance-${date}.csv`, headers, rows);
     else exportToExcel(`daily-attendance-${date}.xls`, `Daily Attendance Report (${date})`, headers, rows);
@@ -278,7 +293,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               { value: 'overtime', label: 'Overtime Report' },
             ]}
             value={view}
-            onChange={next => { setView(next); setSuccess(''); }}
+            onChange={next => { (onViewChange ?? setLocalView)(next); setSuccess(''); }}
           />
         }
       />
@@ -289,7 +304,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
       {view !== 'monthly' && (
         <>
           {dailySummary && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               <StatCard label="Total Employees" value={dailySummary.total_employees.toLocaleString()} />
               <StatCard label="Present" value={dailySummary.present.toLocaleString()} />
               <StatCard label="Absent" value={dailySummary.absent.toLocaleString()} />
@@ -302,9 +317,10 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
             </div>
           )}
 
+          <p className="print-only">Attendance for {date} · {timezone}</p>
           <div className="toolbar">
             <input aria-label="Attendance date" type="date" value={date} onChange={e => setDate(e.target.value)} className="input toolbar-select" />
-            <SearchInput value={search} onChange={setSearch} placeholder="Search employee..." />
+            <SearchInput value={search} onChange={setSearch} placeholder="Search employee..." className="toolbar-grow" />
             <select aria-label="Attendance status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="select toolbar-select">
               <option value="">All Statuses</option>
               <option value="present">Present</option>
@@ -346,12 +362,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               </thead>
               <tbody>
                 {dailyPage.items.map(r => {
-                  const statusInfo = getAttendanceStatusDisplay(r.status, {
-                    onBreak: r.on_break,
-                    checkedIn: Boolean(r.check_in_at),
-                    checkedOut: Boolean(r.check_out_at),
-                    isToday: date === today,
-                  });
+                  const statusInfo = statusOf(r);
                   return (
                   <tr key={r.user_id}>
                     <td className="font-medium">
@@ -360,14 +371,13 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                         return emp && onSelectEmployee ? (
                           <button
                             type="button"
-                            className="emp-link-btn user-cell-name block max-w-[140px] truncate"
-                            title={r.name}
+                            className="emp-link-btn user-cell-name"
                             onClick={() => onSelectEmployee(emp, date)}
                           >
                             {r.name}
                           </button>
                         ) : (
-                          <span className="block max-w-[140px] truncate" title={r.name}>{r.name}</span>
+                          <span className="cell-text user-cell-name">{r.name}</span>
                         );
                       })()}
                     </td>
@@ -379,9 +389,9 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                     <td className="num">{formatMinutes(r.total_break_minutes)}</td>
                     <td className="num font-medium">{formatMinutes(r.net_minutes)}</td>
                     <td>
-                      <div className="inline-flex items-center gap-[4px]">
-                        {r.is_late && <Badge tone="warning" title={`Late Arrival (${formatMinutes(r.late_minutes)})`}>Late {r.late_minutes}m</Badge>}
-                        {r.is_early_departure && <Badge tone="warning" title={`Early Departure (${formatMinutes(r.early_departure_minutes)})`}>Early {r.early_departure_minutes}m</Badge>}
+                      <div className="flex flex-wrap items-center gap-[4px]">
+                        {r.is_late && <Badge tone="warning" title={`Late Arrival (${formatMinutes(r.late_minutes)})`}>Late {formatMinutes(r.late_minutes)}</Badge>}
+                        {r.is_early_departure && <Badge tone="warning" title={`Early Departure (${formatMinutes(r.early_departure_minutes)})`}>Early {formatMinutes(r.early_departure_minutes)}</Badge>}
                         {!r.is_late && !r.is_early_departure && '—'}
                       </div>
                     </td>
@@ -417,6 +427,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
 
       {monthly && (
         <div className="space-y-3">
+          <p className="print-only">Attendance for {period} · {timezone}</p>
           <div className="toolbar">
             <select aria-label="Attendance month" value={month} onChange={e => setMonth(e.target.value)} className="select toolbar-select">
               {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
@@ -437,6 +448,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               onChange={setMonthlySearch}
               placeholder="Filter employees..."
               ariaLabel="Filter monthly attendance employees"
+              className="toolbar-grow"
             />
             <div className="ml-auto flex flex-wrap gap-2">
               <button type="button" disabled={!calendar || filteredMonthlyEmployees.length === 0} onClick={() => handleMonthlyExport('csv')} className="btn btn-secondary btn-sm"><Download size={13} /> CSV</button>

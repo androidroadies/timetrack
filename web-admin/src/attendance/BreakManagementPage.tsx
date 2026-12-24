@@ -4,6 +4,7 @@ import { api, type User } from '../api';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
 import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, PanelHeader, SearchInput, SegmentedControl, StatCard } from '../components';
 import { formatElapsedTimer, formatMinutes, formatTime12h, getLocalDateString } from '../formatters';
+import { useReportDirty } from '../hooks/useReportDirty';
 import { exportToCsv, exportToExcel, printReport } from './exportUtils';
 
 interface BreakType {
@@ -31,7 +32,10 @@ interface Props {
   token: string;
   organizationId?: string | null;
   timezone?: string;
+  /** 'settings' is a page of its own in the Settings menu. The other two are tabs of the break reports. */
   initialTab?: 'settings' | 'daily' | 'monthly';
+  onDirtyChange?: (dirty: boolean) => void;
+  refreshKey?: number;
   employees?: User[];
   onSelectEmployee?: (user: User, date?: string) => void;
 }
@@ -63,6 +67,8 @@ export function BreakManagementPage({
   organizationId,
   timezone = 'Asia/Kolkata',
   initialTab = 'daily',
+  onDirtyChange,
+  refreshKey,
   employees = [],
   onSelectEmployee,
 }: Props) {
@@ -78,6 +84,7 @@ export function BreakManagementPage({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [success, setSuccess] = useState('');
   // Break type form (add or edit)
   const [editingBreakType, setEditingBreakType] = useState<BreakType | null>(null);
@@ -89,9 +96,15 @@ export function BreakManagementPage({
   const minutesInputRef = useRef<HTMLInputElement | null>(null);
   const loadReqRef = useRef(0);
 
+  const isDirty = tab === 'settings' && (editingBreakType
+    ? btName !== editingBreakType.name || btPaid !== editingBreakType.is_paid || btMax !== String(editingBreakType.max_duration_minutes)
+    : btName !== '' || btPaid || btMax !== '30');
+  useReportDirty(isDirty, onDirtyChange);
+
   async function load() {
     const reqId = ++loadReqRef.current;
     setLoading(true);
+    setLoadFailed(false);
     setError('');
     try {
       if (tab === 'settings') {
@@ -109,6 +122,8 @@ export function BreakManagementPage({
       }
     } catch (e) {
       if (reqId !== loadReqRef.current) return;
+      setLoadFailed(true);
+      setSessions([]);
       setError(e instanceof Error ? e.message : 'Failed to load break data');
     } finally {
       if (reqId === loadReqRef.current) setLoading(false);
@@ -117,7 +132,7 @@ export function BreakManagementPage({
 
   useEffect(() => {
     void load();
-  }, [tab, date, year, month, token, organizationId]);
+  }, [tab, date, year, month, token, organizationId, refreshKey]);
 
   useEffect(() => {
     setEditingBreakType(null);
@@ -241,23 +256,27 @@ export function BreakManagementPage({
     ]);
   }
 
+  const failedState = (<EmptyState
+    title="Break data could not be loaded"
+    action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()}>Try again</button>}
+  />);
+
   return (
     <div className="space-y-4">
       <PanelHeader
-        title="Break Management"
-        subtitle="Configure paid/unpaid break types and review daily or monthly break reports."
-        actions={
+        title={tab === 'settings' ? 'Break Types' : 'Break Management'}
+        subtitle={tab === 'settings' ? 'Configure paid and unpaid break types and how long each may last.' : 'Review daily or monthly break reports.'}
+        actions={tab !== 'settings' && (
           <SegmentedControl
             ariaLabel="Break report view"
             options={[
               { value: 'daily', label: 'Daily Report' },
               { value: 'monthly', label: 'Monthly Report' },
-              { value: 'settings', label: 'Break Settings' },
             ]}
             value={tab}
             onChange={setTab}
           />
-        }
+        )}
       />
 
       {error && <AlertBanner tone="error" onDismiss={() => setError('')}>{error}</AlertBanner>}
@@ -320,7 +339,7 @@ export function BreakManagementPage({
 
           {loading ? (
             <LoadingState message="Loading break types…" />
-          ) : breakTypes.length === 0 ? (
+          ) : loadFailed && breakTypes.length === 0 ? failedState : breakTypes.length === 0 ? (
             <EmptyState icon={<Coffee size={22} />} title="No break types configured" description="Add a break type above to define paid or unpaid allowances." />
           ) : (
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
@@ -369,6 +388,7 @@ export function BreakManagementPage({
 
       {(tab === 'daily' || tab === 'monthly') && (
         <div className="space-y-4">
+          <p className="print-only">Breaks for {tab === 'daily' ? date : `${year}-${String(month).padStart(2, '0')}`} · {timezone}</p>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <StatCard label="Total Breaks" value={filteredSessions.length} />
             <StatCard label="Total Break Time" value={formatMinutes(totalMins)} />
@@ -397,7 +417,7 @@ export function BreakManagementPage({
                 />
               </>
             )}
-            <SearchInput value={search} onChange={setSearch} placeholder="Search employee or break…" />
+            <SearchInput value={search} onChange={setSearch} placeholder="Search employee or break…" className="toolbar-grow" />
             <div className="ml-auto flex flex-wrap gap-2">
               <button
                 type="button"
@@ -436,7 +456,7 @@ export function BreakManagementPage({
 
           {loading ? (
             <LoadingState message="Loading break report…" />
-          ) : !error && filteredSessions.length === 0 ? (
+          ) : loadFailed ? failedState : filteredSessions.length === 0 ? (
             <EmptyState title="No break sessions for this period" />
           ) : (
             <TableFrame label="Break sessions" pagination={pagination}>
@@ -470,7 +490,7 @@ export function BreakManagementPage({
                                 {s.user?.name || s.user_id}
                               </button>
                             ) : (
-                              s.user?.name || s.user_id
+                              <span className="cell-text">{s.user?.name || s.user_id}</span>
                             );
                           })()}
                         </td>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDirectPairKey,
+  isDesktopChatEnabled,
   isSameOrganization,
   sanitizeChatText,
   validateChatAttachment,
@@ -12,6 +13,14 @@ describe('Organisation-level chat isolation & security', () => {
     expect(isSameOrganization('org_A', 'org_B')).toBe(false);
     expect(isSameOrganization('org_A', null)).toBe(false);
     expect(isSameOrganization(undefined, 'org_B')).toBe(false);
+  });
+
+  it('hides desktop chat unless both organisation policy and employee permissions allow it', () => {
+    expect(isDesktopChatEnabled(null, null)).toBe(false);
+    expect(isDesktopChatEnabled({ chat_enabled: false }, { chat_enabled: true })).toBe(false);
+    expect(isDesktopChatEnabled({ chat_enabled: true }, { chat_enabled: false })).toBe(false);
+    expect(isDesktopChatEnabled({ chat_enabled: true }, { chat_enabled: true })).toBe(true);
+    expect(isDesktopChatEnabled({ chat_enabled: true }, null)).toBe(true);
   });
 
   it('builds deterministic direct-message pair keys regardless of argument order', () => {

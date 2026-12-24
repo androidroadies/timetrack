@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebounce } from '../hooks/useDebounce';
 import {
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   Bell,
-  Briefcase,
-  Clock,
-  Coffee,
   Copy,
   Eye,
-  Globe,
   Pencil,
   Plus,
   Power,
-  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import type { AlertRule, AlertRuleType, TeamSummary, User } from '../api';
@@ -20,7 +17,6 @@ import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
 import {
   AlertBanner,
   Badge,
-  type BadgeTone,
   ConfirmDialog,
   EmptyState,
   LoadingState,
@@ -29,34 +25,23 @@ import {
 } from '../components';
 import { formatTimestamp } from '../formatters';
 import { AlertRuleFormModal } from './AlertRuleFormModal';
+import { ALERT_TYPE_META, AlertTypeIcon } from './alertTypes';
 
 interface AlertRulesTabProps {
   teams: TeamSummary[];
   users: User[];
   timezone: string;
+  refreshKey?: number;
   call: <T>(action: string, body?: Record<string, unknown>) => Promise<T>;
 }
 
-const RULE_TYPE_META: Record<AlertRuleType, { label: string; tone: BadgeTone }> = {
-  overtime_break: { label: 'Overtime Break', tone: 'warning' },
-  inactivity: { label: 'Inactivity', tone: 'danger' },
-  restricted_website: { label: 'Restricted Website', tone: 'accent' },
-  job_portal: { label: 'Job Portal', tone: 'neutral' },
-};
-
-function RuleTypeIcon({ type }: { type: AlertRuleType }) {
-  if (type === 'overtime_break') return <Coffee size={12} aria-hidden="true" />;
-  if (type === 'inactivity') return <Clock size={12} aria-hidden="true" />;
-  if (type === 'job_portal') return <Briefcase size={12} aria-hidden="true" />;
-  return <Globe size={12} aria-hidden="true" />;
-}
-
-export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabProps) {
+export function AlertRulesTab({ teams, users, timezone, refreshKey, call }: AlertRulesTabProps) {
   const [rules, setRules] = useState<AlertRule[]>([]);
   const [canManageOrgWide, setCanManageOrgWide] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -95,10 +80,12 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
         paginate: false,
       });
       if (reqId !== rulesReqRef.current) return;
+      setLoadFailed(false);
       setRules(res.rules ?? []);
       setCanManageOrgWide(res.canManageOrgWideRules !== false);
     } catch (err) {
       if (reqId !== rulesReqRef.current) return;
+      setLoadFailed(true);
       setError(err instanceof Error ? err.message : 'Failed to load alert rules');
     } finally {
       if (reqId === rulesReqRef.current) setLoading(false);
@@ -107,7 +94,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
 
   useEffect(() => {
     void loadRules();
-  }, [loadRules]);
+  }, [loadRules, refreshKey]);
 
   const pagination = useTablePage(rules, debouncedSearch, typeFilter, teamFilter, statusFilter, sortBy, sortDir);
 
@@ -118,6 +105,11 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
       setSortDir(col === 'updated_at' ? 'desc' : 'asc');
     }
   };
+
+  function sortIcon(col: typeof sortBy) {
+    const Icon = sortBy !== col ? ArrowUpDown : sortDir === 'asc' ? ArrowUp : ArrowDown;
+    return <Icon size={12} aria-hidden="true" />;
+  }
 
   async function handleSaveRule(payload: Record<string, unknown>) {
     setSaving(true);
@@ -281,14 +273,6 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
             )}
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={loading}
-              onClick={() => void loadRules()}
-            >
-              <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
-            </button>
-            <button
-              type="button"
               className="btn btn-primary btn-sm"
               onClick={() => {
                 setEditingRule(null);
@@ -303,6 +287,11 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
 
         {loading && rules.length === 0 ? (
           <LoadingState message="Loading alert rules…" />
+        ) : loadFailed && rules.length === 0 ? (
+          <EmptyState
+            title="Alert rules could not be loaded"
+            action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadRules()}>Try again</button>}
+          />
         ) : rules.length === 0 ? (
           <EmptyState
             icon={<Bell size={24} />}
@@ -334,26 +323,26 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
               <thead>
                 <tr>
                   <th aria-sort={sortBy === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('name')}>
-                      Rule Name <ArrowUpDown size={12} aria-hidden="true" />
+                    <button type="button" className="table-sort" onClick={() => toggleSort('name')}>
+                      Rule Name {sortIcon('name')}
                     </button>
                   </th>
                   <th aria-sort={sortBy === 'rule_type' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('rule_type')}>
-                      Alert Type <ArrowUpDown size={12} aria-hidden="true" />
+                    <button type="button" className="table-sort" onClick={() => toggleSort('rule_type')}>
+                      Alert Type {sortIcon('rule_type')}
                     </button>
                   </th>
                   <th>Description</th>
                   <th>Assigned Teams</th>
                   <th>Email Recipients</th>
                   <th aria-sort={sortBy === 'status' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('status')}>
-                      Status <ArrowUpDown size={12} aria-hidden="true" />
+                    <button type="button" className="table-sort" onClick={() => toggleSort('status')}>
+                      Status {sortIcon('status')}
                     </button>
                   </th>
                   <th aria-sort={sortBy === 'updated_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('updated_at')}>
-                      Last Updated <ArrowUpDown size={12} aria-hidden="true" />
+                    <button type="button" className="table-sort" onClick={() => toggleSort('updated_at')}>
+                      Last Updated {sortIcon('updated_at')}
                     </button>
                   </th>
                   <th className="actions-col">Actions</th>
@@ -361,7 +350,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
               </thead>
               <tbody>
                 {pagination.items.map((rule) => {
-                  const meta = RULE_TYPE_META[rule.rule_type];
+                  const meta = ALERT_TYPE_META[rule.rule_type];
                   const editable = rule.can_edit !== false;
                   return (
                     <tr key={rule.id}>
@@ -371,7 +360,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
                       </td>
                       <td>
                         <Badge tone={meta.tone}>
-                          <RuleTypeIcon type={rule.rule_type} />
+                          <AlertTypeIcon type={rule.rule_type} />
                           {meta.label}
                         </Badge>
                       </td>
@@ -418,10 +407,10 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
                       </td>
                       <td className="tabular text-[12.5px]">{formatTimestamp(rule.updated_at, timezone)}</td>
                       <td className="actions-col">
-                        <div className="inline-flex flex-wrap items-center justify-end gap-[4px]">
+                        <div className="inline-flex items-center justify-end gap-[4px]">
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm"
+                            className="btn btn-ghost btn-icon btn-sm"
                             title="View rule details"
                             aria-label={`View ${rule.name}`}
                             onClick={() => setViewingRule(rule)}
@@ -432,7 +421,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
                             <>
                               <button
                                 type="button"
-                                className="btn btn-secondary btn-sm"
+                                className="btn btn-secondary btn-icon btn-sm"
                                 title="Edit rule"
                                 aria-label={`Edit ${rule.name}`}
                                 onClick={() => {
@@ -445,7 +434,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm"
+                                className="btn btn-ghost btn-icon btn-sm"
                                 title="Duplicate rule"
                                 aria-label={`Duplicate ${rule.name}`}
                                 disabled={saving}
@@ -455,7 +444,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm"
+                                className="btn btn-ghost btn-icon btn-sm"
                                 title={rule.is_active ? 'Disable rule' : 'Enable rule'}
                                 aria-label={`${rule.is_active ? 'Disable' : 'Enable'} ${rule.name}`}
                                 disabled={saving}
@@ -465,7 +454,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-danger btn-sm"
+                                className="btn btn-danger btn-icon btn-sm"
                                 title="Delete rule"
                                 aria-label={`Delete ${rule.name}`}
                                 disabled={saving}
@@ -536,9 +525,9 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
         >
           <div className="flex flex-col gap-[12px] text-[13px]">
             <div className="flex flex-wrap items-center gap-[8px]">
-              <Badge tone={RULE_TYPE_META[viewingRule.rule_type].tone}>
-                <RuleTypeIcon type={viewingRule.rule_type} />
-                {RULE_TYPE_META[viewingRule.rule_type].label}
+              <Badge tone={ALERT_TYPE_META[viewingRule.rule_type].tone}>
+                <AlertTypeIcon type={viewingRule.rule_type} />
+                {ALERT_TYPE_META[viewingRule.rule_type].label}
               </Badge>
               <Badge tone={viewingRule.is_active ? 'positive' : 'neutral'} dot>
                 {viewingRule.is_active ? 'Active' : 'Inactive'}

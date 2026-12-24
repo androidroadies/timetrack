@@ -118,18 +118,16 @@ export function EmployeeMultiPicker({
                     {getInitials(u.name)}
                   </span>
                   <div className="min-w-0">
-                    <div className="truncate text-[13px] font-medium">{u.name}</div>
-                    <div className="muted truncate text-[11px]">
+                    <div className="truncate text-[13px] font-medium" title={u.name}>{u.name}</div>
+                    <div className="muted truncate text-[11px]" title={u.email}>
                       {u.email}
                       {u.employee_code ? ` · ${u.employee_code}` : ''}
                     </div>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-[6px]">
-                  <Badge tone={u.team_name ? 'neutral' : 'warning'}>
-                    {u.team_name || 'Unassigned'}
-                  </Badge>
-                </div>
+                <Badge tone={u.team_name ? 'neutral' : 'warning'} title={u.team_name || undefined} className="max-w-[45%]">
+                  <span className="truncate">{u.team_name || 'Unassigned'}</span>
+                </Badge>
               </label>
             );
           })

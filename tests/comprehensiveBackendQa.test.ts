@@ -779,6 +779,26 @@ describe('Section 10: Leave Management — Balances, Exclusions, Concurrency & C
     const checkInOnLeave = await ctx.callApi('employee_check_in', {}, { token: ctx.empAToken });
     expect(checkInOnLeave.status).toBe(409);
   });
+
+  it('edits a leave type in place and leaves balances that already exist unchanged', async () => {
+    const ctx = await setupMultiOrgHarness();
+    const listTypes = async (token: string) => (await ctx.callApi('list_leave_types', {}, { token })).body.leaveTypes;
+    const before = await listTypes(ctx.adminAToken);
+    const casual = before.find((l: { code: string }) => l.code === 'casual'); // default 12d
+    expect((await ctx.callApi('apply_leave', { leave_type_id: casual.id, from_date: '2026-12-28', to_date: '2026-12-28', reason: 'Errand' }, { token: ctx.empAToken })).status).toBe(200);
+
+    const edit = { code: casual.code, name: 'Personal Leave', is_paid: false, default_annual_quota: 14.5, requires_approval: casual.requires_approval };
+    expect((await ctx.callApi('save_leave_type', edit, { token: ctx.empAToken })).status).toBe(403);
+    expect((await ctx.callApi('save_leave_type', edit, { token: ctx.adminAToken })).status).toBe(200);
+
+    const after = await listTypes(ctx.adminAToken);
+    expect(after).toHaveLength(before.length);
+    expect(after.find((l: { id: string }) => l.id === casual.id)).toMatchObject(edit);
+    expect((await listTypes(ctx.adminBToken)).find((l: { code: string }) => l.code === 'casual').name).toBe('Casual Leave');
+
+    const balances = (await ctx.callApi('list_leave_balances', { year: 2026 }, { token: ctx.empAToken })).body.balances;
+    expect(balances.find((b: { leave_type_id: string }) => b.leave_type_id === casual.id).allocated_days).toBe(12);
+  });
 });
 
 describe('Sections 11, 12, 13, 21: Reports Reconciliation, Leap Years, Timezones & Export Security', () => {

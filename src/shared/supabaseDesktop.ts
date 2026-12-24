@@ -1,9 +1,17 @@
 export const CHECK_IN_REMINDER_MESSAGE = 'Good morning, please check in';
 export const IDLE_NOTIFICATION_REPEAT_SECONDS = 300;
 export const EARLY_CHECKOUT_REASON_REQUIRED = 'Enter a reason to check out before completing 8 hours of active time.';
-export const PAUSE_REASON_REQUIRED = 'Enter a reason to pause.';
+export const BREAK_TYPE_REQUIRED = 'Choose a break type.';
 export const SIGN_OUT_REQUIRES_CHECKOUT = 'Check out before signing out.';
 export const ACTIVITY_REASON_MAX_LENGTH = 500;
+
+/** `id` is null only for the plain break offered when the organization has no break types. */
+export type BreakTypeOption = {
+  id: string | null;
+  name: string;
+  isPaid: boolean;
+  allowedMinutes: number | null;
+};
 
 export type AppUpdateStatus =
   | 'idle'
@@ -58,6 +66,8 @@ export type SupabaseDesktopState = {
   browserPolicyNeedsAdmin?: boolean;
   showCheckInReminder: boolean;
   checkoutReasonRequired: boolean;
+  breakTypes: BreakTypeOption[];
+  currentBreak: { name: string; allowedMinutes: number | null; elapsedSeconds: number } | null;
 };
 export type SupabaseDesktopApi = {
   pollLiveScreen(): Promise<import('./liveScreen').LiveScreenInbox>;
@@ -72,7 +82,7 @@ export type SupabaseDesktopApi = {
   state(): Promise<SupabaseDesktopState>;
   login(email: string, password: string): Promise<SupabaseDesktopState>;
   logout(): Promise<SupabaseDesktopState>;
-  control(action: 'start' | 'pause' | 'resume' | 'stop', consent?: boolean, reason?: string): Promise<SupabaseDesktopState>;
+  control(action: 'start' | 'pause' | 'resume' | 'stop', consent?: boolean, reason?: string, breakTypeId?: string): Promise<SupabaseDesktopState>;
   openScreenPermission(): Promise<void>;
   applyBrowserPolicyAsAdmin(): Promise<SupabaseDesktopState>;
   getUpdateState(): Promise<AppUpdateState>;

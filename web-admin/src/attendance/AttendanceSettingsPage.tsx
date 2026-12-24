@@ -2,10 +2,12 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { AlertBanner, Badge, LoadingState, PanelHeader } from '../components';
 import { isValidIanaTimezone } from '../formatters';
+import { useReportDirty } from '../hooks/useReportDirty';
 
 interface Props {
   token: string;
   organizationId?: string | null;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 interface PolicySnapshot {
@@ -16,7 +18,7 @@ interface PolicySnapshot {
   overtimeMin: number;
 }
 
-export function AttendanceSettingsPage({ token, organizationId }: Props) {
+export function AttendanceSettingsPage({ token, organizationId, onDirtyChange }: Props) {
   const [timezone, setTimezone] = useState('Asia/Kolkata');
   const [lateGrace, setLateGrace] = useState(15);
   const [earlyGrace, setEarlyGrace] = useState(15);
@@ -64,6 +66,8 @@ export function AttendanceSettingsPage({ token, organizationId }: Props) {
     overtimeEnabled !== savedSnapshot.overtimeEnabled ||
     overtimeMin !== savedSnapshot.overtimeMin
   );
+
+  useReportDirty(isDirty, onDirtyChange);
 
   function resetForm() {
     if (!savedSnapshot) return;

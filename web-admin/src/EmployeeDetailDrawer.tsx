@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity as ActivityIcon, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
 import type { Activity, ApplicationLog, Device, GalleryResponse, TeamSummary, User } from './api';
 import { AdminLiveScreen } from './AdminLiveScreen';
@@ -226,7 +226,7 @@ export function EmployeeDetailDrawer({
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [shotIndex, setShotIndex] = useState<number | null>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const userId = user.user_id;
   const shots = gallery?.items ?? [];
   const selectedShot = shotIndex === null ? undefined : shots[shotIndex];
@@ -240,10 +240,12 @@ export function EmployeeDetailDrawer({
     );
   }, [gallery, selectedShot]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
     const trigger = document.activeElement;
-    closeButton.current?.focus();
+    dialog?.showModal();
     return () => {
+      dialog?.close();
       if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
     };
   }, []);
@@ -265,10 +267,7 @@ export function EmployeeDetailDrawer({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (shotIndex !== null) setShotIndex(null);
-        else onClose();
-      } else if (shotIndex !== null && e.key === 'ArrowLeft') {
+      if (shotIndex !== null && e.key === 'ArrowLeft') {
         setShotIndex((i) => (i !== null && i > 0 ? i - 1 : i));
       } else if (shotIndex !== null && e.key === 'ArrowRight') {
         setShotIndex((i) => (i !== null && i < shots.length - 1 ? i + 1 : i));
@@ -276,7 +275,7 @@ export function EmployeeDetailDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, shotIndex, shots.length]);
+  }, [shotIndex, shots.length]);
 
   const userDevices = useMemo(() => devices.filter((device) => device.user_id === userId), [userId, devices]);
   const userActivities = useMemo(
@@ -394,14 +393,19 @@ export function EmployeeDetailDrawer({
   }).length;
 
   return (
-    <div className="emp-drawer-backdrop" onClick={onClose}>
-      <aside
-        className="emp-drawer"
-        role="dialog"
-        aria-modal="true"
-        onClick={(e) => e.stopPropagation()}
-        aria-label={`Employee details for ${user.name}`}
-      >
+    <dialog
+      ref={dialogRef}
+      className="emp-drawer-backdrop"
+      aria-label={`Employee details for ${user.name}`}
+      // The screenshot viewer is a dialog inside this one, and its events bubble up here.
+      onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="emp-drawer">
         {/* Top bar */}
         <div className="emp-drawer-topbar">
           <div className="emp-drawer-time">
@@ -413,7 +417,6 @@ export function EmployeeDetailDrawer({
           <button
             type="button"
             className="btn btn-ghost btn-icon btn-sm"
-            ref={closeButton}
             onClick={onClose}
             aria-label="Close employee panel"
           >
@@ -541,28 +544,28 @@ export function EmployeeDetailDrawer({
                 <DonutChart
                   totalLabel={formatDurationSeconds(stats.totalTracked)}
                   segments={[
-                    { value: stats.active, color: '#635bff' },
-                    { value: stats.idle, color: '#c4b5fd' },
-                    { value: stats.breakSec, color: '#f59e0b' },
+                    { value: stats.active, color: 'var(--chart-active)' },
+                    { value: stats.idle, color: 'var(--chart-idle)' },
+                    { value: stats.breakSec, color: 'var(--chart-warning)' },
                   ]}
                 />
                 <div className="emp-donut-legend">
                   <div>
-                    <i style={{ background: '#635bff' }} />
+                    <i style={{ background: 'var(--chart-active)' }} />
                     <div>
                       <strong className="tabular">{formatDurationSeconds(stats.active)}</strong>
                       <span>Active time</span>
                     </div>
                   </div>
                   <div>
-                    <i style={{ background: '#c4b5fd' }} />
+                    <i style={{ background: 'var(--chart-idle)' }} />
                     <div>
                       <strong className="tabular">{formatDurationSeconds(stats.idle)}</strong>
                       <span>Idle time</span>
                     </div>
                   </div>
                   <div>
-                    <i style={{ background: '#f59e0b' }} />
+                    <i style={{ background: 'var(--chart-warning)' }} />
                     <div>
                       <strong className="tabular">{formatDurationSeconds(stats.breakSec)}</strong>
                       <span>Break time</span>
@@ -583,27 +586,27 @@ export function EmployeeDetailDrawer({
                 <DonutChart
                   totalLabel={formatDurationSeconds(stats.monitored)}
                   segments={[
-                    { value: stats.activeInput, color: '#10b981' },
-                    { value: Math.max(0, stats.monitored - stats.activeInput), color: '#94a3b8' },
+                    { value: stats.activeInput, color: 'var(--chart-productive)' },
+                    { value: Math.max(0, stats.monitored - stats.activeInput), color: 'var(--chart-idle)' },
                   ]}
                 />
                 <div className="emp-donut-legend">
                   <div>
-                    <i style={{ background: '#10b981' }} />
+                    <i style={{ background: 'var(--chart-productive)' }} />
                     <div>
                       <strong className="tabular">{formatDurationSeconds(stats.activeInput)}</strong>
                       <span>Active input</span>
                     </div>
                   </div>
                   <div>
-                    <i style={{ background: '#94a3b8' }} />
+                    <i style={{ background: 'var(--chart-idle)' }} />
                     <div>
                       <strong className="tabular">{stats.screenshots}</strong>
                       <span>Screenshots</span>
                     </div>
                   </div>
                   <div>
-                    <i style={{ background: '#3b82f6' }} />
+                    <i style={{ background: 'var(--chart-active)' }} />
                     <div>
                       <strong className="tabular">{onlineCount} / {userDevices.length}</strong>
                       <span>Devices online</span>
@@ -682,7 +685,7 @@ export function EmployeeDetailDrawer({
             </table>
           </section>
         </div>
-      </aside>
+      </div>
 
       {/* Screenshot & Activity Detail Modal (uses shared Modal for focus trap & Escape handling) */}
       {shotIndex !== null && selectedShot && (
@@ -783,6 +786,6 @@ export function EmployeeDetailDrawer({
             </div>
         </Modal>
       )}
-    </div>
+    </dialog>
   );
 }
