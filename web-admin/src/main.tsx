@@ -14,6 +14,7 @@ const LeaveManagementPage = lazy(() => import('./attendance/LeaveManagementPage'
 const AttendanceSettingsPage = lazy(() => import('./attendance/AttendanceSettingsPage').then(m => ({ default: m.AttendanceSettingsPage })));
 const AdminCommunicationPage = lazy(() => import('./communication/AdminCommunicationPage').then(m => ({ default: m.AdminCommunicationPage })));
 const SuperAdminPage = lazy(() => import('./SuperAdminPage').then(m => ({ default: m.SuperAdminPage })));
+const TeamsPage = lazy(() => import('./teams/TeamsPage').then(m => ({ default: m.TeamsPage })));
 const TimelinePage = lazy(() => import('./TimelinePage').then(m => ({ default: m.TimelinePage })));
 import {
   AlertBanner,
@@ -58,6 +59,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  EyeOff,
   Flag,
   Images,
   LockKeyhole,
@@ -88,6 +90,7 @@ import {
   type Segment,
   type Session,
   type Shot,
+  type TeamSummary,
   type User,
 } from './api';
 import skyTrackLogo from './logo.svg';
@@ -318,6 +321,12 @@ function App() {
   const [userQuery, setUserQuery] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('all');
   const [userStatusFilter, setUserStatusFilter] = useState('all');
+  const [userTeamFilter, setUserTeamFilter] = useState('all');
+  const [orgTeams, setOrgTeams] = useState<TeamSummary[]>([]);
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [bulkTeamTargetId, setBulkTeamTargetId] = useState<string>('unassigned');
+  const [updatingTeamUserId, setUpdatingTeamUserId] = useState<string | null>(null);
+  const [alertsInitialSubTab, setAlertsInitialSubTab] = useState<'logs' | 'rules'>('logs');
   const [logQuery, setLogQuery] = useState('');
   const [logActionFilter, setLogActionFilter] = useState('all');
   const [logDeviceFilter, setLogDeviceFilter] = useState<{ key: string; label: string } | null>(null);
@@ -566,12 +575,16 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   const refresh = useCallback(async () => {
     if (session?.user.role === 'super_admin' && !selectedOrg) return;
     const request = ++dashboardRequest.current;
-    const result = await call<Dashboard>('dashboard', { includeUsage: true, date: overviewDate || undefined });
+    const [result, teamsRes] = await Promise.all([
+      call<Dashboard>('dashboard', { includeUsage: true, date: overviewDate || undefined }),
+      call<{ teams: TeamSummary[] }>('list_teams').catch(() => ({ teams: [] as TeamSummary[] })),
+    ]);
     if (request !== dashboardRequest.current) return;
     setData(result);
+    setOrgTeams(teamsRes.teams ?? []);
     setSelected(prev => result.users.some(user => user.user_id === prev)
       ? prev : result.users.find(user => user.role === 'employee')?.user_id ?? result.users[0]?.user_id ?? '');
-  }, [call, overviewDate]);
+  }, [call, overviewDate, session?.user.role, selectedOrg]);
 
   useEffect(() => {
     if (token) void run(refresh);
@@ -749,18 +762,53 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   async function saveUser(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
+    const rawTeamId = String(f.get('teamId') ?? '').trim();
     await run(async () => {
       await call('save_user', {
         userId: editing && editing !== 'new' ? editing.user_id : undefined,
         name: f.get('name'),
         email: f.get('email'),
+        employeeCode: String(f.get('employeeCode') ?? '').trim() || null,
         role: f.get('role'),
         status: f.get('status'),
+        teamId: rawTeamId || null,
+        isHr: f.has('isHr'),
         password: f.get('password'),
       });
       setEditing(null);
       await refresh();
       setNotice('User account saved.');
+    });
+  }
+
+  async function assignEmployeeTeamInline(userId: string, nextTeamId: string) {
+    setUpdatingTeamUserId(userId);
+    setError('');
+    setNotice('');
+    try {
+      const res = await call<{ ok: boolean; teamName?: string }>('assign_user_team', {
+        userId,
+        teamId: nextTeamId === 'unassigned' ? null : nextTeamId,
+      });
+      await refresh();
+      setNotice(`Updated team assignment to ${res.teamName || 'Unassigned'}. Applicable alert rules updated automatically.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update employee team');
+    } finally {
+      setUpdatingTeamUserId(null);
+    }
+  }
+
+  async function applyBulkTeamUpdate() {
+    if (selectedUserIds.length === 0) return;
+    await run(async () => {
+      const res = await call<{ ok: boolean; count: number; teamName?: string }>('bulk_update_users_team', {
+        userIds: selectedUserIds,
+        teamId: bulkTeamTargetId === 'unassigned' ? null : bulkTeamTargetId,
+      });
+      setSelectedUserIds([]);
+      await refresh();
+      setNotice(`Updated team for ${res.count} employee(s) to ${res.teamName || 'Unassigned'}.`);
     });
   }
 
@@ -865,10 +913,22 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     return users.filter(u => {
       if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
       if (userStatusFilter !== 'all' && u.status !== userStatusFilter) return false;
+      if (userTeamFilter !== 'all') {
+        if (userTeamFilter === 'unassigned') {
+          if (u.team_id) return false;
+        } else if (u.team_id !== userTeamFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
-      return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        (u.employee_code ?? u.user_id).toLowerCase().includes(q) ||
+        (u.team_name ?? '').toLowerCase().includes(q)
+      );
     });
-  }, [users, userQuery, userRoleFilter, userStatusFilter]);
+  }, [users, userQuery, userRoleFilter, userStatusFilter, userTeamFilter]);
 
   const employeeLogs = useMemo(() => logs.filter(l => Boolean(l.user_id)), [logs]);
 
@@ -910,7 +970,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
   const devicePage = useTablePage(filteredDevices, deviceQuery, deviceFilter);
   const activityPage = useTablePage(data?.segments ?? [], selectedOverviewDate);
-  const userPage = useTablePage(filteredUsers, userQuery, userRoleFilter, userStatusFilter);
+  const userPage = useTablePage(filteredUsers, userQuery, userRoleFilter, userStatusFilter, userTeamFilter);
   const logPage = useTablePage(filteredLogs, logQuery, logActionFilter, logDeviceKey);
   const hasAuditFilters = Boolean(logQuery.trim() || logActionFilter !== 'all' || logDeviceKey);
 
@@ -1070,10 +1130,10 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                     <span className="field-label">Password</span>
                     <span className="password-field">
                       <input className="input" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" required maxLength={128} />
-                      <button type="button" className="btn btn-ghost btn-icon btn-sm password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
+                      <button type="button" className="btn btn-ghost btn-icon btn-sm password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
                     </span>
                   </label>
-                  <button className="btn btn-primary btn-full" disabled={busy || !configured}>
+                  <button type="submit" className="btn btn-primary btn-full" disabled={busy || !configured}>
                     {busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} />
                   </button>
                 </form>
@@ -1134,10 +1194,10 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         maxLength={128}
                         required
                       />
-                      <button type="button" className="btn btn-ghost btn-icon btn-sm password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Eye size={16} /></button>
+                      <button type="button" className="btn btn-ghost btn-icon btn-sm password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
                     </span>
                   </label>
-                  <button className="btn btn-primary btn-full" disabled={busy || !configured}>
+                  <button type="submit" className="btn btn-primary btn-full" disabled={busy || !configured}>
                     {busy ? 'Creating organization…' : 'Create organization'} <ArrowRight size={16} />
                   </button>
                 </form>
@@ -1700,7 +1760,29 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           {data && tab === 'Reports/Break Report' && <BreakManagementPage timezone={zone} key="break-report" token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Reports/Leave Report' && <LeaveManagementPage key="leave-report" initialTab="report" token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Reports/Overtime Report' && <AttendanceReportsPage timezone={zone} key="overtime" token={session.token} organizationId={attendanceOrganizationId} initialView="overtime" employees={users} onSelectEmployee={openEmployee} />}
-          {data && tab === 'Alerts' && <AlertsPage users={users} today={today} timezone={zone} call={call} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Teams' && (
+            <TeamsPage
+              users={users}
+              timezone={zone}
+              call={call}
+              onSelectEmployee={openEmployee}
+              onDataChanged={() => void refresh()}
+              onOpenAlertRules={() => {
+                setAlertsInitialSubTab('rules');
+                navigate('Alerts');
+              }}
+            />
+          )}
+          {data && tab === 'Alerts' && (
+            <AlertsPage
+              users={users}
+              today={today}
+              timezone={zone}
+              initialSubTab={alertsInitialSubTab}
+              call={call}
+              onSelectEmployee={openEmployee}
+            />
+          )}
           </Suspense>
 
           {data && tab === 'Employees' && (
@@ -1713,9 +1795,23 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                     <SearchInput
                       value={userQuery}
                       onChange={setUserQuery}
-                      placeholder="Search name or email…"
+                      placeholder="Search name, email, ID, team…"
                       className="toolbar-grow"
                     />
+                    <select
+                      className="select toolbar-select"
+                      aria-label="Filter team"
+                      value={userTeamFilter}
+                      onChange={e => setUserTeamFilter(e.target.value)}
+                    >
+                      <option value="all">All Teams</option>
+                      <option value="unassigned">Unassigned</option>
+                      {orgTeams.map(t => (
+                        <option key={t.id} value={t.id}>
+                          {t.parent_team_name ? `${t.parent_team_name} / ${t.name}` : t.name}
+                        </option>
+                      ))}
+                    </select>
                     <select
                       className="select toolbar-select"
                       aria-label="Filter role"
@@ -1724,6 +1820,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                     >
                       <option value="all">All roles</option>
                       <option value="employee">Employee</option>
+                      <option value="manager">Team Manager</option>
                       <option value="admin">Admin</option>
                     </select>
                     <select
@@ -1736,13 +1833,47 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       <option value="active">Active</option>
                       <option value="suspended">Suspended</option>
                     </select>
-                    <button type="button" className="btn btn-primary" onClick={() => { setError(''); setEditing('new'); }}>
-                      <UserPlus size={15} />
-                      <span>Add user</span>
-                    </button>
+                    {session.user.role !== 'manager' && (
+                      <button type="button" className="btn btn-primary" onClick={() => { setError(''); setEditing('new'); }}>
+                        <UserPlus size={15} />
+                        <span>Add user</span>
+                      </button>
+                    )}
                   </div>
                 }
               />
+
+              {selectedUserIds.length > 0 && (
+                <div
+                  className="mb-[12px] flex flex-wrap items-center justify-between gap-[10px] rounded-[8px] px-[12px] py-[8px]"
+                  style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent)' }}
+                >
+                  <span className="text-[13px] font-medium">
+                    {selectedUserIds.length} employee{selectedUserIds.length === 1 ? '' : 's'} selected for bulk team update
+                  </span>
+                  <div className="flex flex-wrap items-center gap-[8px]">
+                    <select
+                      className="select toolbar-select"
+                      aria-label="Bulk target team"
+                      value={bulkTeamTargetId}
+                      onChange={e => setBulkTeamTargetId(e.target.value)}
+                    >
+                      <option value="unassigned">Unassigned</option>
+                      {orgTeams.map(t => (
+                        <option key={t.id} value={t.id}>
+                          {t.parent_team_name ? `${t.parent_team_name} / ${t.name}` : t.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void applyBulkTeamUpdate()}>
+                      Apply Team
+                    </button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedUserIds([])}>
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {!filteredUsers.length ? (
                 <EmptyState
@@ -1754,11 +1885,32 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   <table>
                     <thead>
                       <tr>
-                        <th>User</th>
+                        <th style={{ width: 34 }}>
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible employees"
+                            checked={
+                              userPage.items.length > 0 &&
+                              userPage.items.every(u => selectedUserIds.includes(u.user_id))
+                            }
+                            onChange={e => {
+                              if (e.target.checked) {
+                                setSelectedUserIds(prev => [...new Set([...prev, ...userPage.items.map(u => u.user_id)])]);
+                              } else {
+                                const pageIds = new Set(userPage.items.map(u => u.user_id));
+                                setSelectedUserIds(prev => prev.filter(id => !pageIds.has(id)));
+                              }
+                            }}
+                          />
+                        </th>
+                        <th>Employee Name</th>
+                        <th>Email</th>
+                        <th>Employee ID</th>
+                        <th>Team</th>
+                        <th>Shift</th>
                         <th>Role</th>
-                        <th>Live status</th>
-                        <th>Account</th>
-                        <th>Last sign in</th>
+                        <th>Created Date</th>
+                        <th>Status</th>
                         <th className="actions-col">Actions</th>
                       </tr>
                     </thead>
@@ -1773,37 +1925,66 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         return (
                         <tr key={u.user_id}>
                           <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${u.name}`}
+                              checked={selectedUserIds.includes(u.user_id)}
+                              onChange={e => {
+                                if (e.target.checked) setSelectedUserIds(prev => [...prev, u.user_id]);
+                                else setSelectedUserIds(prev => prev.filter(id => id !== u.user_id));
+                              }}
+                            />
+                          </td>
+                          <td>
                             <div className="user-cell">
                               <span className="avatar">{initials(u.name)}</span>
                               <div className="user-cell-text">
                                 <button type="button" className="emp-link-btn user-cell-name" onClick={() => openEmployee(u)}>{u.name}</button>
-                                <span className="user-cell-sub">{u.email}</span>
+                                <div className="flex items-center gap-[4px]">
+                                  <Badge tone={live.tone} dot>{live.label}</Badge>
+                                  {'reason' in live && live.reason && (
+                                    <span className="muted text-[11px]" title={live.reason}>
+                                      {live.reason}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </td>
+                          <td className="text-[12.5px]">{u.email}</td>
+                          <td className="mono text-[12px]">{u.employee_code || u.user_id.slice(0, 10)}</td>
                           <td>
-                            <Badge tone={u.role === 'admin' ? 'accent' : 'neutral'}>
-                              {u.role === 'admin' ? 'Admin' : 'Employee'}
-                            </Badge>
+                            <select
+                              className="select toolbar-select"
+                              style={{ minWidth: 145, height: 30, fontSize: 12.5 }}
+                              aria-label={`Assign team for ${u.name}`}
+                              disabled={updatingTeamUserId === u.user_id}
+                              value={u.team_id || 'unassigned'}
+                              onChange={e => void assignEmployeeTeamInline(u.user_id, e.target.value)}
+                            >
+                              <option value="unassigned">Unassigned</option>
+                              {orgTeams.map(t => (
+                                <option key={t.id} value={t.id}>
+                                  {t.parent_team_name ? `${t.parent_team_name} / ${t.name}` : t.name}
+                                </option>
+                              ))}
+                            </select>
                           </td>
+                          <td className="text-[12.5px]">{u.shift_name || 'Default Shift'}</td>
                           <td>
-                            <div className="flex flex-col items-start gap-[2px]">
-                              <Badge tone={live.tone} dot>
-                                {live.label}
+                            <div className="flex flex-wrap items-center gap-[4px]">
+                              <Badge tone={u.role === 'admin' ? 'accent' : u.role === 'manager' ? 'warning' : 'neutral'}>
+                                {u.role === 'admin' ? 'Admin' : u.role === 'manager' ? 'Team Manager' : 'Employee'}
                               </Badge>
-                              {'reason' in live && live.reason && (
-                                <span className="muted text-[11px]" title={live.reason}>
-                                  {live.reason}
-                                </span>
-                              )}
+                              {u.is_hr && <Badge tone="positive">HR</Badge>}
                             </div>
                           </td>
+                          <td className="tabular text-[12.5px]">{stamp(u.created_at, zone)}</td>
                           <td>
                             <Badge tone={u.status === 'active' ? 'positive' : 'danger'} dot>
                               {u.status === 'active' ? 'Active' : 'Suspended'}
                             </Badge>
                           </td>
-                          <td className="tabular">{stamp(u.last_login_at, zone)}</td>
                           <td className="actions-col">
                             <div className="inline-flex items-center justify-end gap-[6px]">
                               <button
@@ -1814,15 +1995,17 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                                 <Images size={13} />
                                 <span>Gallery</span>
                               </button>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => { setError(''); setEditing(u); }}
-                              >
-                                <Pencil size={13} />
-                                <span>Edit</span>
-                              </button>
-                              {u.role === 'employee' && (
+                              {session.user.role !== 'manager' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => { setError(''); setEditing(u); }}
+                                >
+                                  <Pencil size={13} />
+                                  <span>Edit</span>
+                                </button>
+                              )}
+                              {session.user.role !== 'manager' && u.role === 'employee' && (
                                 <button
                                   type="button"
                                   className="btn btn-danger btn-sm"
@@ -2565,9 +2748,41 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
             <div className="fields-grid">
               <label className="field">
+                <span className="field-label">Employee ID (optional)</span>
+                <input
+                  className="input"
+                  name="employeeCode"
+                  maxLength={40}
+                  disabled={busy}
+                  placeholder="e.g. EMP-1042"
+                  defaultValue={editing === 'new' ? '' : (editing.employee_code ?? '')}
+                />
+              </label>
+
+              <label className="field">
+                <span className="field-label">Assigned Team</span>
+                <select
+                  className="select"
+                  name="teamId"
+                  disabled={busy}
+                  defaultValue={editing === 'new' ? '' : (editing.team_id ?? '')}
+                >
+                  <option value="">Unassigned</option>
+                  {orgTeams.map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.parent_team_name ? `${t.parent_team_name} / ${t.name}` : t.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="fields-grid">
+              <label className="field">
                 <span className="field-label">Role</span>
                 <select className="select" name="role" disabled={busy} defaultValue={editing === 'new' ? 'employee' : editing.role}>
                   <option value="employee">Employee</option>
+                  <option value="manager">Team Manager</option>
                   <option value="admin">Admin</option>
                 </select>
               </label>
@@ -2580,6 +2795,16 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </select>
               </label>
             </div>
+
+            <label className="checkbox-row text-[13px]">
+              <input
+                type="checkbox"
+                name="isHr"
+                disabled={busy}
+                defaultChecked={editing === 'new' ? false : Boolean(editing.is_hr)}
+              />
+              <span>Authorized HR User (eligible to receive HR alert notifications)</span>
+            </label>
 
             <label className="field">
               <span className="field-label">
@@ -2630,9 +2855,9 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           description={<>
             {error && <AlertBanner tone="error" className="mb-3">{error}</AlertBanner>}
             Are you sure you want to permanently delete{' '}
-            <strong style={{ color: 'var(--text)' }}>{deletingUser.name}</strong> ({deletingUser.email})?
+            <strong className="text-[var(--text)]">{deletingUser.name}</strong> ({deletingUser.email})?
             This will immediately revoke their desktop sessions and permanently remove their activity logs, attendance records, leave records, and{' '}
-            <strong style={{ color: 'var(--danger-text)' }}>all captured screenshots</strong>.
+            <strong className="text-[var(--danger-text)]">all captured screenshots</strong>.
             If you want to keep historical data, suspend the account instead.
           </>}
         />
@@ -2833,12 +3058,14 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
         <Suspense fallback={null}>
           <EmployeeDetailDrawer
             key={JSON.stringify([data.settings.organization_id, panelUser.user.user_id, panelUser.date ?? selectedOverviewDate])}
-            user={panelUser.user}
+            user={users.find(u => u.user_id === panelUser.user.user_id) ?? panelUser.user}
             date={panelUser.date ?? selectedOverviewDate}
             timezone={zone}
             onlineWindow={onlineWindow}
             devices={devices}
             activities={data.activities}
+            teams={orgTeams}
+            onAssignTeam={(userId, nextTeamId) => assignEmployeeTeamInline(userId, nextTeamId)}
             loadGallery={loadEmployeeGallery}
             liveScreenCall={call}
             onClose={() => setPanelUser(null)}

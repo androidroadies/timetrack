@@ -46,6 +46,8 @@ const adminChatFixture = {
     chat_enabled: true,
     allow_group_creation: true,
     allow_file_sharing: true,
+    allow_calls: true,
+    allow_video_calls: true,
     max_file_size_bytes: 26214400,
     allowed_file_types: ['png', 'pdf', 'docx'],
     message_retention_days: 365,
@@ -59,14 +61,16 @@ const adminChatFixture = {
     onlineEmployees: 1,
     totalGroups: 2,
     activeGroups: 1,
-    totalMessages: 42,
+    totalMessages: 1284,
     totalAttachments: 1,
     totalStorageBytes: 2_340_000,
     openReports: 1,
+    totalCalls: 12,
+    activeCalls: 1,
   },
   employees: [
-    { id: 'qa-employee', user_id: 'qa-employee', name: 'Synthetic Employee', email: 'employee@example.test', role: 'employee', status: 'active', presence: 'online', chat_enabled: true, can_create_groups: true, can_share_files: true },
-    { id: 'qa-long', user_id: 'qa-long', name: 'Priya Venkataramanan-Krishnamurthy', email: 'priya.long.email@enterprise-example.test', role: 'employee', status: 'active', presence: 'away', chat_enabled: true, can_create_groups: false, can_share_files: true },
+    { id: 'qa-employee', user_id: 'qa-employee', name: 'Synthetic Employee', email: 'employee@example.test', role: 'employee', status: 'active', presence: 'online', chat_enabled: true, can_create_groups: true, can_share_files: true, can_make_calls: true },
+    { id: 'qa-long', user_id: 'qa-long', name: 'Priya Venkataramanan-Krishnamurthy', email: 'priya.long.email@enterprise-example.test', role: 'employee', status: 'active', presence: 'away', chat_enabled: true, can_create_groups: false, can_share_files: true, can_make_calls: false },
   ],
   groups: [
     { id: 'qa-group-1', name: 'Engineering Core', description: 'Daily standups and release checks', created_by: 'employee@example.test', archived_at: null, last_message_at: nowIso, created_at: nowIso, member_count: 8 },
@@ -299,11 +303,13 @@ await check('Theme switch and browser reload preserve the selected theme', async
   await regression.getByRole('navigation', {name:'Primary navigation'}).waitFor();
   assert.equal(await regression.locator('html').getAttribute('data-theme'), 'light');
 });
-await check('Work Schedule displays standard and custom shift times', async () => {
+await check('Work Schedule displays standard and custom shift times with exact duration', async () => {
   await regression.getByRole('button', {name:'Work Schedule',exact:true}).click();
   for (const time of ['10:30 AM – 07:30 PM', '12:00 PM – 09:00 PM', '07:45 AM – 04:15 PM']) {
     await regression.getByText(time, {exact:false}).waitFor();
   }
+  // 510m or 540m should use exact Xh YYm duration formatting
+  await regression.getByText('(9h 00m)', {exact:false}).first().waitFor();
 });
 await check('Report tabs, exports and form controls use the shared styles', async () => {
   const nav = regression.getByRole('navigation', {name:'Primary navigation'});
@@ -695,15 +701,42 @@ await check('Breaks displays live active break timer and Leaves supports multi-d
   await confirm.waitFor({ state: 'hidden' });
 });
 
-await check('Communication module renders themed tables, accessible checkboxes, and Delete Group confirmation', async () => {
+await check('Communication module renders themed tables, call permissions, disabled states, and Delete Group confirmation', async () => {
   await populatedPage.getByRole('button', { name: 'Chat Overview', exact: true }).click();
   await populatedPage.getByRole('checkbox', { name: 'Enable chat access for Synthetic Employee' }).waitFor();
+  await populatedPage.getByRole('checkbox', { name: 'Allow voice and video calls for Synthetic Employee' }).waitFor();
+  await populatedPage.getByText('1,284').waitFor();
+  await populatedPage.getByRole('button', { name: 'Chat Settings', exact: true }).click();
+  const callToggle = populatedPage.getByLabel('Allow voice & group calls in chat');
+  const videoToggle = populatedPage.getByLabel('Allow video cameras during chat calls');
+  await callToggle.uncheck();
+  assert.equal(await videoToggle.isDisabled(), true);
+  const rowOpacity = await videoToggle.evaluate(el => parseFloat(getComputedStyle(el.closest('label')).opacity));
+  assert.ok(rowOpacity < 0.7, 'Expected disabled checkbox row to visually dim, got opacity ' + rowOpacity);
   await populatedPage.getByRole('button', { name: 'Groups', exact: true }).click();
   await populatedPage.getByRole('button', { name: 'Delete', exact: true }).first().click();
   const dialog = populatedPage.getByRole('dialog', { name: 'Delete Group' });
   await dialog.waitFor();
   await populatedPage.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
+});
+
+await check('Employees Delete action opens shared confirmation dialog and dismisses on Escape', async () => {
+  await populatedPage.getByRole('button', { name: 'Employees', exact: true }).click();
+  const delBtn = populatedPage.getByRole('button', { name: 'Delete Aarav Sharma' });
+  await delBtn.click();
+  const dialog = populatedPage.getByRole('dialog', { name: 'Delete employee' });
+  await dialog.waitFor();
+  await populatedPage.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+});
+
+await check('Daily Attendance uses TableFrame rows-per-page selector and keeps Correct action visible at 1440px', async () => {
+  await populatedPage.getByRole('button', { name: 'Attendance', exact: true }).click();
+  await populatedPage.getByLabel('Daily attendance rows per page').waitFor();
+  const tableWrap = populatedPage.locator('.table-wrap').first();
+  const overflow = await tableWrap.evaluate(el => el.scrollWidth - el.clientWidth);
+  assert.ok(overflow <= 2, 'Expected Daily Attendance table to fit at 1440px, overflow=' + overflow);
 });
 
 await check('Settings sticky footer uses themed background and tracks unsaved changes', async () => {
@@ -714,12 +747,43 @@ await check('Settings sticky footer uses themed background and tracks unsaved ch
   await populatedPage.getByText('Unsaved changes').waitFor();
 });
 
-await check('Super Admin supports theme switching and accessible icon-only action buttons', async () => {
+await check('Super Admin supports theme switching, accessible icon-only action buttons, and mobile pagination', async () => {
   const sa = await setup('super_admin', 'dark', 1440, 900);
   await sa.getByRole('button', { name: 'Toggle color theme' }).click();
   assert.equal(await sa.locator('html').getAttribute('data-theme'), 'light');
   await sa.getByRole('button', { name: /Edit Second QA Workspace/ }).waitFor();
   await sa.close();
+
+  // Verify mobile Super Admin card pagination works with 24 organizations
+  const saMobile = await browser.newPage({ viewport: { width: 375, height: 812 }, serviceWorkers: 'block' });
+  await saMobile.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/functions/v1/admin-api')) {
+      const body = route.request().postDataJSON();
+      if (body.action === 'super_dashboard') {
+        const many = Array.from({ length: 24 }, (_, idx) => ({
+          ...organization, id: `qa-org-${idx + 1}`, name: `Org ${idx + 1}`, slug: `org-${idx + 1}`,
+        }));
+        return route.fulfill({ json: { organizations: many, summary: { total_organizations: 24, active_organizations: 24, inactive_organizations: 0, total_employees: 48, active_tracking_users: 4 } } });
+      }
+      if (body.action === 'super_audit_logs') return route.fulfill({ json: { logs: [] } });
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (url.origin === new URL(origin).origin) return route.continue();
+    return route.fulfill({ status: 200, body: '' });
+  });
+  await saMobile.addInitScript(({ session }) => {
+    localStorage.setItem('skytrack.admin.theme', 'dark');
+    sessionStorage.setItem('timetrack.admin.session', JSON.stringify(session));
+  }, { session: sessionFor('super_admin') });
+  await saMobile.goto(origin);
+  const mobileCards = saMobile.locator('.sa-mobile-cards');
+  await mobileCards.getByText('Page 1 of 2').waitFor();
+  await mobileCards.getByRole('button', { name: 'Next', exact: true }).click();
+  await mobileCards.getByText('Page 2 of 2').waitFor();
+  assert.equal(await saMobile.locator('.sa-mobile-card').count(), 4);
+  await layout(saMobile);
+  await saMobile.close();
 });
 await populatedPage.close();
 

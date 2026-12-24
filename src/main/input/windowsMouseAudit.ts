@@ -35,6 +35,7 @@ export class WindowsMouseAudit {
       if (this.lastMinute === minute) return;
       this.lastMinute = minute;
       this.pending.push({ minute, timestamp });
+      if (this.pending.length > 240) this.pending.splice(0, this.pending.length - 240);
       void this.persist();
     });
     child.stderr.resume();

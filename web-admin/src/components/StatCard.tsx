@@ -13,14 +13,14 @@ interface StatCardProps {
  */
 export function StatCard({ label, value, sublabel, icon, className = '' }: StatCardProps) {
   return (
-    <div className={`panel justify-between ${className}`.trim()} style={{ padding: '10px 14px' }}>
+    <div className={`stat-card-compact ${className}`.trim()}>
       <div className="flex items-center justify-between gap-[8px]">
-        <span className="muted text-[12px]">{label}</span>
-        {icon}
+        <span className="muted truncate text-[12px] font-medium" title={label}>{label}</span>
+        {icon && <span className="shrink-0 leading-none">{icon}</span>}
       </div>
-      <div className="mt-[2px] flex items-baseline gap-[8px]">
-        <span className="text-[18px] font-semibold tabular">{value}</span>
-        {sublabel && <span className="muted text-[11px]">{sublabel}</span>}
+      <div className="flex items-baseline gap-[8px]">
+        <span className="text-[18px] font-semibold tabular leading-tight">{value}</span>
+        {sublabel && <span className="muted truncate text-[11px]">{sublabel}</span>}
       </div>
     </div>
   );

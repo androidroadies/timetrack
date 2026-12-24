@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Calendar, Check, Clock, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { api, type User } from '../api';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
-import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, PanelHeader, SegmentedControl } from '../components';
-import { formatTime12h, getLocalDateString } from '../formatters';
+import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, PanelHeader, SearchInput, SegmentedControl } from '../components';
+import { formatMinutes, formatTime12h, getLocalDateString } from '../formatters';
 
 interface WorkShift {
   id: string;
@@ -90,6 +90,8 @@ export function WorkSchedulePage({
   // Assignment form
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [empSearch, setEmpSearch] = useState('');
+  const [assignmentSearch, setAssignmentSearch] = useState('');
+  const [assignmentShiftFilter, setAssignmentShiftFilter] = useState('all');
   const [editingAssignmentId, setEditingAssignmentId] = useState<string | null>(null);
   const [editAssignmentShiftId, setEditAssignmentShiftId] = useState('');
   const [editAssignmentFrom, setEditAssignmentFrom] = useState('');
@@ -104,7 +106,19 @@ export function WorkSchedulePage({
   const [holidayName, setHolidayName] = useState('');
   const [holidayType, setHolidayType] = useState('public');
 
-  const assignmentPage = useTablePage(assignments, tab);
+  const filteredAssignments = useMemo(() => {
+    const q = assignmentSearch.trim().toLowerCase();
+    return assignments.filter(a => {
+      if (assignmentShiftFilter !== 'all' && a.shift_id !== assignmentShiftFilter) return false;
+      if (!q) return true;
+      const name = (a.user?.name || a.user_id).toLowerCase();
+      const email = (a.user?.email || '').toLowerCase();
+      const shiftName = (a.shift?.name || '').toLowerCase();
+      return name.includes(q) || email.includes(q) || shiftName.includes(q);
+    });
+  }, [assignments, assignmentSearch, assignmentShiftFilter]);
+
+  const assignmentPage = useTablePage(filteredAssignments, tab, assignmentSearch, assignmentShiftFilter);
   const holidayPage = useTablePage(holidays, tab);
 
   async function loadAll() {
@@ -306,13 +320,13 @@ export function WorkSchedulePage({
                         <h4 className="m-0 font-semibold wrap-anywhere">{s.name}</h4>
                       </div>
                       <p className="mt-1 mb-0 text-xs muted tabular">
-                        {formatTime12h(s.start_time, timezone)} – {formatTime12h(s.end_time, timezone)} ({Math.round(s.scheduled_duration_minutes / 60)}h)
+                        {formatTime12h(s.start_time, timezone)} – {formatTime12h(s.end_time, timezone)} ({formatMinutes(s.scheduled_duration_minutes)})
                       </p>
                     </div>
                     {s.is_default && <Badge tone="accent">Default</Badge>}
                   </div>
                   <div className="space-y-1 text-xs muted">
-                    <div>Break: {s.break_duration_minutes}m (Unpaid: {s.unpaid_break_minutes}m, Paid: {s.paid_break_minutes}m)</div>
+                    <div>Break: {formatMinutes(s.break_duration_minutes)} (Unpaid: {formatMinutes(s.unpaid_break_minutes)}, Paid: {formatMinutes(s.paid_break_minutes)})</div>
                     <div>Grace: Late {s.late_grace_minutes}m · Early {s.early_departure_grace_minutes}m</div>
                   </div>
                   <div className="flex justify-end">
@@ -441,10 +455,36 @@ export function WorkSchedulePage({
             </div>
           </form>
 
+          {assignments.length > 0 && (
+            <div className="toolbar">
+              <SearchInput
+                value={assignmentSearch}
+                onChange={setAssignmentSearch}
+                placeholder="Search assigned employees…"
+                ariaLabel="Search shift assignments"
+                className="toolbar-grow"
+              />
+              <select
+                aria-label="Filter by shift"
+                value={assignmentShiftFilter}
+                onChange={e => setAssignmentShiftFilter(e.target.value)}
+                className="select toolbar-select"
+              >
+                <option value="all">All Shifts</option>
+                {shifts.map(s => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {loading && assignments.length === 0 ? (
             <LoadingState message="Loading shift assignments…" />
-          ) : !error && assignments.length === 0 ? (
-            <EmptyState title="No shift assignments" description="Assign employees to a shift above." />
+          ) : !error && filteredAssignments.length === 0 ? (
+            <EmptyState
+              title={assignments.length ? 'No matching shift assignments' : 'No shift assignments'}
+              description={assignments.length ? 'Try adjusting your search or shift filter.' : 'Assign employees to a shift above.'}
+            />
           ) : (
             <TableFrame label="Shift assignments" pagination={assignmentPage}>
               <table>
@@ -588,7 +628,7 @@ export function WorkSchedulePage({
                   <option value="company">Company Holiday</option>
                 </select>
               </div>
-              <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
+              <button type="submit" className="btn btn-primary" disabled={saving}>
                 {saving ? 'Adding…' : 'Add Holiday'}
               </button>
             </div>
@@ -703,7 +743,7 @@ export function WorkSchedulePage({
               />
             </div>
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="sa-modal-footer">
             <button type="button" disabled={saving} onClick={() => setShiftModalOpen(false)} className="btn btn-secondary btn-sm">Cancel</button>
             <button type="submit" disabled={saving} className="btn btn-primary btn-sm">{saving ? 'Saving…' : 'Save Shift'}</button>
           </div>

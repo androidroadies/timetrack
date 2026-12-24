@@ -46,6 +46,17 @@ const TABLE_UNIQUES: Record<string, UniqueSpec[]> = {
     { cols: ['conversation_id'], where: (r) => r.status === 'ringing' || r.status === 'active' },
   ],
   chat_call_participants: [{ cols: ['call_id', 'employee_email'] }],
+  teams: [
+    { cols: ['organization_id', 'parent_team_id', 'name'] },
+    { cols: ['organization_id', 'code'], where: (r) => r.code != null && String(r.code).trim() !== '' },
+  ],
+  team_members: [{ cols: ['organization_id', 'user_id'] }],
+  team_tracking_settings: [{ cols: ['team_id'] }],
+  alert_rule_teams: [{ cols: ['rule_id', 'team_id'] }],
+  alert_rule_websites: [{ cols: ['rule_id', 'url_pattern', 'match_type'] }],
+  alert_rule_exceptions: [{ cols: ['rule_id', 'user_id'] }],
+  alert_logs: [{ cols: ['organization_id', 'session_key'] }],
+  alert_notification_logs: [{ cols: ['alert_log_id', 'channel', 'recipient_email'] }],
 };
 
 const DEFAULT_PK: Record<string, string[]> = {
@@ -61,6 +72,8 @@ const DEFAULT_PK: Record<string, string[]> = {
   chat_employee_permissions: ['employee_email'],
   internal_cron_config: ['key'],
   admin_login_limits: ['key_hash'],
+  team_tracking_settings: ['team_id'],
+  team_members: ['organization_id', 'user_id'],
 };
 
 function matchesOrClause(row: Row, expr: string): boolean {
@@ -148,6 +161,16 @@ export function createMockFullSupabase() {
     chat_calls: [],
     chat_call_participants: [],
     chat_call_signals: [],
+    teams: [],
+    team_members: [],
+    team_tracking_settings: [],
+    alert_rules: [],
+    alert_rule_teams: [],
+    alert_rule_websites: [],
+    alert_rule_recipients: [],
+    alert_rule_exceptions: [],
+    alert_logs: [],
+    alert_notification_logs: [],
   };
 
   const storageFiles = new Map<string, { bucket: string; path: string; bytes: Uint8Array; contentType: string }>();
@@ -170,8 +193,10 @@ export function createMockFullSupabase() {
         const allSame = spec.cols.every((c) => {
           const a = row[c];
           const b = candidate[c];
-          if (c === 'email' || c === 'slug') return String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
-          return a === b;
+          if (c === 'email' || c === 'slug' || c === 'recipient_email' || c === 'code' || (table === 'teams' && c === 'name')) {
+            return String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+          }
+          return (a ?? null) === (b ?? null);
         });
         if (allSame) return true;
       }
@@ -261,6 +286,10 @@ export function createMockFullSupabase() {
       'chat_message_reactions', 'chat_message_receipts', 'chat_user_presence', 'chat_org_settings',
       'chat_employee_permissions', 'chat_reported_messages', 'chat_audit_events',
       'chat_calls', 'chat_call_participants', 'chat_call_signals',
+      'teams', 'team_members', 'team_tracking_settings',
+      'alert_rules', 'alert_rule_teams', 'alert_rule_websites',
+      'alert_rule_recipients', 'alert_rule_exceptions',
+      'alert_logs', 'alert_notification_logs',
     ];
     for (const t of orgScoped) {
       tables[t] = ensureTable(t).filter((r) => r.organization_id !== orgId);
@@ -281,9 +310,13 @@ export function createMockFullSupabase() {
       'time_segments', 'screenshots', 'employee_audit_logs', 'usb_events',
       'application_logs', 'employee_shift_assignments', 'attendance_records',
       'break_sessions', 'leave_balances', 'leave_requests',
+      'team_members', 'alert_rule_exceptions', 'alert_rule_recipients', 'alert_logs',
     ];
     for (const t of userScoped) {
       tables[t] = ensureTable(t).filter((r) => r.user_id !== userId);
+    }
+    for (const team of ensureTable('teams')) {
+      if (team.manager_user_id === userId) team.manager_user_id = null;
     }
     tables.live_screen_sessions = ensureTable('live_screen_sessions').filter(
       (r) => r.employee_id !== userId,
@@ -436,6 +469,7 @@ export function createMockFullSupabase() {
                 created_at: item.created_at ?? now,
                 updated_at: item.updated_at ?? now,
                 ...(table === 'screenshots' ? { is_flagged: item.is_flagged ?? false } : {}),
+                ...(table === 'attendance_records' ? { check_out_at: item.check_out_at ?? null } : {}),
                 ...(table === 'work_shifts' ? { is_active: item.is_active ?? true } : {}),
                 ...(table === 'break_types' ? { is_active: item.is_active ?? true } : {}),
                 ...(table === 'leave_types' ? { is_active: item.is_active ?? true } : {}),
@@ -471,6 +505,8 @@ export function createMockFullSupabase() {
                   created_at: item.created_at ?? now,
                   updated_at: item.updated_at ?? now,
                   ...(table === 'screenshots' ? { is_flagged: item.is_flagged ?? false } : {}),
+                ...(table === 'attendance_records' ? { check_out_at: item.check_out_at ?? null } : {}),
+                  ...(table === 'chat_conversation_members' ? { joined_at: item.joined_at ?? now, removed_at: item.removed_at ?? null } : {}),
                   ...(table === 'workspace_settings' ? {
                     timezone: 'Asia/Kolkata',
                     screenshot_interval_seconds: 300,
@@ -542,6 +578,44 @@ export function createMockFullSupabase() {
                 resultRows.push({ ...r });
                 if (table === 'organizations') cascadeDeleteOrg(String(r.id));
                 if (table === 'approved_users') cascadeDeleteUser(String(r.user_id));
+                if (table === 'teams') {
+                  const tid = String(r.id);
+                  tables.team_members = ensureTable('team_members').filter((m) => m.team_id !== tid);
+                  tables.team_tracking_settings = ensureTable('team_tracking_settings').filter((s) => s.team_id !== tid);
+                  tables.alert_rule_teams = ensureTable('alert_rule_teams').filter((rt) => rt.team_id !== tid);
+                  for (const child of ensureTable('teams')) {
+                    if (child.parent_team_id === tid) child.parent_team_id = null;
+                  }
+                  for (const log of ensureTable('alert_logs')) {
+                    if (log.team_id === tid) log.team_id = null;
+                  }
+                }
+                if (table === 'alert_rules') {
+                  const rid = String(r.id);
+                  tables.alert_rule_teams = ensureTable('alert_rule_teams').filter((rt) => rt.rule_id !== rid);
+                  tables.alert_rule_websites = ensureTable('alert_rule_websites').filter((rw) => rw.rule_id !== rid);
+                  tables.alert_rule_recipients = ensureTable('alert_rule_recipients').filter((rr) => rr.rule_id !== rid);
+                  tables.alert_rule_exceptions = ensureTable('alert_rule_exceptions').filter((re) => re.rule_id !== rid);
+                  for (const log of ensureTable('alert_logs')) {
+                    if (log.rule_id === rid) log.rule_id = null;
+                  }
+                }
+                if (table === 'alert_logs') {
+                  const aid = String(r.id);
+                  tables.alert_notification_logs = ensureTable('alert_notification_logs').filter((n) => n.alert_log_id !== aid);
+                }
+                if (table === 'chat_conversations') {
+                  const cid = String(r.id);
+                  const callIds = new Set(
+                    ensureTable('chat_calls').filter((c) => c.conversation_id === cid).map((c) => String(c.id)),
+                  );
+                  tables.chat_conversation_members = ensureTable('chat_conversation_members').filter((m) => m.conversation_id !== cid);
+                  tables.chat_messages = ensureTable('chat_messages').filter((m) => m.conversation_id !== cid);
+                  tables.chat_message_attachments = ensureTable('chat_message_attachments').filter((a) => a.conversation_id !== cid);
+                  tables.chat_calls = ensureTable('chat_calls').filter((c) => c.conversation_id !== cid);
+                  tables.chat_call_participants = ensureTable('chat_call_participants').filter((p) => !callIds.has(String(p.call_id)));
+                  tables.chat_call_signals = ensureTable('chat_call_signals').filter((s) => !callIds.has(String(s.call_id)));
+                }
               } else {
                 kept.push(r);
               }
@@ -645,7 +719,83 @@ export function createMockFullSupabase() {
         del('attendance_sessions', (r) => r.status === 'checked_out' && String(r.checked_out_at ?? '') < cutoff);
         del('usb_events', (r) => String(r.timestamp ?? '') < cutoff);
         del('application_logs', (r) => String(r.local_date ?? '') < cutoffDate);
+        const removedAlerts = new Set(
+          ensureTable('alert_logs')
+            .filter((r) => r.organization_id === orgId && String(r.triggered_at ?? '') < cutoff)
+            .map((r) => String(r.id)),
+        );
+        if (removedAlerts.size > 0) {
+          del('alert_logs', (r) => removedAlerts.has(String(r.id)));
+          tables.alert_notification_logs = ensureTable('alert_notification_logs').filter(
+            (n) => !removedAlerts.has(String(n.alert_log_id)),
+          );
+        }
+        const expiredCallIds = new Set(
+          ensureTable('chat_calls')
+            .filter(
+              (r) =>
+                r.organization_id === orgId &&
+                ['ended', 'missed', 'declined'].includes(String(r.status)) &&
+                String(r.ended_at ?? r.created_at ?? '') < cutoff,
+            )
+            .map((r) => String(r.id)),
+        );
+        if (expiredCallIds.size > 0) {
+          del('chat_calls', (r) => expiredCallIds.has(String(r.id)));
+          tables.chat_call_participants = ensureTable('chat_call_participants').filter((p) => !expiredCallIds.has(String(p.call_id)));
+          tables.chat_call_signals = ensureTable('chat_call_signals').filter((s) => !expiredCallIds.has(String(s.call_id)));
+        }
         return { data: deleted, error: null };
+      }
+      if (name === 'review_leave_atomic') {
+        const orgId = String(args.p_organization_id);
+        const reqId = String(args.p_request_id);
+        const decision = String(args.p_decision);
+        const actorUserId = String(args.p_actor_user_id);
+        const remarks = args.p_remarks == null ? null : String(args.p_remarks);
+        if (decision !== 'approved' && decision !== 'rejected') {
+          return { data: null, error: { message: 'Invalid leave decision' } };
+        }
+        const req = ensureTable('leave_requests').find((r) => r.id === reqId && r.organization_id === orgId);
+        if (!req) return { data: null, error: { message: 'LEAVE_NOT_FOUND' } };
+        if (req.status !== 'pending') return { data: null, error: { message: 'LEAVE_ALREADY_PROCESSED' } };
+        const reqYear = Number(String(req.from_date).slice(0, 4));
+        const lt = ensureTable('leave_types').find((l) => l.id === req.leave_type_id && l.organization_id === orgId);
+        let bal = ensureTable('leave_balances').find(
+          (b) =>
+            b.organization_id === orgId &&
+            b.user_id === req.user_id &&
+            b.leave_type_id === req.leave_type_id &&
+            Number(b.year) === reqYear,
+        );
+        const nowIso = new Date().toISOString();
+        if (!bal) {
+          bal = {
+            id: crypto.randomUUID(),
+            organization_id: orgId,
+            user_id: req.user_id,
+            leave_type_id: req.leave_type_id,
+            year: reqYear,
+            allocated_days: Number(lt?.default_annual_quota ?? 0),
+            used_days: 0,
+            pending_days: 0,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          tables.leave_balances.push(bal);
+        }
+        const days = Number(req.total_days ?? 0);
+        bal.pending_days = Math.max(0, Math.round((Number(bal.pending_days ?? 0) - days) * 10) / 10);
+        if (decision === 'approved') {
+          bal.used_days = Math.round((Number(bal.used_days ?? 0) + days) * 10) / 10;
+        }
+        bal.updated_at = nowIso;
+        req.status = decision;
+        req.reviewed_by = actorUserId;
+        req.reviewed_at = nowIso;
+        req.remarks = remarks;
+        req.updated_at = nowIso;
+        return { data: { ...req }, error: null };
       }
       if (name === 'super_dashboard_snapshot') {
         const orgs = ensureTable('organizations').map((org) => {

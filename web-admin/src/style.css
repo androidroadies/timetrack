@@ -1364,6 +1364,19 @@ textarea.input {
   box-shadow: var(--shadow-sm);
 }
 
+.stat-card-compact {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+
 .panel-title {
   @apply flex flex-col gap-[2px];
 }
@@ -1450,6 +1463,23 @@ th.actions-col,
 td.actions-col {
   text-align: right;
   width: 1%;
+}
+
+th.perm-col,
+td.perm-col {
+  text-align: center;
+  width: 1%;
+}
+
+.attendance-daily-table th {
+  padding: 9px 7px;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.attendance-daily-table td {
+  padding: 9px 7px;
+  font-size: 12.5px;
 }
 
 td.table-wrap-cell {
@@ -1863,6 +1893,15 @@ td.table-wrap-cell {
   margin: 0;
 }
 
+.checkbox-row:has(input:disabled) {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.checkbox-row input:disabled {
+  cursor: not-allowed;
+}
+
 .settings-footer {
   display: flex;
   align-items: center;
@@ -2000,6 +2039,8 @@ dialog.overlay::backdrop {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
 }
 
 .lightbox {
@@ -2694,10 +2735,11 @@ dialog.overlay::backdrop {
 }
 .sa-modal { width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 24px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--shadow-lg); }
 .sa-modal-sm { max-width: 440px; }
-.sa-modal h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--text); }
+.sa-modal h2,
+.sa-modal h3 { margin: 0; font-size: 17px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
 .sa-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .sa-span-2 { grid-column: span 2; }
-.sa-modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; }
+.sa-modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
 .sa-org-banner { background: var(--accent-soft); border-bottom: 1px solid var(--border); padding: 8px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--text); flex-wrap: wrap; }
 @media (max-width: 900px) {
   .sa-table-wrap,

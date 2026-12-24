@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity as ActivityIcon, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
-import type { Activity, ApplicationLog, Device, GalleryResponse, User } from './api';
+import type { Activity, ApplicationLog, Device, GalleryResponse, TeamSummary, User } from './api';
 import { AdminLiveScreen } from './AdminLiveScreen';
-import { Badge } from './components';
+import { Badge, EmptyState, LoadingState } from './components';
 import { formatDurationSeconds, formatTime12h, getInitials, getZonedHourAndMinutes } from './formatters';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
 
@@ -13,10 +13,32 @@ type Props = {
   onlineWindow?: number;
   devices: Device[];
   activities: Activity[];
+  teams?: TeamSummary[];
+  onAssignTeam?: (userId: string, nextTeamId: string) => Promise<void>;
   loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
   liveScreenCall: <T>(action: string, payload?: Record<string, unknown>) => Promise<T>;
   onClose: () => void;
 };
+
+function formatSegmentType(type: string): string {
+  switch (type.toLowerCase()) {
+    case 'monitoring':
+    case 'monitored':
+    case 'active':
+      return 'Active';
+    case 'idle':
+      return 'Idle';
+    case 'manual_pause':
+    case 'paused_manual':
+    case 'paused':
+      return 'Manual pause';
+    case 'system_pause':
+    case 'paused_system':
+      return 'System pause';
+    default:
+      return type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+}
 
 function websiteHost(url: string | null): string | undefined {
   if (!url || !/^https?:\/\//i.test(url)) return undefined;
@@ -189,10 +211,13 @@ export function EmployeeDetailDrawer({
   onlineWindow = 180_000,
   devices,
   activities,
+  teams = [],
+  onAssignTeam,
   loadGallery,
   liveScreenCall,
   onClose,
 }: Props) {
+  const [updatingTeam, setUpdatingTeam] = useState(false);
   const [gallery, setGallery] = useState<GalleryResponse | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -251,7 +276,9 @@ export function EmployeeDetailDrawer({
 
   const userDevices = useMemo(() => devices.filter((device) => device.user_id === userId), [userId, devices]);
   const userActivities = useMemo(
-    () => gallery?.activities ?? activities.filter((activity) => activity.user_id === userId && activity.local_date === date),
+    () => (gallery?.activities ?? activities).filter((activity) =>
+      (!activity.user_id || activity.user_id === userId) && (!activity.local_date || activity.local_date === date)
+    ),
     [gallery, activities, userId, date]
   );
   const userSegments = useMemo(
@@ -387,14 +414,44 @@ export function EmployeeDetailDrawer({
             <div className="min-w-0">
               <div className="emp-drawer-name-row">
                 <h3 className="wrap-anywhere">{user.name}</h3>
-                <Badge tone={user.role === 'admin' ? 'accent' : 'neutral'}>
-                  {user.role === 'admin' ? 'Admin' : 'Employee'}
+                <Badge tone={user.role === 'admin' ? 'accent' : user.role === 'manager' ? 'warning' : 'neutral'}>
+                  {user.role === 'admin' ? 'Admin' : user.role === 'manager' ? 'Team Manager' : 'Employee'}
                 </Badge>
                 <Badge tone={user.status === 'active' ? 'positive' : 'danger'} dot>
                   {user.status === 'active' ? 'Active' : 'Suspended'}
                 </Badge>
+                <Badge tone={user.team_name ? 'accent' : 'warning'}>
+                  {user.team_name || 'Unassigned'}
+                </Badge>
               </div>
-              <p className="emp-drawer-email wrap-anywhere">{user.email}</p>
+              <p className="emp-drawer-email wrap-anywhere">
+                {user.email}
+                {user.employee_code ? ` · ID: ${user.employee_code}` : ''}
+                {user.shift_name ? ` · Shift: ${user.shift_name}` : ''}
+              </p>
+              {onAssignTeam && teams.length > 0 && (
+                <div className="mt-[6px] flex items-center gap-[8px]">
+                  <span className="muted text-[12px]">Team:</span>
+                  <select
+                    className="select toolbar-select"
+                    style={{ height: 28, fontSize: 12, minWidth: 160 }}
+                    aria-label="Employee team assignment"
+                    disabled={updatingTeam}
+                    value={user.team_id || 'unassigned'}
+                    onChange={(e) => {
+                      setUpdatingTeam(true);
+                      void onAssignTeam(user.user_id, e.target.value).finally(() => setUpdatingTeam(false));
+                    }}
+                  >
+                    <option value="unassigned">Unassigned</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.parent_team_name ? `${t.parent_team_name} / ${t.name}` : t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           </div>
 
@@ -552,18 +609,21 @@ export function EmployeeDetailDrawer({
               </span>
             </div>
             <UsageTable key={gallery ? 'loaded' : 'pending'} usage={topUsage.slice(0, 15)} emptyState={
-              <div className="emp-empty-state" role="status">
-                {loadFailed ? (
-                  <>
-                    <span>Could not load activity for this day.</span>
+              loadFailed ? (
+                <EmptyState
+                  icon={<Inbox size={22} />}
+                  title="Could not load activity for this day"
+                  action={
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRetryCount((count) => count + 1)}>
                       Retry
                     </button>
-                  </>
-                ) : gallery ? (
-                  <><Inbox size={24} aria-hidden="true" />No app or website usage recorded</>
-                ) : 'Loading activity…'}
-              </div>
+                  }
+                />
+              ) : gallery ? (
+                <EmptyState icon={<Inbox size={22} />} title="No app or website usage recorded" />
+              ) : (
+                <LoadingState message="Loading activity…" />
+              )
             } />
           </section>
 
@@ -581,16 +641,19 @@ export function EmployeeDetailDrawer({
                 {userSegments.length === 0 ? (
                   <tr>
                     <td colSpan={3}>
-                      <div className="emp-empty-state">
-                        <Inbox size={32} aria-hidden="true" />
-                        <span>{loadFailed ? 'Activity unavailable' : gallery ? 'No data' : 'Loading activity…'}</span>
-                      </div>
+                      {loadFailed ? (
+                        <EmptyState icon={<Inbox size={22} />} title="Activity unavailable" />
+                      ) : gallery ? (
+                        <EmptyState icon={<Inbox size={22} />} title="No activity segments recorded" />
+                      ) : (
+                        <LoadingState message="Loading activity…" />
+                      )}
                     </td>
                   </tr>
                 ) : (
                   userSegments.slice(0, 20).map((seg) => (
                     <tr key={seg.id}>
-                      <td>{seg.reason || seg.type}</td>
+                      <td>{seg.reason || formatSegmentType(seg.type)}</td>
                       <td>{deviceNameById.get(seg.device_id) || seg.device_id}</td>
                       <td className="tabular">
                         {formatTime12h(seg.start_at, timezone)}

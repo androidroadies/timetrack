@@ -71,8 +71,13 @@ export async function getGoogleDriveToken(): Promise<string> {
   return cachedToken.token
 }
 
+const DRIVE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+
 async function findOrCreateFolder(token: string, name: string, parentId: string): Promise<string> {
-  const safeName = name.replace(/'/g, "\\'")
+  if (!DRIVE_ID_RE.test(parentId)) {
+    throw new Error('Invalid Google Drive parent folder ID')
+  }
+  const safeName = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
   const q = `name = '${safeName}' and '${parentId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
   const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`
   const searchRes = await fetch(searchUrl, { headers: { Authorization: `Bearer ${token}` } })

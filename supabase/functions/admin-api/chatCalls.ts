@@ -5,8 +5,57 @@ const RING_TIMEOUT_MS = 45_000
 const HEARTBEAT_TIMEOUT_MS = 30_000
 const MAX_MESH_VIDEO_SENDERS = 6
 const MAX_SIGNAL_PAYLOAD_BYTES = 65_536
+const MAX_SIGNALS_PER_MINUTE = 120
+const MAX_ICE_CANDIDATES_PER_SIGNAL = 50
 
 const VALID_SIGNAL_TYPES = new Set(['offer', 'answer', 'ice', 'renegotiate'])
+const VALID_SDP_TYPES = new Set(['offer', 'answer', 'pranswer', 'rollback'])
+
+function validateAndSanitizeSignalPayload(
+  signalType: string,
+  payload: Record<string, unknown>,
+  fail: (status: number, message: string) => never,
+): Record<string, unknown> {
+  if (signalType === 'offer' || signalType === 'answer' || signalType === 'renegotiate') {
+    const rawSdp = payload.sdp
+    if (!rawSdp || typeof rawSdp !== 'object' || Array.isArray(rawSdp)) {
+      fail(400, 'Valid SDP description is required')
+    }
+    const sdpObj = rawSdp as Record<string, unknown>
+    const sdpType = typeof sdpObj.type === 'string' ? sdpObj.type : ''
+    const sdpText = typeof sdpObj.sdp === 'string' ? sdpObj.sdp : ''
+    if (!VALID_SDP_TYPES.has(sdpType) || !sdpText.startsWith('v=0') || sdpText.length > 60_000) {
+      fail(400, 'Invalid SDP description')
+    }
+    const sanitized: Record<string, unknown> = {
+      sdp: { type: sdpType, sdp: sdpText },
+    }
+    if (payload.screenStreamId !== undefined) {
+      if (payload.screenStreamId !== null && (typeof payload.screenStreamId !== 'string' || payload.screenStreamId.length > 128)) {
+        fail(400, 'Invalid screenStreamId')
+      }
+      sanitized.screenStreamId = payload.screenStreamId
+    }
+    return sanitized
+  }
+
+  // ICE candidate batch or single candidate
+  if (Array.isArray(payload.candidates)) {
+    if (payload.candidates.length === 0 || payload.candidates.length > MAX_ICE_CANDIDATES_PER_SIGNAL) {
+      fail(400, 'Invalid ICE candidates batch')
+    }
+    for (const c of payload.candidates) {
+      if (!c || typeof c !== 'object' || Array.isArray(c)) {
+        fail(400, 'Invalid ICE candidate entry')
+      }
+    }
+    return { candidates: payload.candidates }
+  }
+  if (payload.candidate && typeof payload.candidate === 'object' && !Array.isArray(payload.candidate)) {
+    return { candidate: payload.candidate }
+  }
+  fail(400, 'ICE signal must include candidate or candidates')
+}
 
 function normEmail(email: string): string {
   return email.trim().toLowerCase()
@@ -114,16 +163,19 @@ async function hydrateCall(
   call: Record<string, unknown>,
   nameMap?: Map<string, string>,
   convNameMap?: Map<string, string | null>,
+  prefetchedParts?: Array<Record<string, unknown>>,
 ) {
   const callId = String(call.id)
-  const parts = (ctx.checked(
-    await ctx.db
-      .from('chat_call_participants')
-      .select('*')
-      .eq('call_id', callId)
-      .eq('organization_id', orgId)
-      .order('created_at', { ascending: true }),
-  ) ?? []) as Array<Record<string, unknown>>
+  const parts =
+    prefetchedParts ??
+    ((ctx.checked(
+      await ctx.db
+        .from('chat_call_participants')
+        .select('*')
+        .eq('call_id', callId)
+        .eq('organization_id', orgId)
+        .order('created_at', { ascending: true }),
+    ) ?? []) as Array<Record<string, unknown>>)
 
   const initiator = normEmail(String(call.initiated_by))
   const convId = String(call.conversation_id)
@@ -235,17 +287,21 @@ export async function reconcileCall(
   orgId: string,
   call: Record<string, unknown>,
   nowMs = Date.now(),
+  prefetchedParts?: Array<Record<string, unknown>>,
 ): Promise<Record<string, unknown>> {
   if (call.status !== 'ringing' && call.status !== 'active') return call
 
   const callId = String(call.id)
-  const parts = (ctx.checked(
-    await ctx.db
-      .from('chat_call_participants')
-      .select('*')
-      .eq('call_id', callId)
-      .eq('organization_id', orgId),
-  ) ?? []) as Array<Record<string, unknown>>
+  const parts =
+    prefetchedParts ??
+    ((ctx.checked(
+      await ctx.db
+        .from('chat_call_participants')
+        .select('*')
+        .eq('call_id', callId)
+        .eq('organization_id', orgId)
+        .order('created_at', { ascending: true }),
+    ) ?? []) as Array<Record<string, unknown>>)
 
   const nowIso = new Date(nowMs).toISOString()
   let mutatedParts = false
@@ -265,6 +321,9 @@ export async function reconcileCall(
           .eq('id', p.id)
           .eq('organization_id', orgId)
         p.status = 'left'
+        p.video_enabled = false
+        p.screen_sharing = false
+        p.left_at = nowIso
         mutatedParts = true
       }
     }
@@ -301,7 +360,152 @@ export async function reconcileCall(
 }
 
 /**
+ * Removes a user from any active/ringing calls in an organization (optionally scoped to one conversation)
+ * and finalizes calls that can no longer continue. Called on employee suspend/delete, session revoke,
+ * and group removal/leave.
+ */
+export async function cleanupUserCalls(
+  ctx: Pick<ChatHelpers, 'db' | 'checked'>,
+  orgId: string,
+  userEmail: string,
+  conversationId?: string,
+): Promise<void> {
+  const normalized = normEmail(userEmail)
+  if (!normalized) return
+  try {
+    const activeParts = (ctx.checked(
+      await ctx.db
+        .from('chat_call_participants')
+        .select('id,call_id,status')
+        .eq('organization_id', orgId)
+        .eq('employee_email', normalized)
+        .in('status', ['ringing', 'joined']),
+    ) ?? []) as Array<{ id: string; call_id: string; status: string }>
+
+    if (activeParts.length === 0) return
+
+    const candidateCallIds = [...new Set(activeParts.map((p) => String(p.call_id)))]
+    let callQuery = ctx.db
+      .from('chat_calls')
+      .select('*')
+      .eq('organization_id', orgId)
+      .in('id', candidateCallIds)
+      .in('status', ['ringing', 'active'])
+    if (conversationId) callQuery = callQuery.eq('conversation_id', conversationId)
+
+    const liveCalls = (ctx.checked(await callQuery) ?? []) as Array<Record<string, unknown>>
+    const targetCallIds = conversationId
+      ? new Set(liveCalls.map((c) => String(c.id)))
+      : new Set(candidateCallIds)
+
+    if (targetCallIds.size === 0) return
+    const targetIdsArr = [...targetCallIds]
+    const nowIso = new Date().toISOString()
+
+    await ctx.db
+      .from('chat_call_participants')
+      .update({
+        status: 'left',
+        video_enabled: false,
+        screen_sharing: false,
+        left_at: nowIso,
+      })
+      .eq('organization_id', orgId)
+      .eq('employee_email', normalized)
+      .in('call_id', targetIdsArr)
+      .in('status', ['ringing', 'joined'])
+
+    await ctx.db
+      .from('chat_call_signals')
+      .delete()
+      .eq('organization_id', orgId)
+      .in('call_id', targetIdsArr)
+      .eq('from_email', normalized)
+    await ctx.db
+      .from('chat_call_signals')
+      .delete()
+      .eq('organization_id', orgId)
+      .in('call_id', targetIdsArr)
+      .eq('to_email', normalized)
+
+    if (liveCalls.length === 0) return
+    const allCallParts = (ctx.checked(
+      await ctx.db
+        .from('chat_call_participants')
+        .select('*')
+        .eq('organization_id', orgId)
+        .in('call_id', liveCalls.map((c) => String(c.id))),
+    ) ?? []) as Array<Record<string, unknown>>
+    const partsByCall = new Map<string, Array<Record<string, unknown>>>()
+    for (const p of allCallParts) {
+      const cid = String(p.call_id)
+      const list = partsByCall.get(cid)
+      if (list) list.push(p)
+      else partsByCall.set(cid, [p])
+    }
+
+    const fullCtx: ChatHelpers = {
+      db: ctx.db,
+      checked: ctx.checked,
+      fail: (_s, m) => {
+        throw new Error(m)
+      },
+    }
+    for (const call of liveCalls) {
+      const parts = partsByCall.get(String(call.id)) ?? []
+      const remainingJoined = parts.filter((p) => p.status === 'joined')
+      const remainingRinging = parts.filter((p) => p.status === 'ringing')
+      if (remainingJoined.length === 0) {
+        const nextStatus = call.connected_at ? 'ended' : 'missed'
+        await finalizeCall(fullCtx, orgId, call, nextStatus, 'participant_removed', normalized)
+      } else if (call.mode === 'direct' && remainingJoined.length <= 1 && remainingRinging.length === 0) {
+        const nextStatus = call.connected_at ? 'ended' : 'missed'
+        await finalizeCall(fullCtx, orgId, call, nextStatus, 'participant_removed', normalized)
+      }
+    }
+  } catch {
+    // Best-effort cleanup so rolling migrations without chat_calls do not fail user lifecycle actions
+  }
+}
+
+/**
+ * Ends all active/ringing calls for an organization (e.g., when organization is deactivated).
+ */
+export async function cleanupOrgCalls(
+  ctx: Pick<ChatHelpers, 'db' | 'checked'>,
+  orgId: string,
+): Promise<void> {
+  try {
+    const nowIso = new Date().toISOString()
+    const ended = (ctx.checked(
+      await ctx.db
+        .from('chat_calls')
+        .update({ status: 'ended', ended_at: nowIso, end_reason: 'org_deactivated', updated_at: nowIso })
+        .eq('organization_id', orgId)
+        .in('status', ['ringing', 'active'])
+        .select('id'),
+    ) ?? []) as Array<{ id: string }>
+    if (ended.length === 0) return
+    const callIds = ended.map((c) => String(c.id))
+    await ctx.db
+      .from('chat_call_participants')
+      .update({ status: 'left', video_enabled: false, screen_sharing: false, left_at: nowIso })
+      .eq('organization_id', orgId)
+      .in('call_id', callIds)
+      .in('status', ['ringing', 'joined'])
+    await ctx.db
+      .from('chat_call_signals')
+      .delete()
+      .eq('organization_id', orgId)
+      .in('call_id', callIds)
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+/**
  * Fetches live active/ringing calls for the user's conversations (used by bootstrap & inbox poll).
+ * Batches all participant fetches into a single O(1) query to eliminate N+1 DB round-trips.
  */
 export async function loadActiveCallsForUser(
   ctx: ChatHelpers,
@@ -330,12 +534,35 @@ export async function loadActiveCallsForUser(
 
   const activeCallsByConv: Record<string, Record<string, unknown>> = {}
   const incomingCalls: Array<Record<string, unknown>> = []
+  if (rows.length === 0) return { activeCallsByConv, incomingCalls }
 
+  // Single batched query for all participants across all active/ringing calls (eliminates 2N N+1 queries)
+  const callIds = rows.map((r) => String(r.id))
+  const allParts = (ctx.checked(
+    await ctx.db
+      .from('chat_call_participants')
+      .select('*')
+      .eq('organization_id', orgId)
+      .in('call_id', callIds)
+      .order('created_at', { ascending: true }),
+  ) ?? []) as Array<Record<string, unknown>>
+
+  const partsByCallId = new Map<string, Array<Record<string, unknown>>>()
+  for (const p of allParts) {
+    const cid = String(p.call_id)
+    const list = partsByCallId.get(cid)
+    if (list) list.push(p)
+    else partsByCallId.set(cid, [p])
+  }
+
+  const nowMs = Date.now()
   for (const rawCall of rows) {
-    const reconciled = await reconcileCall(ctx, orgId, rawCall)
+    const cid = String(rawCall.id)
+    const callParts = partsByCallId.get(cid) ?? []
+    const reconciled = await reconcileCall(ctx, orgId, rawCall, nowMs, callParts)
     if (reconciled.status !== 'ringing' && reconciled.status !== 'active') continue
 
-    const hydrated = await hydrateCall(ctx, orgId, reconciled, nameMap, convNameMap)
+    const hydrated = await hydrateCall(ctx, orgId, reconciled, nameMap, convNameMap, callParts)
     activeCallsByConv[hydrated.conversation_id] = hydrated
 
     const myPart = hydrated.participants.find((p) => p.employee_email === actorEmail)
@@ -397,6 +624,79 @@ export async function handleDesktopChatCall(
     const nameMap = await loadUserNames(ctx, orgId)
     const convNameMap = new Map<string, string | null>([[conversationId, conv.name ? String(conv.name) : null]])
 
+    async function autoJoinExistingCall(
+      reconciled: Record<string, unknown>,
+      wantVideo: boolean,
+      audioMuted: boolean,
+      convNameMap: Map<string, string | null>,
+      nameMap: Map<string, string>,
+    ) {
+      const nowIso = new Date().toISOString()
+      const parts = (ctx.checked(
+        await ctx.db
+          .from('chat_call_participants')
+          .select('*')
+          .eq('call_id', reconciled.id)
+          .eq('organization_id', orgId)
+          .order('created_at', { ascending: true }),
+      ) ?? []) as Array<Record<string, unknown>>
+
+      const currentVideoCount = parts.filter(
+        (p) => p.status === 'joined' && p.video_enabled && normEmail(String(p.employee_email)) !== actorEmail,
+      ).length
+      const allowVideoSlot = wantVideo && orgSettings.allow_video_calls !== false && currentVideoCount < MAX_MESH_VIDEO_SENDERS
+      const videoCapReached = wantVideo && !allowVideoSlot
+
+      const upsertedPart = ctx.checked(
+        await ctx.db
+          .from('chat_call_participants')
+          .upsert(
+            {
+              call_id: reconciled.id,
+              organization_id: orgId,
+              employee_email: actorEmail,
+              status: 'joined',
+              audio_muted: audioMuted,
+              video_enabled: allowVideoSlot,
+              screen_sharing: false,
+              joined_at: nowIso,
+              left_at: null,
+              last_heartbeat_at: nowIso,
+            },
+            { onConflict: 'call_id,employee_email' },
+          )
+          .select('*')
+          .maybeSingle(),
+      ) as Record<string, unknown> | null
+
+      const nextParts = parts.filter((p) => normEmail(String(p.employee_email)) !== actorEmail)
+      if (upsertedPart) nextParts.push(upsertedPart)
+
+      const joinedCount = nextParts.filter((p) => p.status === 'joined').length
+      const nextCallStatus = joinedCount >= 2 || reconciled.status === 'active' ? 'active' : String(reconciled.status)
+      const updatedCall = ctx.checked(
+        await ctx.db
+          .from('chat_calls')
+          .update({
+            status: nextCallStatus,
+            connected_at: reconciled.connected_at ?? (nextCallStatus === 'active' ? nowIso : null),
+            peak_participants: Math.max(Number(reconciled.peak_participants ?? 1), joinedCount),
+            updated_at: nowIso,
+          })
+          .eq('id', reconciled.id)
+          .eq('organization_id', orgId)
+          .select('*')
+          .single(),
+      )
+
+      return {
+        call: await hydrateCall(ctx, orgId, updatedCall, nameMap, convNameMap, upsertedPart ? nextParts : undefined),
+        iceServers: getIceServers(),
+        maxVideoSenders: MAX_MESH_VIDEO_SENDERS,
+        videoCapReached,
+      }
+    }
+
     // Check for an existing active/ringing call in this conversation
     const existingRows = (ctx.checked(
       await ctx.db
@@ -411,65 +711,7 @@ export async function handleDesktopChatCall(
     for (const existing of existingRows) {
       const reconciled = await reconcileCall(ctx, orgId, existing)
       if (reconciled.status === 'ringing' || reconciled.status === 'active') {
-        // Auto-join existing active/ringing call in this conversation
-        const nowIso = new Date().toISOString()
-        const parts = (ctx.checked(
-          await ctx.db
-            .from('chat_call_participants')
-            .select('*')
-            .eq('call_id', reconciled.id)
-            .eq('organization_id', orgId),
-        ) ?? []) as Array<Record<string, unknown>>
-
-        const currentVideoCount = parts.filter(
-          (p) => p.status === 'joined' && p.video_enabled && normEmail(String(p.employee_email)) !== actorEmail,
-        ).length
-        const wantVideo = callType === 'video' && orgSettings.allow_video_calls !== false
-        const allowVideoSlot = wantVideo && currentVideoCount < MAX_MESH_VIDEO_SENDERS
-        const videoCapReached = wantVideo && !allowVideoSlot
-
-        ctx.checked(
-          await ctx.db.from('chat_call_participants').upsert(
-            {
-              call_id: reconciled.id,
-              organization_id: orgId,
-              employee_email: actorEmail,
-              status: 'joined',
-              audio_muted: false,
-              video_enabled: allowVideoSlot,
-              screen_sharing: false,
-              joined_at: nowIso,
-              left_at: null,
-              last_heartbeat_at: nowIso,
-            },
-            { onConflict: 'call_id,employee_email' },
-          ),
-        )
-
-        const joinedCount =
-          parts.filter((p) => p.status === 'joined' && normEmail(String(p.employee_email)) !== actorEmail).length + 1
-        const nextCallStatus = joinedCount >= 2 ? 'active' : String(reconciled.status)
-        const updatedCall = ctx.checked(
-          await ctx.db
-            .from('chat_calls')
-            .update({
-              status: nextCallStatus,
-              connected_at: reconciled.connected_at ?? (nextCallStatus === 'active' ? nowIso : null),
-              peak_participants: Math.max(Number(reconciled.peak_participants ?? 1), joinedCount),
-              updated_at: nowIso,
-            })
-            .eq('id', reconciled.id)
-            .eq('organization_id', orgId)
-            .select('*')
-            .single(),
-        )
-
-        return {
-          call: await hydrateCall(ctx, orgId, updatedCall, nameMap, convNameMap),
-          iceServers: getIceServers(),
-          maxVideoSenders: MAX_MESH_VIDEO_SENDERS,
-          videoCapReached,
-        }
+        return await autoJoinExistingCall(reconciled, callType === 'video', false, convNameMap, nameMap)
       }
     }
 
@@ -509,6 +751,20 @@ export async function handleDesktopChatCall(
       .single()
 
     if (insertRes.error?.code === '23505') {
+      // Simultaneous call_start race: auto-join the winning active call instead of returning 409
+      const winner = ctx.checked(
+        await ctx.db
+          .from('chat_calls')
+          .select('*')
+          .eq('organization_id', orgId)
+          .eq('conversation_id', conversationId)
+          .in('status', ['ringing', 'active'])
+          .limit(1)
+          .maybeSingle(),
+      ) as Record<string, unknown> | null
+      if (winner) {
+        return await autoJoinExistingCall(winner, callType === 'video', false, convNameMap, nameMap)
+      }
       ctx.fail(409, 'A call is already active in this conversation. Try joining it.')
     }
     const call = ctx.checked(insertRes) as Record<string, unknown>
@@ -564,6 +820,7 @@ export async function handleDesktopChatCall(
     assertCallsAllowed(wantVideo)
 
     const { call, conv } = await loadCallAndVerifyMember(body.callId)
+    if (conv.archived_at) ctx.fail(403, 'Cannot join a call in an archived conversation')
     const reconciled = await reconcileCall(ctx, orgId, call)
     if (reconciled.status !== 'ringing' && reconciled.status !== 'active') {
       ctx.fail(409, 'This call has already ended')
@@ -635,8 +892,33 @@ export async function handleDesktopChatCall(
 
   if (operation === 'call_decline') {
     const { call, conv } = await loadCallAndVerifyMember(body.callId)
-    const nowIso = new Date().toISOString()
+    const nameMap = await loadUserNames(ctx, orgId)
+    const convNameMap = new Map<string, string | null>([
+      [String(call.conversation_id), conv.name ? String(conv.name) : null],
+    ])
 
+    // Do not mutate participant state on an already-finalized call
+    if (call.status !== 'ringing' && call.status !== 'active') {
+      return { ok: true, call: await hydrateCall(ctx, orgId, call, nameMap, convNameMap) }
+    }
+    if (normEmail(String(call.initiated_by)) === actorEmail) {
+      ctx.fail(400, 'Call initiator cannot decline their own call')
+    }
+
+    const myPart = ctx.checked(
+      await ctx.db
+        .from('chat_call_participants')
+        .select('id,status')
+        .eq('call_id', call.id)
+        .eq('organization_id', orgId)
+        .eq('employee_email', actorEmail)
+        .maybeSingle(),
+    ) as { id: string; status: string } | null
+    if (myPart?.status === 'joined') {
+      ctx.fail(409, 'Cannot decline a call you have already joined')
+    }
+
+    const nowIso = new Date().toISOString()
     await ctx.db
       .from('chat_call_participants')
       .update({
@@ -648,23 +930,29 @@ export async function handleDesktopChatCall(
       .eq('call_id', call.id)
       .eq('organization_id', orgId)
       .eq('employee_email', actorEmail)
+      .eq('status', 'ringing')
 
     let latestCall = call
     if (call.mode === 'direct' && call.status === 'ringing') {
       latestCall = await finalizeCall(ctx, orgId, call, 'declined', 'declined', actorEmail)
     }
 
-    const nameMap = await loadUserNames(ctx, orgId)
-    const convNameMap = new Map<string, string | null>([
-      [String(call.conversation_id), conv.name ? String(conv.name) : null],
-    ])
     return { ok: true, call: await hydrateCall(ctx, orgId, latestCall, nameMap, convNameMap) }
   }
 
   if (operation === 'call_leave') {
     const { call, conv } = await loadCallAndVerifyMember(body.callId)
-    const nowIso = new Date().toISOString()
+    const nameMap = await loadUserNames(ctx, orgId)
+    const convNameMap = new Map<string, string | null>([
+      [String(call.conversation_id), conv.name ? String(conv.name) : null],
+    ])
 
+    // Do not overwrite finalized call participant history
+    if (call.status !== 'ringing' && call.status !== 'active') {
+      return { ok: true, call: await hydrateCall(ctx, orgId, call, nameMap, convNameMap) }
+    }
+
+    const nowIso = new Date().toISOString()
     await ctx.db
       .from('chat_call_participants')
       .update({
@@ -676,30 +964,26 @@ export async function handleDesktopChatCall(
       .eq('call_id', call.id)
       .eq('organization_id', orgId)
       .eq('employee_email', actorEmail)
+      .in('status', ['ringing', 'joined'])
 
     const parts = (ctx.checked(
       await ctx.db
         .from('chat_call_participants')
         .select('*')
         .eq('call_id', call.id)
-        .eq('organization_id', orgId),
+        .eq('organization_id', orgId)
+        .order('created_at', { ascending: true }),
     ) ?? []) as Array<Record<string, unknown>>
 
     const remainingJoined = parts.filter((p) => p.status === 'joined')
     let latestCall = call
-    if (call.status === 'ringing' || call.status === 'active') {
-      if (remainingJoined.length === 0) {
-        const endStatus = call.connected_at ? 'ended' : 'missed'
-        latestCall = await finalizeCall(ctx, orgId, call, endStatus, 'completed', actorEmail)
-      } else if (call.mode === 'direct' && remainingJoined.length <= 1 && call.status === 'active') {
-        latestCall = await finalizeCall(ctx, orgId, call, 'ended', 'completed', actorEmail)
-      }
+    if (remainingJoined.length === 0) {
+      const endStatus = call.connected_at ? 'ended' : 'missed'
+      latestCall = await finalizeCall(ctx, orgId, call, endStatus, 'completed', actorEmail)
+    } else if (call.mode === 'direct' && remainingJoined.length <= 1 && call.status === 'active') {
+      latestCall = await finalizeCall(ctx, orgId, call, 'ended', 'completed', actorEmail)
     }
 
-    const nameMap = await loadUserNames(ctx, orgId)
-    const convNameMap = new Map<string, string | null>([
-      [String(call.conversation_id), conv.name ? String(conv.name) : null],
-    ])
     return { ok: true, call: await hydrateCall(ctx, orgId, latestCall, nameMap, convNameMap) }
   }
 
@@ -730,9 +1014,22 @@ export async function handleDesktopChatCall(
   }
 
   if (operation === 'call_signal_send') {
+    assertCallsAllowed(false)
     const { call } = await loadCallAndVerifyMember(body.callId)
     if (call.status !== 'ringing' && call.status !== 'active') {
       ctx.fail(409, 'Call is no longer active')
+    }
+
+    // Per-user rate limit on WebRTC signaling to prevent DB flooding
+    const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString()
+    const recentSignalsRes = await ctx.db
+      .from('chat_call_signals')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', orgId)
+      .eq('from_email', actorEmail)
+      .gte('created_at', oneMinuteAgo)
+    if ((recentSignalsRes.count ?? 0) >= MAX_SIGNALS_PER_MINUTE) {
+      ctx.fail(429, 'Too many call signals sent. Please wait a moment.')
     }
 
     const toEmail = normEmail(String(body.toEmail ?? ''))
@@ -740,30 +1037,41 @@ export async function handleDesktopChatCall(
     if (!toEmail || toEmail === actorEmail) ctx.fail(400, 'Invalid signal recipient')
     if (!VALID_SIGNAL_TYPES.has(signalType)) ctx.fail(400, 'Invalid signal type')
 
-    const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+    const rawPayload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
       ? (body.payload as Record<string, unknown>)
       : null
-    if (!payload) ctx.fail(400, 'Signal payload is required')
-    const serialized = JSON.stringify(payload)
+    if (!rawPayload) ctx.fail(400, 'Signal payload is required')
+    const serialized = JSON.stringify(rawPayload)
     if (serialized.length > MAX_SIGNAL_PAYLOAD_BYTES) {
       ctx.fail(413, 'Signal payload too large')
     }
+    const payload = validateAndSanitizeSignalPayload(signalType, rawPayload, ctx.fail)
 
-    const parts = (ctx.checked(
-      await ctx.db
+    const [partsRes, targetMemRes, activeUsers] = await Promise.all([
+      ctx.db
         .from('chat_call_participants')
         .select('employee_email,status')
         .eq('call_id', call.id)
         .eq('organization_id', orgId)
         .in('employee_email', [actorEmail, toEmail]),
-    ) ?? []) as Array<{ employee_email: string; status: string }>
+      ctx.db
+        .from('chat_conversation_members')
+        .select('id')
+        .eq('conversation_id', String(call.conversation_id))
+        .eq('organization_id', orgId)
+        .eq('employee_email', toEmail)
+        .is('removed_at', null)
+        .maybeSingle(),
+      loadUserNames(ctx, orgId),
+    ])
 
+    const parts = (ctx.checked(partsRes) ?? []) as Array<{ employee_email: string; status: string }>
     const senderPart = parts.find((p) => normEmail(p.employee_email) === actorEmail)
     const targetPart = parts.find((p) => normEmail(p.employee_email) === toEmail)
     if (!senderPart || senderPart.status !== 'joined') {
       ctx.fail(403, 'You must be joined in the call to send signals')
     }
-    if (!targetPart || targetPart.status !== 'joined') {
+    if (!targetPart || targetPart.status !== 'joined' || !ctx.checked(targetMemRes) || !activeUsers.has(toEmail)) {
       return { ok: false, skipped: 'recipient_not_joined' }
     }
 
@@ -787,9 +1095,23 @@ export async function handleDesktopChatCall(
   }
 
   if (operation === 'call_media_state') {
+    assertCallsAllowed(body.videoEnabled === true)
     const { call, conv } = await loadCallAndVerifyMember(body.callId)
     if (call.status !== 'ringing' && call.status !== 'active') {
       ctx.fail(409, 'Call is no longer active')
+    }
+
+    const parts = (ctx.checked(
+      await ctx.db
+        .from('chat_call_participants')
+        .select('employee_email,status,video_enabled')
+        .eq('call_id', call.id)
+        .eq('organization_id', orgId),
+    ) ?? []) as Array<{ employee_email: string; status: string; video_enabled: boolean }>
+
+    const myPart = parts.find((p) => normEmail(p.employee_email) === actorEmail)
+    if (!myPart || myPart.status !== 'joined') {
+      ctx.fail(403, 'You must be joined in the call to update media state')
     }
 
     const patch: Record<string, unknown> = { last_heartbeat_at: new Date().toISOString() }
@@ -802,13 +1124,6 @@ export async function handleDesktopChatCall(
         if (orgSettings.allow_video_calls === false) {
           ctx.fail(403, 'Video calls are disabled by your organisation policy')
         }
-        const parts = (ctx.checked(
-          await ctx.db
-            .from('chat_call_participants')
-            .select('employee_email,status,video_enabled')
-            .eq('call_id', call.id)
-            .eq('organization_id', orgId),
-        ) ?? []) as Array<{ employee_email: string; status: string; video_enabled: boolean }>
         const otherVideoCount = parts.filter(
           (p) => p.status === 'joined' && p.video_enabled && normEmail(p.employee_email) !== actorEmail,
         ).length
@@ -823,17 +1138,22 @@ export async function handleDesktopChatCall(
       }
     }
 
-    ctx.checked(
+    const updatedPart = ctx.checked(
       await ctx.db
         .from('chat_call_participants')
         .update(patch)
         .eq('call_id', call.id)
         .eq('organization_id', orgId)
         .eq('employee_email', actorEmail)
-        .eq('status', 'joined'),
+        .eq('status', 'joined')
+        .select('id')
+        .maybeSingle(),
     )
+    if (!updatedPart) {
+      ctx.fail(403, 'You must be joined in the call to update media state')
+    }
 
-    // Promote call_type to video if someone turns on camera during a voice call
+    // Promote call_type to video if a joined participant turns on camera during a voice call
     if (patch.video_enabled === true && call.call_type === 'audio') {
       await ctx.db
         .from('chat_calls')
@@ -859,6 +1179,7 @@ export async function handleDesktopChatCall(
     const nameMap = await loadUserNames(ctx, orgId)
 
     if (callId) {
+      assertCallsAllowed(false)
       const { call, conv } = await loadCallAndVerifyMember(callId)
       const nowIso = new Date().toISOString()
 
@@ -871,35 +1192,56 @@ export async function handleDesktopChatCall(
         .eq('employee_email', actorEmail)
         .eq('status', 'joined')
 
-      const reconciled = await reconcileCall(ctx, orgId, call)
+      const callParts = (ctx.checked(
+        await ctx.db
+          .from('chat_call_participants')
+          .select('*')
+          .eq('call_id', call.id)
+          .eq('organization_id', orgId)
+          .order('created_at', { ascending: true }),
+      ) ?? []) as Array<Record<string, unknown>>
+
+      const reconciled = await reconcileCall(ctx, orgId, call, Date.now(), callParts)
       const convNameMap = new Map<string, string | null>([
         [String(reconciled.conversation_id), conv.name ? String(conv.name) : null],
       ])
-      const hydrated = await hydrateCall(ctx, orgId, reconciled, nameMap, convNameMap)
+      const hydrated = await hydrateCall(
+        ctx,
+        orgId,
+        reconciled,
+        nameMap,
+        convNameMap,
+        reconciled.status === 'ringing' || reconciled.status === 'active' ? callParts : undefined,
+      )
 
-      // Fetch unconsumed signals addressed to actorEmail
+      // Atomically claim & consume pending signals addressed to actorEmail (prevents duplicate delivery on concurrent polls)
       let signals: Array<Record<string, unknown>> = []
       if (reconciled.status === 'ringing' || reconciled.status === 'active') {
-        const rawSignals = (ctx.checked(
+        const pendingIds = (ctx.checked(
           await ctx.db
             .from('chat_call_signals')
-            .select('id,call_id,from_email,to_email,signal_type,payload,created_at')
+            .select('id')
             .eq('call_id', call.id)
             .eq('organization_id', orgId)
             .eq('to_email', actorEmail)
             .is('consumed_at', null)
             .order('created_at', { ascending: true })
             .limit(100),
-        ) ?? []) as Array<Record<string, unknown>>
+        ) ?? []) as Array<{ id: string }>
 
-        if (rawSignals.length > 0) {
-          const ids = rawSignals.map((s) => String(s.id))
-          await ctx.db
-            .from('chat_call_signals')
-            .update({ consumed_at: nowIso })
-            .in('id', ids)
-            .eq('organization_id', orgId)
-          signals = rawSignals
+        if (pendingIds.length > 0) {
+          const ids = pendingIds.map((s) => String(s.id))
+          signals = (ctx.checked(
+            await ctx.db
+              .from('chat_call_signals')
+              .update({ consumed_at: nowIso })
+              .in('id', ids)
+              .eq('organization_id', orgId)
+              .eq('to_email', actorEmail)
+              .is('consumed_at', null)
+              .select('id,call_id,from_email,to_email,signal_type,payload,created_at')
+              .order('created_at', { ascending: true }),
+          ) ?? []) as Array<Record<string, unknown>>
         }
       }
 

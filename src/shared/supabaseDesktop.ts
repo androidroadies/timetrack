@@ -24,6 +24,16 @@ export type AppUpdateState = {
   manualUpdate?: boolean;
 };
 
+export type TeamTrackingSettingsDTO = {
+  screenshot_tracking: boolean;
+  screenshot_interval_seconds: number;
+  activity_tracking: boolean;
+  website_tracking: boolean;
+  inactivity_tracking: boolean;
+  break_tracking: boolean;
+  alert_monitoring: boolean;
+};
+
 export type SupabaseDesktopState = {
   enabled: boolean;
   user: {
@@ -33,6 +43,8 @@ export type SupabaseDesktopState = {
     organization_id?: string | null;
     organization_name?: string | null;
   } | null;
+  team?: { id: string; name: string } | null;
+  teamTrackingSettings?: TeamTrackingSettingsDTO;
   status: 'idle' | 'monitoring' | 'paused_manual' | 'paused_system';
   seconds: number;
   idleSeconds: number;

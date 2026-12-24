@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
 import { getLocalDateParts, isWithinWorkingSchedule, startOfLocalDay } from '@shared/time';
 import { ACTIVITY_REASON_MAX_LENGTH, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
-import type { SupabaseDesktopState } from '@shared/supabaseDesktop';
+import type { SupabaseDesktopState, TeamTrackingSettingsDTO } from '@shared/supabaseDesktop';
 import type { LiveScreenInbox, LiveScreenOperation } from '@shared/liveScreen';
 import type { DailyActivityRecord, GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
 import { ActivityStore } from '../storage/activityStore';
@@ -14,7 +14,6 @@ import type { CryptoService } from '../security/cryptoService';
 import type { ScreenshotCaptureService } from '../screenshot/captureService';
 import type { SensitiveAppGuard } from '../screenshot/sensitiveAppGuard';
 import { WindowsMouseAudit, type MouseAuditEvent } from '../input/windowsMouseAudit';
-import { WindowsUsbAudit, type UsbAuditEvent } from '../input/windowsUsbAudit';
 import { AppUsageTracker, type AppLogEntry } from '../input/appUsageTracker';
 import { applyWindowsBrowserPolicy, applyWindowsBrowserPolicyAsAdmin } from '../input/windowsBrowserPolicy';
 import { normalizeBlockedUrls } from '../../../supabase/functions/_shared/blockedUrls';
@@ -67,8 +66,17 @@ export class SupabaseDesktopMonitor {
   private eventsPath: string | null = null;
   private retentionDays = 7;
   private readonly mouseAudit = new WindowsMouseAudit();
-  private readonly usbAudit = new WindowsUsbAudit();
   private readonly appTracker = new AppUsageTracker();
+  private teamInfo: { id: string; name: string } | null = null;
+  private teamTrackingSettings: TeamTrackingSettingsDTO = {
+    screenshot_tracking: true,
+    screenshot_interval_seconds: DEFAULT_GLOBAL_SETTINGS.screenshot_interval_seconds,
+    activity_tracking: true,
+    website_tracking: true,
+    inactivity_tracking: true,
+    break_tracking: true,
+    alert_monitoring: true,
+  };
   private appliedBrowserPolicy: string | undefined;
   private browserPolicyWarning: string | undefined;
   private browserPolicyNeedsAdmin = false;
@@ -78,7 +86,6 @@ export class SupabaseDesktopMonitor {
     getIdleSeconds?: () => number;
     validateAppVersion?: () => Promise<void>;
     windowsMouseScript?: string;
-    windowsUsbScript?: string;
   }) {}
 
   private async request<T>(action: string, payload: Record<string, unknown> = {}, token = this.session?.token): Promise<T> {
@@ -158,7 +165,6 @@ export class SupabaseDesktopMonitor {
     const remote = await this.request<{ settings: Record<string, unknown> }>('desktop_settings', {}, session.token);
     const userDir = path.join(this.deps.dir, 'supabase', crypto.createHash('sha256').update(session.user.user_id).digest('hex'));
     await this.mouseAudit.load(userDir);
-    await this.usbAudit.load(userDir);
     const queue = new OfflineQueueService(userDir, this.deps.crypto);
     await queue.init();
     const activity = new ActivityStore(userDir, this.deps.device);
@@ -206,6 +212,35 @@ export class SupabaseDesktopMonitor {
       sensitive_app_exclusions: Array.isArray(s.sensitive_app_exclusions) ? s.sensitive_app_exclusions.map(String) : DEFAULT_GLOBAL_SETTINGS.sensitive_app_exclusions,
       local_queue_max_mb: Number(s.local_queue_max_mb), local_queue_retention_days: Number(s.local_queue_retention_days),
     };
+    const teamId = typeof s.team_id === 'string' && s.team_id ? s.team_id : null;
+    const teamName = typeof s.team_name === 'string' && s.team_name ? s.team_name : null;
+    this.teamInfo = teamId && teamName ? { id: teamId, name: teamName } : null;
+    const rawTracking = s.team_tracking_settings as Partial<TeamTrackingSettingsDTO> | undefined;
+    if (rawTracking && typeof rawTracking === 'object') {
+      const effectiveInterval = Number(rawTracking.screenshot_interval_seconds);
+      this.teamTrackingSettings = {
+        screenshot_tracking: rawTracking.screenshot_tracking !== false,
+        screenshot_interval_seconds: Number.isInteger(effectiveInterval) && effectiveInterval >= 30 && effectiveInterval <= 3600
+          ? effectiveInterval
+          : this.settings.screenshot_interval_seconds,
+        activity_tracking: rawTracking.activity_tracking !== false,
+        website_tracking: rawTracking.website_tracking !== false,
+        inactivity_tracking: rawTracking.inactivity_tracking !== false,
+        break_tracking: rawTracking.break_tracking !== false,
+        alert_monitoring: rawTracking.alert_monitoring !== false,
+      };
+      this.settings.screenshot_interval_seconds = this.teamTrackingSettings.screenshot_interval_seconds;
+    } else {
+      this.teamTrackingSettings = {
+        screenshot_tracking: true,
+        screenshot_interval_seconds: this.settings.screenshot_interval_seconds,
+        activity_tracking: true,
+        website_tracking: true,
+        inactivity_tracking: true,
+        break_tracking: true,
+        alert_monitoring: true,
+      };
+    }
   }
 
   private async syncBrowserPolicy(value: unknown) {
@@ -250,7 +285,6 @@ export class SupabaseDesktopMonitor {
   }
   private stopInputAudits() {
     this.mouseAudit.stop();
-    this.usbAudit.stop();
     this.appTracker.stop();
   }
 
@@ -275,12 +309,16 @@ export class SupabaseDesktopMonitor {
     const session = this.session, queue = this.queue, activity = this.activity;
     if (!session || !queue || !activity) return;
     if (this.accessRevoked) return;
-    if (this.status === 'monitoring' && this.deps.windowsMouseScript) this.mouseAudit.start(this.deps.windowsMouseScript);
-    else this.mouseAudit.stop();
-    if (this.status === 'monitoring' && this.deps.windowsUsbScript) this.usbAudit.start(this.deps.windowsUsbScript);
-    else this.usbAudit.stop();
-    if (this.status === 'monitoring') this.appTracker.start();
-    else this.appTracker.stop();
+    if (this.status === 'monitoring' && this.teamTrackingSettings.activity_tracking && this.deps.windowsMouseScript) {
+      this.mouseAudit.start(this.deps.windowsMouseScript);
+    } else {
+      this.mouseAudit.stop();
+    }
+    if (this.status === 'monitoring' && (this.teamTrackingSettings.activity_tracking || this.teamTrackingSettings.website_tracking)) {
+      this.appTracker.start();
+    } else {
+      this.appTracker.stop();
+    }
     if (session.expires !== null && Date.parse(session.expires) <= Date.now()) {
       if (this.status !== 'idle') await activity.closeActiveSegment(session.user.user_id, this.settings.timezone);
       this.status = 'idle'; this.consent = false;
@@ -335,7 +373,7 @@ export class SupabaseDesktopMonitor {
           activity.recordInputActivity(1, inputAtIso);
         }
       }
-      if (!this.isIdle && osIdle >= threshold) {
+      if (!this.isIdle && this.teamTrackingSettings.inactivity_tracking && osIdle >= threshold) {
         const rec = await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(inputAtMs));
         if (this.status === 'monitoring') {
           const openIdle = [...rec.segments].reverse().find(seg => seg.type === 'idle' && seg.end_at === null);
@@ -359,6 +397,9 @@ export class SupabaseDesktopMonitor {
         if (inputMinute !== this.lastActiveAuditMinute && inputAtMs - this.lastActiveTransitionMs >= 2000) {
           this.lastActiveAuditMinute = inputMinute;
           this.pendingActiveEvents.push({ minute: inputMinute, timestamp: inputAtIso });
+          if (this.pendingActiveEvents.length > 480) {
+            this.pendingActiveEvents.splice(0, this.pendingActiveEvents.length - 480);
+          }
           if (this.eventsPath) await atomicWriteJson(this.eventsPath, this.pendingActiveEvents);
         }
       }
@@ -375,7 +416,7 @@ export class SupabaseDesktopMonitor {
         this.message = 'Paused outside configured working hours.';
       }
     }
-    if (this.status === 'monitoring' && Date.now() >= this.nextCapture) {
+    if (this.status === 'monitoring' && this.teamTrackingSettings.screenshot_tracking && Date.now() >= this.nextCapture) {
       this.nextCapture = Date.now() + this.settings.screenshot_interval_seconds * 1000;
       const excluded = await this.deps.guard.check(this.settings.sensitive_app_exclusions);
       if (excluded.excluded) this.message = 'Capture skipped for a sensitive application.';
@@ -432,14 +473,17 @@ export class SupabaseDesktopMonitor {
       }
       const snap = activity.getSnapshot();
       if (snap) {
-        const activeEventsToSend = this.pendingActiveEvents.slice(0, 120);
-        const mouseEvents = this.mouseAudit.snapshot();
-        const usbEvents = this.usbAudit.snapshot();
-        const applicationLogs = this.appTracker.snapshot();
-        await this.syncRecord(snap, identity, false, activeEventsToSend, mouseEvents, usbEvents, applicationLogs);
+        const activeEventsToSend = this.teamTrackingSettings.activity_tracking ? this.pendingActiveEvents.slice(0, 120) : [];
+        const mouseEvents = this.teamTrackingSettings.activity_tracking ? this.mouseAudit.snapshot() : [];
+        const rawAppLogs = (this.teamTrackingSettings.activity_tracking || this.teamTrackingSettings.website_tracking)
+          ? this.appTracker.snapshot()
+          : [];
+        const applicationLogs = this.teamTrackingSettings.website_tracking
+          ? rawAppLogs
+          : rawAppLogs.map((entry) => ({ ...entry, url: null }));
+        await this.syncRecord(snap, identity, false, activeEventsToSend, mouseEvents, applicationLogs);
         if (mouseEvents.length) await this.mouseAudit.acknowledge(mouseEvents);
-        if (usbEvents.length) await this.usbAudit.acknowledge(usbEvents);
-        if (applicationLogs.length) this.appTracker.acknowledge(applicationLogs);
+        if (rawAppLogs.length) this.appTracker.acknowledge(rawAppLogs);
         if (activeEventsToSend.length > 0) {
           this.pendingActiveEvents.splice(0, activeEventsToSend.length);
           if (this.eventsPath) await atomicWriteJson(this.eventsPath, this.pendingActiveEvents);
@@ -455,7 +499,6 @@ export class SupabaseDesktopMonitor {
 
   private async syncRecord(record: DailyActivityRecord, identity: Record<string, unknown>, historical: boolean,
     activeEvents: Array<{ minute: string; timestamp: string }> = [], mouseEvents: MouseAuditEvent[] = [],
-    usbEvents: UsbAuditEvent[] = [],
     applicationLogs: AppLogEntry[] = []) {
     const now = Date.now();
     const segments = record.segments.map(seg => ({
@@ -469,20 +512,22 @@ export class SupabaseDesktopMonitor {
       const live = !historical && index === batches.length - 1;
       await this.request('desktop_sync', { ...identity, localDate: record.date, timezone: record.timezone,
         historical: !live, status: live ? this.status : 'idle', isIdle: live && this.status === 'monitoring' && this.isIdle,
+        ...(live && this.isIdle && this.idleStartedAtMs ? { idleStartedAt: new Date(this.idleStartedAtMs).toISOString() } : {}),
         monitoredSeconds: record.monitored_seconds, idleSeconds: record.idle_seconds ?? 0,
         activeInputSeconds: record.active_input_seconds ?? 0, lastInputAt: record.last_input_at ?? null,
         manualPauseSeconds: record.manual_pause_seconds, systemPauseSeconds: record.system_pause_seconds,
         screenshotsCount: record.screenshots_count, segments: batches[index],
         activeEvents: live ? activeEvents : [],
         ...(live ? { injectedMouseEvents: mouseEvents } : {}),
-        ...(live && usbEvents.length ? { usbEvents } : {}),
         ...(live && applicationLogs.length ? { applicationLogs } : {}),
       });
     }
   }
   state(): SupabaseDesktopState {
     const snap = this.activity?.getSnapshot();
-    return { enabled: true, user: this.session?.user ?? null, status: this.status, seconds: snap?.monitored_seconds ?? 0,
+    return { enabled: true, user: this.session?.user ?? null, team: this.teamInfo,
+      teamTrackingSettings: { ...this.teamTrackingSettings },
+      status: this.status, seconds: snap?.monitored_seconds ?? 0,
       idleSeconds: snap?.idle_seconds ?? 0, isIdle: this.status === 'monitoring' && this.isIdle,
       screenshots: snap?.screenshots_count ?? 0, screenshotIntervalSeconds: this.settings.screenshot_interval_seconds,
       pending: this.queue?.getPendingStats().count ?? 0,
@@ -610,7 +655,7 @@ export class SupabaseDesktopMonitor {
     this.lastInputSampleAt = 0;
     this.status = 'paused_system';
     await this.activity.openSegment(this.session.user.user_id, this.settings.timezone, 'paused_system', 'system_lock_or_sleep');
-    this.message = 'Checked out.';
+    this.message = 'Paused (screen locked or asleep).';
     this.nextSync = 0;
   }
   async logout() {

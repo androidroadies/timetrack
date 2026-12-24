@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { AdminAuditLog, ApiError, Organization, Session, SuperDashboard, api } from './api';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
-import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, SearchInput, StatCard } from './components';
+import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, Pagination, SearchInput, StatCard } from './components';
 import { formatBytes } from './formatters';
 import skyTrackLogo from './logo.svg';
 
@@ -269,18 +269,19 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
         )}
 
         <div className="sa-stats">
-          <StatCard label="Total Organizations" icon={<Building2 size={15} className="muted" />} value={summary?.total_organizations ?? '—'} />
-          <StatCard label="Active Organizations" icon={<CheckCircle2 size={15} className="muted" />} value={summary?.active_organizations ?? '—'} />
-          <StatCard label="Inactive Organizations" icon={<XCircle size={15} className="muted" />} value={summary?.inactive_organizations ?? '—'} />
-          <StatCard label="Total Employees" icon={<Users size={15} className="muted" />} value={summary?.total_employees ?? '—'} />
-          <StatCard label="Active Tracking Users" icon={<Power size={15} className="muted" />} value={summary?.active_tracking_users ?? '—'} />
-          <StatCard label="Storage Used" icon={<HardDrive size={15} className="muted" />} value={summary ? formatBytes(summary.total_storage_bytes) : '—'} />
+          <StatCard label="Total Organizations" icon={<Building2 size={15} className="muted" aria-hidden="true" />} value={summary ? summary.total_organizations.toLocaleString() : '—'} />
+          <StatCard label="Active Organizations" icon={<CheckCircle2 size={15} className="muted" aria-hidden="true" />} value={summary ? summary.active_organizations.toLocaleString() : '—'} />
+          <StatCard label="Inactive Organizations" icon={<XCircle size={15} className="muted" aria-hidden="true" />} value={summary ? summary.inactive_organizations.toLocaleString() : '—'} />
+          <StatCard label="Total Employees" icon={<Users size={15} className="muted" aria-hidden="true" />} value={summary ? summary.total_employees.toLocaleString() : '—'} />
+          <StatCard label="Active Tracking Users" icon={<Power size={15} className="muted" aria-hidden="true" />} value={summary ? summary.active_tracking_users.toLocaleString() : '—'} />
+          <StatCard label="Storage Used" icon={<HardDrive size={15} className="muted" aria-hidden="true" />} value={summary ? formatBytes(summary.total_storage_bytes) : '—'} />
         </div>
 
         <div className="sa-toolbar">
           <div className="sa-tabs">
             <button
               type="button"
+              aria-pressed={tab === 'orgs'}
               onClick={() => setTab('orgs')}
               className={`btn btn-sm ${tab === 'orgs' ? 'btn-primary' : 'btn-ghost'}`}
             >
@@ -288,6 +289,7 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
             </button>
             <button
               type="button"
+              aria-pressed={tab === 'audit'}
               onClick={() => setTab('audit')}
               className={`btn btn-sm ${tab === 'audit' ? 'btn-primary' : 'btn-ghost'}`}
             >
@@ -485,6 +487,13 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
                       </div>
                     </div>
                   ))}
+                  <Pagination
+                    page={orgPage.page}
+                    totalPages={orgPage.pages}
+                    totalItems={orgPage.total}
+                    itemLabel="organizations"
+                    onPageChange={orgPage.goTo}
+                  />
                 </div>
               </>
             )}
@@ -548,6 +557,13 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
                     )}
                   </div>
                 ))}
+                <Pagination
+                  page={auditPage.page}
+                  totalPages={auditPage.pages}
+                  totalItems={auditPage.total}
+                  itemLabel="audit logs"
+                  onPageChange={auditPage.goTo}
+                />
               </div>
             </>
           )
@@ -666,7 +682,7 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
           description={<>
             {error && <AlertBanner className="mb-3">{error}</AlertBanner>}
             Are you sure you want to {confirmToggle.status === 'active' ? 'deactivate' : 'activate'}{' '}
-              <strong style={{ color: 'var(--text)' }}>{confirmToggle.name}</strong>?
+              <strong className="text-[var(--text)]">{confirmToggle.name}</strong>?
               {confirmToggle.status === 'active' && ' Active desktop and admin sessions for this organization will be revoked immediately.'}
           </>}
         />
@@ -684,9 +700,9 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
           description={<>
             {error && <AlertBanner className="mb-3">{error}</AlertBanner>}
             Are you sure you want to permanently delete{' '}
-              <strong style={{ color: 'var(--text)' }}>{confirmDelete.name}</strong> ({confirmDelete.slug})?
+              <strong className="text-[var(--text)]">{confirmDelete.name}</strong> ({confirmDelete.slug})?
               This will permanently remove all employees, activity logs, and{' '}
-              <strong style={{ color: 'var(--danger-text)' }}>all screenshot images</strong> for this organization.
+              <strong className="text-[var(--danger-text)]">all screenshot images</strong> for this organization.
           </>}
         />
       )}

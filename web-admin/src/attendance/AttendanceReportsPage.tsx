@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Download, Printer, RotateCcw } from 'lucide-react';
 import { api, type User } from '../api';
-import { useTablePage } from '../../../src/shared/TableFrame';
+import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
 import { AlertBanner, Badge, EmptyState, LoadingState, Modal, Pagination, PanelHeader, SearchInput, SegmentedControl, StatCard } from '../components';
 import { formatMinutes, formatTime12h, getAttendanceStatusDisplay, getLocalDateString } from '../formatters';
 import { exportToCsv, exportToExcel, printReport } from './exportUtils';
@@ -289,16 +289,16 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
       {view !== 'monthly' && (
         <>
           {dailySummary && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-              <StatCard label="Total Employees" value={dailySummary.total_employees} />
-              <StatCard label="Present" value={dailySummary.present} />
-              <StatCard label="Absent" value={dailySummary.absent} />
-              <StatCard label="Late Arrivals" value={dailySummary.late_arrivals} />
-              <StatCard label="Early Departures" value={dailySummary.early_departures} />
-              <StatCard label="On Leave" value={dailySummary.on_leave} />
-              <StatCard label="Currently Working" value={dailySummary.currently_working} />
-              <StatCard label="On Break" value={dailySummary.currently_on_break} />
-              <StatCard label="Missing Check-Outs" value={dailySummary.missing_checkouts} />
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <StatCard label="Total Employees" value={dailySummary.total_employees.toLocaleString()} />
+              <StatCard label="Present" value={dailySummary.present.toLocaleString()} />
+              <StatCard label="Absent" value={dailySummary.absent.toLocaleString()} />
+              <StatCard label="Late Arrivals" value={dailySummary.late_arrivals.toLocaleString()} />
+              <StatCard label="Early Departures" value={dailySummary.early_departures.toLocaleString()} />
+              <StatCard label="On Leave" value={dailySummary.on_leave.toLocaleString()} />
+              <StatCard label="Currently Working" value={dailySummary.currently_working.toLocaleString()} />
+              <StatCard label="On Break" value={dailySummary.currently_on_break.toLocaleString()} />
+              <StatCard label="Missing Check-Outs" value={dailySummary.missing_checkouts.toLocaleString()} />
             </div>
           )}
 
@@ -325,9 +325,9 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
             </div>
           </div>
 
-          {dailySummary && (dailyPage.total === 0 ? <EmptyState title="No matching attendance records" description="Try adjusting the selected date, search term, or status filter." /> : <>
-          <div className="table-wrap">
-            <table>
+          {dailySummary && (dailyPage.total === 0 ? <EmptyState title="No matching attendance records" description="Try adjusting the selected date, search term, or status filter." /> : (
+          <TableFrame label="Daily attendance" pagination={dailyPage}>
+            <table className="attendance-daily-table">
               <thead>
                 <tr>
                   <th>Employee</th>
@@ -358,16 +358,21 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                       {(() => {
                         const emp = employeeById.get(r.user_id);
                         return emp && onSelectEmployee ? (
-                          <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp, date)}>
+                          <button
+                            type="button"
+                            className="emp-link-btn user-cell-name block max-w-[140px] truncate"
+                            title={r.name}
+                            onClick={() => onSelectEmployee(emp, date)}
+                          >
                             {r.name}
                           </button>
                         ) : (
-                          r.name
+                          <span className="block max-w-[140px] truncate" title={r.name}>{r.name}</span>
                         );
                       })()}
                     </td>
-                    <td>{r.department || '—'}</td>
-                    <td>{r.shift_name || '—'}</td>
+                    <td><span className="block max-w-[88px] truncate" title={r.department || undefined}>{r.department || '—'}</span></td>
+                    <td><span className="block max-w-[96px] truncate" title={r.shift_name || undefined}>{r.shift_name || '—'}</span></td>
                     <td className="tabular">{formatTime12h(r.check_in_at, timezone)}</td>
                     <td className="tabular">{formatTime12h(r.check_out_at, timezone)}</td>
                     <td className="num">{formatMinutes(r.gross_minutes)}</td>
@@ -405,9 +410,8 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                 })}
               </tbody>
             </table>
-          </div>
-          <Pagination page={dailyPage.page} totalPages={dailyPage.pages} totalItems={dailyPage.total} itemLabel="employees" onPageChange={dailyPage.goTo} />
-          </>)}
+          </TableFrame>
+          ))}
         </>
       )}
 
@@ -514,11 +518,11 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               disabled={saving}
             />
           </div>
-          <div className="flex justify-end gap-2">
+          {overrideError && <AlertBanner tone="error">{overrideError}</AlertBanner>}
+          <div className="sa-modal-footer">
             <button type="button" disabled={saving} onClick={() => setOverrideRow(null)} className="btn btn-secondary btn-sm">Cancel</button>
             <button type="submit" disabled={saving} className="btn btn-primary btn-sm">{saving ? 'Saving…' : 'Save Correction'}</button>
           </div>
-          {overrideError && <AlertBanner tone="error">{overrideError}</AlertBanner>}
         </form>
       </Modal>
     </div>

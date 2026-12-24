@@ -103,7 +103,7 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
         <input className="input" type="date" required value={start} max={end || today} disabled={loading} onChange={e => { setStart(e.target.value); setResult(null); }} /></label>
       <label className="field"><span className="field-label">End date</span>
         <input className="input" type="date" required value={end} min={start} max={today} disabled={loading} onChange={e => { setEnd(e.target.value); setResult(null); }} /></label>
-      <button className="btn btn-primary" disabled={loading}><CalendarDays size={15} /> {loading ? 'Generating…' : 'Generate report'}</button>
+      <button type="submit" className="btn btn-primary" disabled={loading}><CalendarDays size={15} /> {loading ? 'Generating…' : 'Generate report'}</button>
       <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => selectRange(1)}>Today</button>
       <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => selectRange(7)}>Last 7 days</button>
       <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => selectRange(30)}>Last 30 days</button>

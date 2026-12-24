@@ -856,7 +856,18 @@ describe('Sections 11, 12, 13, 21: Reports Reconciliation, Leap Years, Timezones
     const futureMonth = await ctx.callApi('monthly_attendance_report', { year: 2029, month: 5 }, { token: ctx.adminAToken });
     expect(futureMonth.body.summary.absent_days).toBe(0);
 
-    // Timezone-aware USB alert date filtering (01:00 IST on Dec 24 is Dec 23 19:30 UTC -> must show under 2026-12-24 in IST!)
+    // Timezone-aware rule-based alert date filtering (01:00 IST on Dec 24 is Dec 23 19:30 UTC -> must show under 2026-12-24 in IST!)
+    // Also verify USB events and non-matching websites do NOT generate alerts.
+    await ctx.callApi('save_alert_rule', {
+      name: 'Org Restricted Sites',
+      ruleType: 'restricted_website',
+      scopeType: 'all_teams',
+      websites: [{ url_pattern: 'facebook.com', match_type: 'domain_and_subdomains' }],
+      emailNotification: false,
+      inAppNotification: true,
+      isActive: true,
+    }, { token: ctx.adminAToken });
+
     await ctx.callApi('desktop_sync', {
       deviceId: 'DEV-A1',
       deviceName: 'Alice-Laptop',
@@ -870,18 +881,40 @@ describe('Sections 11, 12, 13, 21: Reports Reconciliation, Leap Years, Timezones
       screenshotsCount: 0,
       usbEvents: [{
         eventType: 'connected',
-        timestamp: '2026-12-23T19:30:00.000Z', // 2026-12-24 01:00:00 IST
+        timestamp: '2026-12-23T19:30:00.000Z',
         driveLetter: 'E:',
         volumeLabel: 'SANDISK',
         serialNumber: 'SN123',
         sizeBytes: 16 * 1024 ** 3,
       }],
+      applicationLogs: [
+        {
+          id: 'log-restricted-ist',
+          windowStart: '2026-12-23T19:30:00.000Z', // 2026-12-24 01:00:00 IST
+          windowEnd: '2026-12-23T19:35:00.000Z',
+          appName: 'chrome',
+          windowTitle: 'Facebook',
+          url: 'https://www.facebook.com/feed',
+          durationSeconds: 30,
+        },
+        {
+          id: 'log-benign-ist',
+          windowStart: '2026-12-23T19:30:00.000Z',
+          windowEnd: '2026-12-23T19:35:00.000Z',
+          appName: 'chrome',
+          windowTitle: 'Docs',
+          url: 'https://docs.example.org/guide',
+          durationSeconds: 30,
+        },
+      ],
     }, { token: ctx.empAToken });
 
     const alertsDec24 = await ctx.callApi('alerts', { date: '2026-12-24' }, { token: ctx.adminAToken });
-    expect(alertsDec24.body.alerts.some((a: { type: string }) => a.type === 'usb_connected')).toBe(true);
+    expect(alertsDec24.body.alerts.some((a: { rule_type: string }) => a.rule_type === 'restricted_website')).toBe(true);
+    expect(alertsDec24.body.alerts.some((a: { rule_type: string }) => a.rule_type === 'usb_connected' || a.rule_type === 'new_website')).toBe(false);
+    expect(alertsDec24.body.alerts).toHaveLength(1);
     const alertsDec23 = await ctx.callApi('alerts', { date: '2026-12-23' }, { token: ctx.adminAToken });
-    expect(alertsDec23.body.alerts.some((a: { type: string }) => a.type === 'usb_connected')).toBe(false);
+    expect(alertsDec23.body.alerts.some((a: { rule_type: string }) => a.rule_type === 'restricted_website')).toBe(false);
 
     // Export formula injection sanitization (including leading whitespace bypass) & HTML escaping
     expect(sanitizeSpreadsheetCell('=CMD|\' /C calc\'!A0')).toBe('\'=CMD|\' /C calc\'!A0');

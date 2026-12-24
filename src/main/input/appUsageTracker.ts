@@ -16,6 +16,8 @@ export interface AppLogEntry {
 const POLL_MS = 5_000;
 const WINDOW_MS = 5 * 60_000;
 const RESTART_BACKOFF_MS = 60_000;
+const MAX_BUFFERED_ENTRIES = 1_000;
+const DEFAULT_SNAPSHOT_LIMIT = 150;
 
 const WINDOWS_APP_USAGE_SCRIPT = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
@@ -201,6 +203,10 @@ export class AppUsageTracker {
       if (existing) {
         existing.durationSeconds += Math.round(POLL_MS / 1000);
       } else {
+        if (this.entries.size >= MAX_BUFFERED_ENTRIES) {
+          const oldestKey = this.entries.keys().next().value;
+          if (oldestKey !== undefined) this.entries.delete(oldestKey);
+        }
         this.entries.set(key, {
           id: randomUUID(),
           windowStart: startIso,
@@ -216,8 +222,12 @@ export class AppUsageTracker {
     }
   }
 
-  snapshot(): AppLogEntry[] {
-    return Array.from(this.entries.values(), (entry) => ({ ...entry }));
+  snapshot(maxItems = DEFAULT_SNAPSHOT_LIMIT): AppLogEntry[] {
+    const all = Array.from(this.entries.values(), (entry) => ({ ...entry }));
+    if (all.length <= maxItems) return all;
+    return all
+      .sort((a, b) => a.windowStart.localeCompare(b.windowStart))
+      .slice(0, maxItems);
   }
 
   acknowledge(sent: AppLogEntry[]) {

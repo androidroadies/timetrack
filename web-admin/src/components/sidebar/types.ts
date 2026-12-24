@@ -3,6 +3,7 @@ import type { LucideIcon } from 'lucide-react';
 export type AdminRoute =
   | 'Overview'
   | 'Employees'
+  | 'Teams'
   | 'Work Schedule'
   | 'Attendance'
   | 'Breaks'

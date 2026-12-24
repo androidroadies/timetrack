@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderOpen, MessageSquare, PhoneCall, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
+import { Activity, FolderOpen, MessageSquare, MessagesSquare, PhoneCall, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
 import type { ChatOrgSettings } from '../../../src/shared/chat';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
 import { api } from '../api';
@@ -340,33 +340,41 @@ export function AdminCommunicationPage({
         <>
           {section === 'overview' && (
             <>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                 <StatCard
                   label="Chat-Enabled"
-                  value={`${data.stats.chatEnabledEmployees} / ${data.stats.totalEmployees}`}
-                  icon={<MessageSquare size={15} className="muted" />}
+                  value={`${data.stats.chatEnabledEmployees.toLocaleString()} / ${data.stats.totalEmployees.toLocaleString()}`}
+                  icon={<MessageSquare size={15} className="muted" aria-hidden="true" />}
                 />
-                <StatCard label="Online in Chat" value={data.stats.onlineEmployees} />
+                <StatCard
+                  label="Online in Chat"
+                  value={data.stats.onlineEmployees.toLocaleString()}
+                  icon={<Activity size={15} className="muted" aria-hidden="true" />}
+                />
                 <StatCard
                   label="Active Groups"
-                  value={`${data.stats.activeGroups} / ${data.stats.totalGroups}`}
-                  icon={<UsersRound size={15} className="muted" />}
+                  value={`${data.stats.activeGroups.toLocaleString()} / ${data.stats.totalGroups.toLocaleString()}`}
+                  icon={<UsersRound size={15} className="muted" aria-hidden="true" />}
                 />
-                <StatCard label="Total Messages" value={data.stats.totalMessages} />
+                <StatCard
+                  label="Total Messages"
+                  value={data.stats.totalMessages.toLocaleString()}
+                  icon={<MessagesSquare size={15} className="muted" aria-hidden="true" />}
+                />
                 <StatCard
                   label="Calls (Live / Total)"
-                  value={`${data.stats.activeCalls ?? 0} / ${data.stats.totalCalls ?? 0}`}
-                  icon={<PhoneCall size={15} className="muted" />}
+                  value={`${(data.stats.activeCalls ?? 0).toLocaleString()} / ${(data.stats.totalCalls ?? 0).toLocaleString()}`}
+                  icon={<PhoneCall size={15} className="muted" aria-hidden="true" />}
                 />
                 <StatCard
                   label="Attachment Storage"
                   value={formatBytes(data.stats.totalStorageBytes)}
-                  icon={<FolderOpen size={15} className="muted" />}
+                  icon={<FolderOpen size={15} className="muted" aria-hidden="true" />}
                 />
                 <StatCard
                   label="Open Reports"
-                  value={data.stats.openReports}
-                  icon={<ShieldAlert size={15} className="muted" />}
+                  value={data.stats.openReports.toLocaleString()}
+                  icon={<ShieldAlert size={15} className="muted" aria-hidden="true" />}
                 />
               </div>
 
@@ -396,10 +404,10 @@ export function AdminCommunicationPage({
                         <tr>
                           <th>Employee</th>
                           <th>Presence</th>
-                          <th>Chat Access</th>
-                          <th>Create Groups</th>
-                          <th>File Sharing</th>
-                          <th>Voice &amp; Video Calls</th>
+                          <th className="perm-col">Chat Access</th>
+                          <th className="perm-col">Create Groups</th>
+                          <th className="perm-col">File Sharing</th>
+                          <th className="perm-col">Voice &amp; Video Calls</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -416,7 +424,7 @@ export function AdminCommunicationPage({
                               <td className="capitalize">
                                 <Badge tone={presenceTone(emp.presence)} dot>{emp.presence}</Badge>
                               </td>
-                              <td>
+                              <td className="perm-col">
                                 <input
                                   type="checkbox"
                                   checked={emp.chat_enabled}
@@ -425,7 +433,7 @@ export function AdminCommunicationPage({
                                   onChange={(e) => void toggleEmployeePerm(emp.email, { chat_enabled: e.target.checked })}
                                 />
                               </td>
-                              <td>
+                              <td className="perm-col">
                                 <input
                                   type="checkbox"
                                   checked={emp.can_create_groups}
@@ -434,7 +442,7 @@ export function AdminCommunicationPage({
                                   onChange={(e) => void toggleEmployeePerm(emp.email, { can_create_groups: e.target.checked })}
                                 />
                               </td>
-                              <td>
+                              <td className="perm-col">
                                 <input
                                   type="checkbox"
                                   checked={emp.can_share_files}
@@ -443,7 +451,7 @@ export function AdminCommunicationPage({
                                   onChange={(e) => void toggleEmployeePerm(emp.email, { can_share_files: e.target.checked })}
                                 />
                               </td>
-                              <td>
+                              <td className="perm-col">
                                 <input
                                   type="checkbox"
                                   checked={emp.can_make_calls !== false}
@@ -707,6 +715,7 @@ export function AdminCommunicationPage({
                   <span>Allow employees to create groups</span>
                   <input
                     type="checkbox"
+                    disabled={!draftSettings.chat_enabled}
                     checked={draftSettings.allow_group_creation}
                     onChange={(e) => setDraftSettings({ ...draftSettings, allow_group_creation: e.target.checked })}
                   />
@@ -715,6 +724,7 @@ export function AdminCommunicationPage({
                   <span>Allow file sharing in messages</span>
                   <input
                     type="checkbox"
+                    disabled={!draftSettings.chat_enabled}
                     checked={draftSettings.allow_file_sharing}
                     onChange={(e) => setDraftSettings({ ...draftSettings, allow_file_sharing: e.target.checked })}
                   />
@@ -723,6 +733,7 @@ export function AdminCommunicationPage({
                   <span>Allow voice &amp; group calls in chat</span>
                   <input
                     type="checkbox"
+                    disabled={!draftSettings.chat_enabled}
                     checked={draftSettings.allow_calls !== false}
                     onChange={(e) =>
                       setDraftSettings({
@@ -737,7 +748,7 @@ export function AdminCommunicationPage({
                   <span>Allow video cameras during chat calls</span>
                   <input
                     type="checkbox"
-                    disabled={draftSettings.allow_calls === false}
+                    disabled={!draftSettings.chat_enabled || draftSettings.allow_calls === false}
                     checked={draftSettings.allow_calls !== false && draftSettings.allow_video_calls !== false}
                     onChange={(e) => setDraftSettings({ ...draftSettings, allow_video_calls: e.target.checked })}
                   />
@@ -746,6 +757,7 @@ export function AdminCommunicationPage({
                   <span>Allow chat outside working hours</span>
                   <input
                     type="checkbox"
+                    disabled={!draftSettings.chat_enabled}
                     checked={draftSettings.allow_after_hours}
                     onChange={(e) => setDraftSettings({ ...draftSettings, allow_after_hours: e.target.checked })}
                   />
