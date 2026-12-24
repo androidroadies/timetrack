@@ -73,6 +73,81 @@ function normEmail(email: string): string {
   return email.trim().toLowerCase()
 }
 
+function extractSubMsMicros(iso: string): number {
+  const match = /\.(\d+)/.exec(iso)
+  if (!match) return 0
+  const padded = match[1].padEnd(6, '0').slice(0, 6)
+  return Number.parseInt(padded.slice(3, 6), 10) || 0
+}
+
+function compareIsoTimestamps(a: string | null | undefined, b: string | null | undefined): number {
+  if (!a && !b) return 0
+  if (!a) return -1
+  if (!b) return 1
+  const msA = Date.parse(a)
+  const msB = Date.parse(b)
+  if (Number.isFinite(msA) && Number.isFinite(msB)) {
+    if (msA !== msB) return msA < msB ? -1 : 1
+    const subA = extractSubMsMicros(a)
+    const subB = extractSubMsMicros(b)
+    if (subA !== subB) return subA < subB ? -1 : 1
+    return 0
+  }
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function formatMessagePreview(content: string | null | undefined, messageType?: string | null): string {
+  const clean = typeof content === 'string' ? content.trim() : ''
+  if (messageType === 'file') {
+    return (clean ? `Shared file: ${clean}` : 'Shared a file').slice(0, 120)
+  }
+  return clean.slice(0, 120)
+}
+
+function extractMentionsFromContent(
+  content: string,
+  members: Array<{ email: string; name: string }>,
+  actorEmail: string,
+  isGroup: boolean,
+  explicitMentions: string[],
+): string[] {
+  const found = new Set<string>(explicitMentions.map(normEmail).filter(Boolean))
+  if (!content.includes('@')) return [...found].slice(0, 50)
+
+  const others = members.filter((m) => normEmail(m.email) !== actorEmail)
+  if (isGroup && /(^|[\s(])@(all|everyone)\b/i.test(content)) {
+    for (const m of others) found.add(normEmail(m.email))
+  }
+
+  const lowerContent = content.toLowerCase()
+  const tokenRegex = /(^|[\s(])@([a-zA-Z0-9._+-]+(?:@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?)/g
+  const tokens = new Set<string>()
+  let match: RegExpExecArray | null
+  while ((match = tokenRegex.exec(content)) !== null) {
+    tokens.add(match[2].toLowerCase())
+  }
+
+  for (const m of others) {
+    const email = normEmail(m.email)
+    const localPart = email.split('@')[0] ?? ''
+    const fullName = (m.name || '').trim().toLowerCase()
+    const firstName = fullName.split(/\s+/)[0] ?? ''
+    const compactName = fullName.replace(/\s+/g, '')
+
+    if (
+      tokens.has(email) ||
+      (localPart && tokens.has(localPart)) ||
+      (firstName && tokens.has(firstName)) ||
+      (compactName && tokens.has(compactName)) ||
+      (fullName.includes(' ') && lowerContent.includes(`@${fullName}`))
+    ) {
+      found.add(email)
+    }
+  }
+
+  return [...found].slice(0, 50)
+}
+
 function directPairKey(emailA: string, emailB: string): string {
   const a = normEmail(emailA)
   const b = normEmail(emailB)
@@ -384,16 +459,19 @@ export async function handleDesktopChat(
       const recentMsgs = (ctx.checked(
         await ctx.db
           .from('chat_messages')
-          .select('id,conversation_id,sender_email,created_at,deleted_at')
+          .select('id,conversation_id,sender_email,content,message_type,mentions,created_at,deleted_at')
           .in('conversation_id', convIds)
           .eq('organization_id', orgId)
           .is('deleted_at', null)
           .order('created_at', { ascending: false })
-          .limit(500),
+          .limit(1000),
       ) ?? []) as Array<{
         id: string
         conversation_id: string
         sender_email: string
+        content?: string | null
+        message_type?: string | null
+        mentions?: string[] | null
         created_at: string
       }>
 
@@ -417,16 +495,39 @@ export async function handleDesktopChat(
         .map((c) => {
           const cid = String(c.id)
           const myMem = myMemMap.get(cid)
-          const lastReadMs = myMem?.last_read_at ? Date.parse(String(myMem.last_read_at)) : 0
-          const joinedMs = myMem?.joined_at ? Date.parse(String(myMem.joined_at)) : 0
+          const lastReadAt = myMem?.last_read_at ? String(myMem.last_read_at) : null
+          const joinedAt = myMem?.joined_at ? String(myMem.joined_at) : null
           const convMsgs = msgsByConv.get(cid) ?? []
+          const latestMsg = convMsgs[0] ?? null
           let unreadFromMsgs = 0
+          let latestUnreadMsg: (typeof recentMsgs)[number] | null = null
+          let latestMentionMsg: (typeof recentMsgs)[number] | null = null
+
           for (const msg of convMsgs) {
             if (normEmail(msg.sender_email) === actorEmail) continue
-            const createdMs = Date.parse(msg.created_at)
-            if (c.type === 'group' && myMem?.role !== 'owner' && createdMs < joinedMs) continue
-            if (createdMs > lastReadMs) unreadFromMsgs += 1
+            if (c.type === 'group' && myMem?.role !== 'owner' && joinedAt && compareIsoTimestamps(msg.created_at, joinedAt) < 0) {
+              continue
+            }
+            if (!lastReadAt || compareIsoTimestamps(msg.created_at, lastReadAt) > 0) {
+              unreadFromMsgs += 1
+              if (!latestUnreadMsg) latestUnreadMsg = msg
+              const msgMentions = Array.isArray(msg.mentions) ? msg.mentions.map((x) => normEmail(String(x))) : []
+              if (!latestMentionMsg && msgMentions.includes(actorEmail)) {
+                latestMentionMsg = msg
+              }
+            }
           }
+
+          // Fallback when a quieter conversation has an unread message older than the global recent-messages window
+          if (
+            convMsgs.length === 0 &&
+            c.last_message_at &&
+            (!lastReadAt || compareIsoTimestamps(String(c.last_message_at), lastReadAt) > 0) &&
+            (c.type !== 'group' || myMem?.role === 'owner' || !joinedAt || compareIsoTimestamps(String(c.last_message_at), joinedAt) >= 0)
+          ) {
+            unreadFromMsgs = 1
+          }
+
           const unreadCount = myMem?.mark_unread ? Math.max(1, unreadFromMsgs) : unreadFromMsgs
           totalUnread += unreadCount
 
@@ -459,6 +560,13 @@ export async function handleDesktopChat(
             })
 
           const isMuted = Boolean(myMem?.muted_until && Date.parse(String(myMem.muted_until)) > nowMs)
+          const latestSenderEmail = latestMsg ? normEmail(latestMsg.sender_email) : null
+          const latestUnreadSenderEmail = latestUnreadMsg ? normEmail(latestUnreadMsg.sender_email) : null
+          const latestMentionSenderEmail = latestMentionMsg ? normEmail(latestMentionMsg.sender_email) : null
+          const latestUnreadMentions = Array.isArray(latestUnreadMsg?.mentions)
+            ? latestUnreadMsg.mentions.map((x) => normEmail(String(x)))
+            : []
+
           return {
             ...c,
             unread_count: unreadCount,
@@ -466,6 +574,28 @@ export async function handleDesktopChat(
             is_pinned: Boolean(myMem?.pinned_at),
             mark_unread: Boolean(myMem?.mark_unread),
             my_role: String(myMem?.role ?? 'member'),
+            my_notification_pref: String(myMem?.notification_pref ?? 'all'),
+            last_message_id: latestMsg?.id ?? null,
+            last_message_sender_email: latestSenderEmail,
+            last_message_sender_name: latestSenderEmail ? (byEmail.get(latestSenderEmail)?.name ?? latestSenderEmail) : null,
+            latest_unread_message_id: latestUnreadMsg?.id ?? null,
+            latest_unread_at: latestUnreadMsg?.created_at ?? null,
+            latest_unread_sender_email: latestUnreadSenderEmail,
+            latest_unread_sender_name: latestUnreadSenderEmail
+              ? (byEmail.get(latestUnreadSenderEmail)?.name ?? latestUnreadSenderEmail)
+              : null,
+            latest_unread_preview: latestUnreadMsg
+              ? formatMessagePreview(latestUnreadMsg.content, latestUnreadMsg.message_type)
+              : null,
+            latest_unread_mentioned_me: latestUnreadMentions.includes(actorEmail),
+            latest_mention_message_id: latestMentionMsg?.id ?? null,
+            latest_mention_at: latestMentionMsg?.created_at ?? null,
+            latest_mention_sender_name: latestMentionSenderEmail
+              ? (byEmail.get(latestMentionSenderEmail)?.name ?? latestMentionSenderEmail)
+              : null,
+            latest_mention_preview: latestMentionMsg
+              ? formatMessagePreview(latestMentionMsg.content, latestMentionMsg.message_type)
+              : null,
             members,
           }
         })
@@ -993,9 +1123,33 @@ export async function handleDesktopChat(
       forwardedFromId = srcMsg.id
     }
 
-    const mentions = Array.isArray(body.mentions)
+    const explicitMentions = Array.isArray(body.mentions)
       ? body.mentions.map((x) => normEmail(String(x))).slice(0, 50)
       : []
+
+    let mentions = explicitMentions
+    if (content.includes('@')) {
+      const [convMembersRows, { byEmail }] = await Promise.all([
+        ctx.db
+          .from('chat_conversation_members')
+          .select('employee_email')
+          .eq('conversation_id', conversationId)
+          .eq('organization_id', orgId)
+          .is('removed_at', null),
+        loadOrgUsersMap(ctx, orgId),
+      ])
+      const convMembers = ((ctx.checked(convMembersRows) ?? []) as Array<{ employee_email: string }>).map((m) => {
+        const em = normEmail(m.employee_email)
+        return { email: em, name: byEmail.get(em)?.name ?? em }
+      })
+      mentions = extractMentionsFromContent(
+        content,
+        convMembers,
+        actorEmail,
+        conv.type === 'group',
+        explicitMentions,
+      )
+    }
 
     const inserted = ctx.checked(
       await ctx.db
@@ -1020,11 +1174,12 @@ export async function handleDesktopChat(
     )
 
     const nowIso = new Date().toISOString()
+    const messageCreatedAt = String(inserted.created_at ?? nowIso)
     ctx.checked(
       await ctx.db
         .from('chat_conversations')
         .update({
-          last_message_at: inserted.created_at ?? nowIso,
+          last_message_at: messageCreatedAt,
           last_message_preview: content.slice(0, 120),
           updated_at: nowIso,
         })
@@ -1032,11 +1187,11 @@ export async function handleDesktopChat(
         .eq('organization_id', orgId),
     )
 
-    // Clear typing indicator after sending & advance sender's own last_read_at
+    // Clear typing indicator after sending & advance sender's own last_read_at using the DB message timestamp
     await Promise.all([
       ctx.db
         .from('chat_conversation_members')
-        .update({ last_read_at: nowIso, mark_unread: false })
+        .update({ last_read_at: messageCreatedAt, mark_unread: false })
         .eq('conversation_id', conversationId)
         .eq('organization_id', orgId)
         .eq('employee_email', actorEmail),
@@ -1193,30 +1348,56 @@ export async function handleDesktopChat(
 
   if (operation === 'mark_read') {
     const conversationId = String(body.conversationId ?? '')
-    await requireActiveMembership(ctx, orgId, actorEmail, conversationId)
+    const { member } = await requireActiveMembership(ctx, orgId, actorEmail, conversationId)
     const nowIso = new Date().toISOString()
+
+    const recentMsgs = (ctx.checked(
+      await ctx.db
+        .from('chat_messages')
+        .select('id,sender_email,created_at')
+        .eq('conversation_id', conversationId)
+        .eq('organization_id', orgId)
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false })
+        .limit(50),
+    ) ?? []) as Array<{ id: string; sender_email: string; created_at: string }>
+
+    const latestDbAt = recentMsgs[0]?.created_at ?? null
+    const requestedUpTo =
+      typeof body.upToCreatedAt === 'string' && Number.isFinite(Date.parse(body.upToCreatedAt))
+        ? body.upToCreatedAt
+        : null
+
+    // Anchor last_read_at to Postgres's own message timestamps so Deno/Postgres clock skew
+    // can never swallow new unread messages or leave already-read messages stuck unread.
+    let candidateReadAt: string
+    if (requestedUpTo) {
+      candidateReadAt =
+        latestDbAt && compareIsoTimestamps(requestedUpTo, latestDbAt) > 0
+          ? latestDbAt
+          : requestedUpTo
+    } else {
+      candidateReadAt = latestDbAt ?? nowIso
+    }
+
+    const existingReadAt = member.last_read_at ? String(member.last_read_at) : null
+    const finalReadAt =
+      existingReadAt && compareIsoTimestamps(existingReadAt, candidateReadAt) > 0
+        ? existingReadAt
+        : candidateReadAt
 
     ctx.checked(
       await ctx.db
         .from('chat_conversation_members')
-        .update({ last_read_at: nowIso, mark_unread: false })
+        .update({ last_read_at: finalReadAt, mark_unread: false })
         .eq('conversation_id', conversationId)
         .eq('organization_id', orgId)
         .eq('employee_email', actorEmail),
     )
 
-    const recentMsgs = (ctx.checked(
-      await ctx.db
-        .from('chat_messages')
-        .select('id,sender_email')
-        .eq('conversation_id', conversationId)
-        .eq('organization_id', orgId)
-        .order('created_at', { ascending: false })
-        .limit(50),
-    ) ?? []) as Array<{ id: string; sender_email: string }>
-
     const receiptRows = recentMsgs
       .filter((m) => normEmail(m.sender_email) !== actorEmail)
+      .filter((m) => compareIsoTimestamps(m.created_at, finalReadAt) <= 0)
       .map((m) => ({
         message_id: m.id,
         organization_id: orgId,
@@ -1228,7 +1409,7 @@ export async function handleDesktopChat(
     if (receiptRows.length > 0) {
       await ctx.db.from('chat_message_receipts').upsert(receiptRows, { onConflict: 'message_id,employee_email' })
     }
-    return { ok: true }
+    return { ok: true, last_read_at: finalReadAt }
   }
 
   if (operation === 'update_conversation_prefs') {
@@ -1389,17 +1570,26 @@ export async function handleDesktopChat(
     )
 
     const nowIso = new Date().toISOString()
+    const msgCreatedAt = String(msg.created_at ?? nowIso)
     ctx.checked(
       await ctx.db
         .from('chat_conversations')
         .update({
-          last_message_at: msg.created_at ?? nowIso,
+          last_message_at: msgCreatedAt,
           last_message_preview: `Shared file: ${safeName}`.slice(0, 120),
           updated_at: nowIso,
         })
         .eq('id', conversationId)
         .eq('organization_id', orgId),
     )
+
+    // Advance sender's own last_read_at using the DB timestamp and clear mark_unread
+    await ctx.db
+      .from('chat_conversation_members')
+      .update({ last_read_at: msgCreatedAt, mark_unread: false })
+      .eq('conversation_id', conversationId)
+      .eq('organization_id', orgId)
+      .eq('employee_email', actorEmail)
 
     const signedUrl = await signAttachmentUrl(ctx, storagePath)
     return {

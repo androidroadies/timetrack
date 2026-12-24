@@ -6,6 +6,16 @@ import skyTrackLogo from '../Group.svg';
 import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
 import './index.css';
 
+// Hydrate desktop theme preference before initial render to prevent flash
+try {
+  const savedTheme = localStorage.getItem('skytrack.desktop.theme');
+  if (savedTheme === 'light') {
+    document.documentElement.dataset.theme = 'light';
+  }
+} catch {
+  // Ignore storage access errors
+}
+
 const rootEl = document.getElementById('root');
 if (!rootEl) {
   throw new Error('Root element #root not found');
@@ -19,7 +29,7 @@ function Root() {
   }, []);
   if (enabled === null) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-black p-6 text-sm text-zinc-400">
+      <div className="dt-shell flex h-screen flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--dt-text-muted)]">
         <img src={skyTrackLogo} alt="Sky Track" className="h-10 w-auto" />
         <span>Loading Sky Track…</span>
       </div>

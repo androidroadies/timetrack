@@ -497,4 +497,89 @@ describe('Chat Backend QA — Multi-Org Isolation, Messaging, Groups, Files & Ad
     expect(overview.auditEvents.length).toBeGreaterThanOrEqual(2);
     expect(tables.chat_audit_events.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('extracts @mentions, exposes unread/mention notification metadata, and handles clock-skew & upToCreatedAt in mark_read', async () => {
+    const { helpers, tables } = createMockSupabase();
+
+    // Create group with Alice, Bob, and Kinjal
+    const grp = await handleDesktopChat(helpers, aliceA, 'org_A', {
+      operation: 'create_group_conversation',
+      name: 'Release Team',
+      memberIds: ['bob@orga.com', 'kinjal@orga.com'],
+    }) as { conversation: { id: string } };
+    const groupId = grp.conversation.id;
+
+    // Alice sends a message mentioning @bob
+    const m1 = await handleDesktopChat(helpers, aliceA, 'org_A', {
+      operation: 'send_message',
+      conversationId: groupId,
+      content: 'Hey @bob please check the build',
+      clientMessageId: 'mention-1',
+    }) as { message: { id: string; mentions: string[]; created_at: string } };
+    expect(m1.message.mentions).toContain('bob@orga.com');
+    expect(m1.message.mentions).not.toContain('kinjal@orga.com');
+
+    // Simulate Postgres clock being 60 seconds AHEAD of Edge Function clock on m1
+    const futureTs = new Date(Date.now() + 60_000).toISOString();
+    const m1Row = tables.chat_messages.find((r) => r.id === m1.message.id)!;
+    m1Row.created_at = futureTs;
+
+    // Bob bootstraps -> sees 1 unread message with mention metadata
+    const bobBoot1 = await handleDesktopChat(helpers, bobA, 'org_A', { operation: 'bootstrap' }) as {
+      totalUnread: number;
+      conversations: Array<{
+        id: string;
+        unread_count: number;
+        latest_unread_message_id: string;
+        latest_unread_mentioned_me: boolean;
+        latest_mention_message_id: string;
+        latest_mention_sender_name: string;
+      }>;
+    };
+    expect(bobBoot1.totalUnread).toBe(1);
+    expect(bobBoot1.conversations[0]).toMatchObject({
+      id: groupId,
+      unread_count: 1,
+      latest_unread_message_id: m1.message.id,
+      latest_unread_mentioned_me: true,
+      latest_mention_message_id: m1.message.id,
+      latest_mention_sender_name: 'Alice OrgA',
+    });
+
+    // Bob marks read -> anchored to DB message timestamp (futureTs), NOT Edge Function's earlier clock!
+    await handleDesktopChat(helpers, bobA, 'org_A', { operation: 'mark_read', conversationId: groupId });
+    const bobBootAfterRead = await handleDesktopChat(helpers, bobA, 'org_A', { operation: 'bootstrap' }) as {
+      totalUnread: number;
+    };
+    expect(bobBootAfterRead.totalUnread).toBe(0);
+
+    // Another message arrives 500 microseconds later (same millisecond!) -> MUST be counted as unread!
+    const microLaterTs = futureTs.replace(/(\.\d{3})Z$/, '$1500Z');
+    const m2 = await handleDesktopChat(helpers, aliceA, 'org_A', {
+      operation: 'send_message',
+      conversationId: groupId,
+      content: 'Urgent @all update',
+      clientMessageId: 'mention-all',
+    }) as { message: { id: string; mentions: string[] } };
+    expect(m2.message.mentions).toContain('bob@orga.com');
+    expect(m2.message.mentions).toContain('kinjal@orga.com');
+    const m2Row = tables.chat_messages.find((r) => r.id === m2.message.id)!;
+    m2Row.created_at = microLaterTs;
+
+    const bobBootMicro = await handleDesktopChat(helpers, bobA, 'org_A', { operation: 'bootstrap' }) as {
+      totalUnread: number;
+    };
+    expect(bobBootMicro.totalUnread).toBe(1);
+
+    // mark_read with upToCreatedAt=futureTs (older than m2) MUST NOT swallow m2!
+    await handleDesktopChat(helpers, bobA, 'org_A', {
+      operation: 'mark_read',
+      conversationId: groupId,
+      upToCreatedAt: futureTs,
+    });
+    const bobBootStillUnread = await handleDesktopChat(helpers, bobA, 'org_A', { operation: 'bootstrap' }) as {
+      totalUnread: number;
+    };
+    expect(bobBootStillUnread.totalUnread).toBe(1);
+  });
 });

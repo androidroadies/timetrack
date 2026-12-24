@@ -65,6 +65,29 @@ const desktopApi: ElectronDesktopAPI = {
 };
 
 contextBridge.exposeInMainWorld('electronAPI', desktopApi);
+
+let pendingOpenConversation: string | null = null;
+const openConversationListeners = new Set<(conversationId: string) => void>();
+ipcRenderer.on('chat:open-conversation', (_event: Electron.IpcRendererEvent, conversationId: string) => {
+  if (openConversationListeners.size === 0) {
+    pendingOpenConversation = conversationId;
+    return;
+  }
+  for (const listener of openConversationListeners) {
+    listener(conversationId);
+  }
+});
+
+let latestWindowFocused: boolean | null = null;
+const windowFocusListeners = new Set<(focused: boolean) => void>();
+ipcRenderer.on('window:focus-changed', (_event: Electron.IpcRendererEvent, focused: boolean) => {
+  const next = Boolean(focused);
+  latestWindowFocused = next;
+  for (const listener of windowFocusListeners) {
+    listener(next);
+  }
+});
+
 const supabaseDesktop: SupabaseDesktopApi = {
   getStartup: () => ipcRenderer.invoke('supabase:startup-get'),
   pollLiveScreen: () => ipcRenderer.invoke('supabase:live-screen-poll'),
@@ -104,12 +127,24 @@ const supabaseDesktop: SupabaseDesktopApi = {
   chatDownloadAttachment: (attachmentId, suggestedFileName) =>
     ipcRenderer.invoke('supabase:chat-download', attachmentId, suggestedFileName),
   onOpenChatConversation: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, conversationId: string) => {
-      listener(conversationId);
-    };
-    ipcRenderer.on('chat:open-conversation', handler);
+    openConversationListeners.add(listener);
+    if (pendingOpenConversation !== null) {
+      const queued = pendingOpenConversation;
+      pendingOpenConversation = null;
+      queueMicrotask(() => listener(queued));
+    }
     return () => {
-      ipcRenderer.removeListener('chat:open-conversation', handler);
+      openConversationListeners.delete(listener);
+    };
+  },
+  onWindowFocusChange: (listener) => {
+    windowFocusListeners.add(listener);
+    if (latestWindowFocused !== null) {
+      const current = latestWindowFocused;
+      queueMicrotask(() => listener(current));
+    }
+    return () => {
+      windowFocusListeners.delete(listener);
     };
   },
 };

@@ -8,12 +8,19 @@ export function ChatEmptyState({
   subtitle?: string;
 }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900 text-zinc-400">
-        <MessageSquare className="h-5 w-5" />
+    <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+      <div
+        className="flex h-12 w-12 items-center justify-center rounded-2xl border"
+        style={{
+          background: 'var(--dt-accent-soft)',
+          borderColor: 'var(--dt-border)',
+          color: 'var(--dt-accent-text)',
+        }}
+      >
+        <MessageSquare className="h-5 w-5" aria-hidden="true" />
       </div>
-      <p className="text-sm font-medium text-zinc-200">{title}</p>
-      <p className="max-w-xs text-xs text-zinc-500">{subtitle}</p>
+      <p className="text-sm font-semibold text-[var(--dt-text)]">{title}</p>
+      <p className="max-w-xs text-xs leading-relaxed text-[var(--dt-text-muted)]">{subtitle}</p>
     </div>
   );
 }

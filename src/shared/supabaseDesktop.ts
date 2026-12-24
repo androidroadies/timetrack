@@ -1,4 +1,5 @@
 export const CHECK_IN_REMINDER_MESSAGE = 'Good morning, please check in';
+export const IDLE_NOTIFICATION_REPEAT_SECONDS = 300;
 export const EARLY_CHECKOUT_REASON_REQUIRED = 'Enter a reason to check out before completing 8 hours of active time.';
 export const PAUSE_REASON_REQUIRED = 'Enter a reason to pause.';
 export const SIGN_OUT_REQUIRES_CHECKOUT = 'Check out before signing out.';
@@ -67,9 +68,17 @@ export type SupabaseDesktopApi = {
   applyUpdate(): Promise<AppUpdateState>;
   onUpdateState(listener: (state: AppUpdateState) => void): () => void;
   chat<T = Record<string, unknown>>(operation: string, payload?: Record<string, unknown>): Promise<T>;
-  chatNotify(payload: { title: string; body: string; conversationId: string; silent?: boolean; showPreviews?: boolean }): Promise<boolean>;
+  chatNotify(payload: {
+    title: string;
+    body: string;
+    conversationId: string;
+    silent?: boolean;
+    showPreviews?: boolean;
+    flashTaskbar?: boolean;
+  }): Promise<boolean>;
   chatSetUnreadCount(count: number): Promise<void>;
   chatSetWindowMode(mode: 'compact' | 'chat_compact' | 'chat_expanded'): Promise<void>;
   chatDownloadAttachment(attachmentId: string, suggestedFileName: string): Promise<{ saved: boolean; path?: string }>;
   onOpenChatConversation(listener: (conversationId: string) => void): () => void;
+  onWindowFocusChange?(listener: (focused: boolean) => void): () => void;
 };

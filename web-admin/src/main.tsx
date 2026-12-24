@@ -19,6 +19,7 @@ import {
   AlertBanner,
   Badge,
   type BadgeTone,
+  ConfirmDialog,
   EmptyState,
   LoadingState,
   Modal,
@@ -67,6 +68,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sun,
+  Trash2,
   UserPlus,
   Users,
   X,
@@ -477,6 +479,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   // Audit logs & modals
   const [logs, setLogs] = useState<Log[]>([]);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
+  const [deletingUser, setDeletingUser] = useState<User | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const lightboxDialogRef = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -683,6 +686,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
         setShots([]);
         setLogs([]);
         setEditing(null);
+        setDeletingUser(null);
         setPreviewIndex(null);
       }
     });
@@ -757,6 +761,27 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
       setEditing(null);
       await refresh();
       setNotice('User account saved.');
+    });
+  }
+
+  async function deleteUser() {
+    if (!deletingUser) return;
+    const target = deletingUser;
+    await run(async () => {
+      const res = await call<{ ok: boolean; deletedImages?: number }>('delete_user', {
+        userId: target.user_id,
+      });
+      setDeletingUser(null);
+      if (panelUser?.user.user_id === target.user_id) setPanelUser(null);
+      if (editing && editing !== 'new' && editing.user_id === target.user_id) setEditing(null);
+      if (selected === target.user_id) resetGallery();
+      await refresh();
+      const imgCount = res.deletedImages ?? 0;
+      setNotice(
+        imgCount > 0
+          ? `Deleted employee ${target.name} (${target.email}) and ${imgCount} screenshot${imgCount === 1 ? '' : 's'}.`
+          : `Deleted employee ${target.name} (${target.email}).`,
+      );
     });
   }
 
@@ -1385,7 +1410,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             </div>
           </header>
 
-          {error && !editing && (
+          {error && !editing && !deletingUser && (
             <AlertBanner tone="error" onDismiss={() => setError('')} dismissLabel="Dismiss error">
               {error}
             </AlertBanner>
@@ -1797,6 +1822,18 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                                 <Pencil size={13} />
                                 <span>Edit</span>
                               </button>
+                              {u.role === 'employee' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  disabled={busy}
+                                  aria-label={`Delete ${u.name}`}
+                                  onClick={() => { setError(''); setDeletingUser(u); }}
+                                >
+                                  <Trash2 size={13} />
+                                  <span>Delete</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2579,6 +2616,26 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             </div>
           </form>
         </Modal>
+      )}
+
+      {deletingUser && (
+        <ConfirmDialog
+          open
+          title="Delete employee"
+          tone="danger"
+          confirmLabel="Delete employee"
+          busy={busy}
+          onClose={() => { if (!busy) { setDeletingUser(null); setError(''); } }}
+          onConfirm={() => void deleteUser()}
+          description={<>
+            {error && <AlertBanner tone="error" className="mb-3">{error}</AlertBanner>}
+            Are you sure you want to permanently delete{' '}
+            <strong style={{ color: 'var(--text)' }}>{deletingUser.name}</strong> ({deletingUser.email})?
+            This will immediately revoke their desktop sessions and permanently remove their activity logs, attendance records, leave records, and{' '}
+            <strong style={{ color: 'var(--danger-text)' }}>all captured screenshots</strong>.
+            If you want to keep historical data, suspend the account instead.
+          </>}
+        />
       )}
 
       {previewShot && previewIndex !== null && (

@@ -1,7 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { normalizeBlockedUrls } from '../_shared/blockedUrls.ts'
 import { deleteDriveFile, ensureDriveFolderPath, fetchDriveDataUrl, isGoogleDriveConfigured, uploadDriveJpeg } from '../_shared/googleDrive.ts'
-import { getLocalDate, handleAttendanceAction, isValidTimeZone, localDayRangeIso, resolveEmployeeShift } from './attendance.ts'
+import { getLocalDate, handleAttendanceAction, isValidTimeZone, localDayRangeIso, resolveEmployeeShift, syncDesktopAttendance } from './attendance.ts'
 import { handleAdminChat, handleDesktopChat } from './chat.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -649,6 +649,8 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         }> = []
         const transitionMinutes = new Set<string>()
         let explicitCheckout = false
+        let explicitCheckoutAt: string | null = null
+        const pauseReasons = new Map<string, string>()
         const segments = []
         if (Array.isArray(body.segments) && body.segments.length <= 100) {
           for (const segment of body.segments) {
@@ -661,6 +663,7 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
               duration_seconds: count(segment.duration_seconds), reason: typeof segment.reason === 'string' ? segment.reason.slice(0, 100) : null }
             const pauseReason = segment.pause_reason === undefined ? null : stringField(segment.pause_reason, 'pause reason', 500)
             if (pauseReason && (normalized.type !== 'paused_manual' || normalized.reason !== 'user_paused')) fail(400, 'Invalid manual pause')
+            if (pauseReason) pauseReasons.set(segmentId, pauseReason)
             if (normalized.reason === 'user_checked_out') {
               if (normalized.type !== 'idle' || normalized.start_at !== normalized.end_at || normalized.duration_seconds !== 0) {
                 fail(400, 'Invalid checkout event')
@@ -668,6 +671,7 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
               const reason = segment.checkout_reason === undefined ? null : stringField(segment.checkout_reason, 'checkout reason', 500)
               if (!reason && activity.monitored_seconds < 8 * 3600) fail(400, 'An early checkout reason is required')
               explicitCheckout = true
+              explicitCheckoutAt = normalized.end_at
               auditRows.push({
                 id: segmentId + ':checkout', timestamp: normalized.end_at, user_id: user.user_id, organization_id: orgId,
                 device_id: deviceId, device_name: deviceName, action: 'check_out',
@@ -837,22 +841,41 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
           const appLogRes = await db.from('application_logs').upsert(appLogRows, { onConflict: 'id' })
           if (appLogRes.error) console.error('application_logs upsert error:', appLogRes.error.message)
         }
-        if (historical) return { ok: true }
-        if (!explicitCheckout && prevDevice && prevDevice.status !== 'idle' && status === 'idle') {
+        const legacyCheckout = !historical && !explicitCheckout && Boolean(prevDevice && prevDevice.status !== 'idle' && status === 'idle')
+        if (legacyCheckout) {
           await employeeAudit({
             user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName,
             action: 'check_out', details: 'Checked out',
           })
         }
-        checked(await db.from('device_status').upsert({
-          user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName, os, status,
-          is_idle: status === 'monitoring' && body.isIdle === true,
-          local_date: date, last_seen: new Date().toISOString(), monitored_seconds: activity.monitored_seconds,
-          idle_seconds: activity.idle_seconds,
-          active_input_seconds: activity.active_input_seconds,
-          ...(lastInputAt ? { last_input_at: lastInputAt } : {}),
-          screenshots_today: activity.screenshots_count,
-        }))
+        if (!historical) {
+          checked(await db.from('device_status').upsert({
+            user_id: user.user_id, organization_id: orgId, device_id: deviceId, device_name: deviceName, os, status,
+            is_idle: status === 'monitoring' && body.isIdle === true,
+            local_date: date, last_seen: new Date().toISOString(), monitored_seconds: activity.monitored_seconds,
+            idle_seconds: activity.idle_seconds,
+            active_input_seconds: activity.active_input_seconds,
+            ...(lastInputAt ? { last_input_at: lastInputAt } : {}),
+            screenshots_today: activity.screenshots_count,
+          }))
+        }
+        // Keep attendance_records & break_sessions synchronized with desktop Check-In / Pause / Check-Out
+        try {
+          await syncDesktopAttendance({ db, checked }, {
+            orgId,
+            userId: user.user_id,
+            localDate: date,
+            status: String(status),
+            historical,
+            monitoredSeconds: activity.monitored_seconds,
+            explicitCheckout,
+            explicitCheckoutAt,
+            legacyCheckout,
+            pauseReasons,
+          })
+        } catch (err) {
+          console.error('syncDesktopAttendance error:', err instanceof Error ? err.message : 'unknown')
+        }
         return { ok: true }
       }
       fail(400, 'Unknown desktop action')
@@ -1242,6 +1265,119 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         details: `Revoked all active sessions for ${existing.email}`,
       })
       return { ok: true }
+    }
+    if (action === 'delete_user') {
+      const targetUserId = stringField(body.userId, 'user', 128)
+      const existing = checked(await db.from('approved_users')
+        .select('user_id,name,email,department,role,status,organization_id')
+        .eq('user_id', targetUserId)
+        .maybeSingle())
+      if (!existing || existing.organization_id !== orgId) fail(404, 'User not found')
+      if (existing.role === 'super_admin' && admin.role !== 'super_admin') fail(403, 'Access denied')
+      if (existing.user_id === admin.user_id) fail(400, 'You cannot delete your own account')
+      if (existing.role !== 'employee') fail(400, 'Only employee accounts can be deleted')
+
+      // Lock out active sessions first so concurrent desktop requests cannot upload new data during cleanup
+      const now = new Date().toISOString()
+      checked(await db.from('approved_users')
+        .update({ status: 'suspended', updated_at: now })
+        .eq('user_id', targetUserId)
+        .eq('organization_id', orgId))
+      checked(await db.from('user_sessions')
+        .update({ revoked_at: now })
+        .eq('user_id', targetUserId)
+        .is('revoked_at', null))
+      checked(await db.from('live_screen_sessions')
+        .update({ status: 'ended', offer: null, answer: null })
+        .eq('organization_id', orgId)
+        .eq('employee_id', targetUserId)
+        .in('status', ['pending', 'approved']))
+
+      let deletedImages = 0
+      for (;;) {
+        const shots = checked(await db.from('screenshots')
+          .select('id,storage_bucket,storage_path')
+          .eq('organization_id', orgId)
+          .eq('user_id', targetUserId)
+          .order('id')
+          .limit(100)) ?? []
+        if (!shots.length) break
+        const paths = shots
+          .filter((s: { storage_bucket: string; storage_path: string }) => s.storage_bucket === 'screenshots' && s.storage_path)
+          .map((s: { storage_path: string }) => s.storage_path)
+        if (paths.length) {
+          const removed = await db.storage.from('screenshots').remove(paths)
+          if (removed.error) throw new Error('Failed to delete employee screenshot images')
+          deletedImages += paths.length
+        }
+        const driveIds = shots
+          .filter((s: { storage_bucket: string; storage_path: string }) => s.storage_bucket === 'google_drive' && s.storage_path)
+          .map((s: { storage_path: string }) => s.storage_path)
+        for (const fileId of driveIds) {
+          await driveApi.deleteFile(fileId)
+          deletedImages += 1
+        }
+        checked(await db.from('screenshots')
+          .delete()
+          .eq('organization_id', orgId)
+          .eq('user_id', targetUserId)
+          .in('id', shots.map((s: { id: string }) => s.id)))
+      }
+
+      // Clean up email-keyed chat state (not linked by FK to approved_users)
+      const normalizedEmail = String(existing.email).trim().toLowerCase()
+      const activeMemberships = checked(await db.from('chat_conversation_members')
+        .select('id,conversation_id')
+        .eq('organization_id', orgId)
+        .eq('employee_email', normalizedEmail)
+        .is('removed_at', null)) ?? []
+      if (activeMemberships.length) {
+        const convIds = [...new Set(activeMemberships.map((m: { conversation_id: string }) => m.conversation_id))]
+        const groupConvs = checked(await db.from('chat_conversations')
+          .select('id')
+          .eq('organization_id', orgId)
+          .eq('type', 'group')
+          .in('id', convIds)) ?? []
+        const groupIds = groupConvs.map((c: { id: string }) => c.id)
+        if (groupIds.length) {
+          checked(await db.from('chat_conversation_members')
+            .update({ removed_at: now })
+            .eq('organization_id', orgId)
+            .eq('employee_email', normalizedEmail)
+            .in('conversation_id', groupIds)
+            .is('removed_at', null))
+        }
+      }
+      checked(await db.from('chat_user_presence')
+        .delete()
+        .eq('organization_id', orgId)
+        .eq('employee_email', normalizedEmail))
+      checked(await db.from('chat_employee_permissions')
+        .delete()
+        .eq('organization_id', orgId)
+        .eq('employee_email', normalizedEmail))
+      await db.from('admin_login_limits').delete().eq('key_hash', await digest(normalizedEmail))
+
+      checked(await db.from('approved_users')
+        .delete()
+        .eq('user_id', targetUserId)
+        .eq('organization_id', orgId))
+
+      await adminAudit({
+        actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
+        organization_id: orgId, action: 'user_deleted', target_id: targetUserId,
+        details: `Deleted employee ${existing.name} (${existing.email}) and ${deletedImages} screenshot image(s)`,
+        metadata: {
+          user_id: existing.user_id,
+          name: existing.name,
+          email: existing.email,
+          department: existing.department ?? null,
+          role: existing.role,
+          previous_status: existing.status,
+          deleted_images: deletedImages,
+        },
+      })
+      return { ok: true, userId: targetUserId, deletedImages }
     }
     if (action === 'settings') return { settings: checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single()) }
     if (action === 'save_settings') {

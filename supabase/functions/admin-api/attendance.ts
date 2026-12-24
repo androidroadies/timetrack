@@ -517,6 +517,409 @@ export async function resolveEmployeeShift(
     .order('created_at').order('id').limit(1).maybeSingle())
 }
 
+function deterministicUuidFromHex(hexStr: string): string {
+  const clean = hexStr.replace(/[^a-f0-9]/gi, '').padEnd(32, '0').toLowerCase()
+  return `${clean.slice(0, 8)}-${clean.slice(8, 12)}-4${clean.slice(13, 16)}-8${clean.slice(17, 20)}-${clean.slice(20, 32)}`
+}
+
+function matchDesktopBreakType(
+  reasonText: string | null | undefined,
+  breakTypes: Array<{ id: string; name: string; code: string; is_paid: boolean; max_duration_minutes: number }>,
+) {
+  const lower = String(reasonText ?? '').toLowerCase()
+  const byCode = (code: string) => breakTypes.find(bt => bt.code.toLowerCase() === code)
+  if (lower.includes('lunch')) return byCode('lunch') ?? breakTypes[0] ?? null
+  if (lower.includes('tea') || lower.includes('coffee')) return byCode('tea') ?? breakTypes[0] ?? null
+  if (lower.includes('personal')) return byCode('personal') ?? breakTypes[0] ?? null
+  return byCode('other') ?? breakTypes[0] ?? null
+}
+
+/**
+ * Synchronizes Sky Track desktop monitoring check-in, manual pause (break), and check-out
+ * events into `attendance_records` and `break_sessions` so Attendance Reports stay 100% in sync.
+ * Never overwrites records explicitly modified by an administrator (`is_manual_override = true`).
+ */
+export async function syncDesktopAttendance(
+  h: Pick<AttendanceHelpers, 'db' | 'checked'>,
+  params: {
+    orgId: string
+    userId: string
+    localDate: string
+    status: string
+    historical: boolean
+    monitoredSeconds: number
+    explicitCheckout: boolean
+    explicitCheckoutAt: string | null
+    legacyCheckout?: boolean
+    pauseReasons?: Map<string, string>
+  },
+): Promise<void> {
+  const { db, checked } = h
+  const { orgId, userId, localDate, status, historical, monitoredSeconds, explicitCheckout, explicitCheckoutAt, legacyCheckout, pauseReasons } = params
+
+  const existing = checked(
+    await db.from('attendance_records').select('*')
+      .eq('organization_id', orgId).eq('user_id', userId).eq('attendance_date', localDate).maybeSingle(),
+  )
+  // Preserve explicit administrator overrides
+  if (existing?.is_manual_override) return
+
+  const allSegments = (checked(
+    await db.from('time_segments').select('id,type,start_at,end_at,duration_seconds,reason')
+      .eq('organization_id', orgId).eq('user_id', userId).eq('local_date', localDate)
+      .order('start_at', { ascending: true }),
+  ) ?? []) as Array<{
+    id: string; type: string; start_at: string; end_at: string | null; duration_seconds: number; reason: string | null
+  }>
+
+  const workSegments = allSegments.filter(s => s.type === 'monitoring' || s.type === 'paused_manual' || s.type === 'paused_system' || s.type === 'idle')
+  const hasActivity = Boolean(existing?.check_in_at) || status !== 'idle' || monitoredSeconds > 0 || explicitCheckout || workSegments.length > 0
+  if (!hasActivity) return
+
+  const nowIso = new Date().toISOString()
+  const monitoringSegs = allSegments.filter(s => s.type === 'monitoring')
+  const earliestSeg = monitoringSegs[0] ?? workSegments[0] ?? null
+  let checkInAt = earliestSeg?.start_at ?? existing?.check_in_at ?? new Date(Date.now() - Math.max(0, monitoredSeconds) * 1000).toISOString()
+  if (existing?.check_in_at && Date.parse(existing.check_in_at) < Date.parse(checkInAt)) {
+    checkInAt = existing.check_in_at
+  }
+
+  const [settingsRes, holidayRes, leaveRes, breakTypesRes] = await Promise.all([
+    db.from('organization_attendance_settings').select('*').eq('organization_id', orgId).maybeSingle(),
+    db.from('organization_holidays').select('id').eq('organization_id', orgId).eq('holiday_date', localDate).maybeSingle(),
+    db.from('leave_requests').select('id,is_half_day').eq('organization_id', orgId).eq('user_id', userId).eq('status', 'approved').lte('from_date', localDate).gte('to_date', localDate).maybeSingle(),
+    db.from('break_types').select('id,name,code,is_paid,max_duration_minutes').eq('organization_id', orgId).eq('is_active', true),
+  ])
+  const settings = checked(settingsRes)
+  const tz = settings?.timezone || 'Asia/Kolkata'
+  const isHoliday = Boolean(checked(holidayRes))
+  const approvedLeave = checked(leaveRes)
+  const breakTypes = (checked(breakTypesRes) ?? []) as Array<{ id: string; name: string; code: string; is_paid: boolean; max_duration_minutes: number }>
+  const weeklyOffs: string[] = settings?.weekly_offs ?? ['sun']
+  const isWeeklyOff = weeklyOffs.map(d => d.toLowerCase()).includes(getWeekdayName(localDate))
+  const isNonWorkingDay = isHoliday || isWeeklyOff
+
+  let shift = existing?.shift_id
+    ? checked(await db.from('work_shifts').select('*').eq('id', existing.shift_id).eq('organization_id', orgId).maybeSingle())
+    : null
+  if (!existing && !shift) {
+    shift = await resolveEmployeeShift(h, orgId, userId, localDate)
+  }
+
+  const shiftWindow = !existing && shift ? buildShiftWindow(localDate, shift.start_time, shift.end_time, tz) : null
+  const scheduledStartAt = existing ? existing.scheduled_start_at : (isNonWorkingDay ? null : (shiftWindow?.scheduledStartAt ?? null))
+  const scheduledEndAt = existing ? existing.scheduled_end_at : (isNonWorkingDay ? null : (shiftWindow?.scheduledEndAt ?? null))
+  const scheduledDurationMinutes = existing?.scheduled_duration_minutes ?? (isNonWorkingDay ? 0 : (shift?.scheduled_duration_minutes ?? 540))
+  const scheduledUnpaidBreakMinutes = existing?.scheduled_unpaid_break_minutes ?? (isNonWorkingDay ? 0 : (shift?.unpaid_break_minutes ?? 60))
+  const lateGrace = shift?.late_grace_minutes ?? settings?.late_grace_minutes ?? 15
+  const earlyGrace = shift?.early_departure_grace_minutes ?? settings?.early_departure_grace_minutes ?? 15
+
+  const rawLate = scheduledStartAt ? diffMinutes(scheduledStartAt, checkInAt) : 0
+  const isLate = !isNonWorkingDay && rawLate > lateGrace
+  const baseStatus = approvedLeave?.is_half_day ? 'half_day' : 'present'
+
+  // Ensure the attendance_records row exists before syncing break_sessions
+  let record = existing
+  if (!record) {
+    const insertRes = await db.from('attendance_records').insert({
+      organization_id: orgId,
+      user_id: userId,
+      attendance_date: localDate,
+      shift_id: shift?.id ?? null,
+      shift_name_snapshot: shift?.name ?? 'Default Shift',
+      scheduled_start_at: scheduledStartAt,
+      scheduled_end_at: scheduledEndAt,
+      scheduled_duration_minutes: scheduledDurationMinutes,
+      scheduled_unpaid_break_minutes: scheduledUnpaidBreakMinutes,
+      check_in_at: checkInAt,
+      status: baseStatus,
+      is_late: isLate,
+      late_minutes: isLate ? rawLate : 0,
+      updated_at: nowIso,
+    }).select().single()
+    if (insertRes.error?.code === '23505') {
+      record = checked(await db.from('attendance_records').select('*')
+        .eq('organization_id', orgId).eq('user_id', userId).eq('attendance_date', localDate).single())
+    } else {
+      record = checked(insertRes)
+    }
+  }
+  if (!record || record.is_manual_override) return
+
+  // Sync manual pause segments from desktop into break_sessions idempotently
+  const manualPauses = allSegments.filter(s => s.type === 'paused_manual')
+  if (manualPauses.length > 0) {
+    const existingBreaks = (checked(
+      await db.from('break_sessions').select('id,end_at,notes')
+        .eq('organization_id', orgId).eq('attendance_record_id', record.id),
+    ) ?? []) as Array<{ id: string; end_at: string | null; notes: string | null }>
+    const existingOpenOther = existingBreaks.find(b => !b.end_at && !String(b.notes ?? '').startsWith('[desktop]'))
+
+    for (const seg of manualPauses) {
+      const breakUuid = deterministicUuidFromHex(seg.id)
+      const pauseLabel = pauseReasons?.get(seg.id) ?? seg.reason ?? 'Manual pause'
+      const matched = matchDesktopBreakType(pauseLabel, breakTypes)
+      const allowed = Number(matched?.max_duration_minutes ?? 30)
+      const dur = seg.end_at ? diffMinutes(seg.start_at, seg.end_at) : 0
+      const excess = seg.end_at ? Math.max(0, dur - allowed) : 0
+
+      // Avoid tripping single-active-break unique index if an explicit non-desktop break is already open
+      if (!seg.end_at && existingOpenOther && existingOpenOther.id !== breakUuid) continue
+      if (!seg.end_at) {
+        // Close any stale open desktop breaks for this user before opening this one
+        for (const ob of existingBreaks) {
+          if (!ob.end_at && ob.id !== breakUuid && String(ob.notes ?? '').startsWith('[desktop]')) {
+            await db.from('break_sessions').update({ end_at: seg.start_at, updated_at: nowIso })
+              .eq('id', ob.id).eq('organization_id', orgId).is('end_at', null)
+          }
+        }
+      }
+
+      await db.from('break_sessions').upsert({
+        id: breakUuid,
+        organization_id: orgId,
+        attendance_record_id: record.id,
+        user_id: userId,
+        break_type_id: matched?.id ?? null,
+        break_type_name: matched?.name ?? 'Break',
+        is_paid: Boolean(matched?.is_paid ?? false),
+        allowed_minutes: allowed,
+        start_at: seg.start_at,
+        end_at: seg.end_at,
+        duration_minutes: dur,
+        excess_minutes: excess,
+        notes: `[desktop] ${String(pauseLabel).slice(0, 480)}`,
+        updated_at: nowIso,
+      }, { onConflict: 'id' })
+    }
+  }
+
+  const isCurrentlyActive = !historical && status !== 'idle'
+  const isCompletedCheckout = explicitCheckout || Boolean(legacyCheckout) ||
+    (!historical && status === 'idle' && (Boolean(record.check_in_at) || workSegments.length > 0)) ||
+    (historical && workSegments.length > 0 && workSegments.every(s => Boolean(s.end_at)))
+
+  let checkOutAt: string | null = null
+  if (isCurrentlyActive) {
+    checkOutAt = null
+  } else if (isCompletedCheckout) {
+    const closedEnds = workSegments.map(s => s.end_at).filter((v): v is string => Boolean(v)).sort()
+    const latestEnd = closedEnds[closedEnds.length - 1] ?? null
+    checkOutAt = explicitCheckoutAt ?? latestEnd ?? nowIso
+    if (Date.parse(checkOutAt) < Date.parse(checkInAt)) checkOutAt = checkInAt
+
+    // Close any remaining open breaks on checkout
+    const openBreaks = (checked(
+      await db.from('break_sessions').select('id,start_at,allowed_minutes')
+        .eq('organization_id', orgId).eq('attendance_record_id', record.id).is('end_at', null),
+    ) ?? []) as Array<{ id: string; start_at: string; allowed_minutes: number }>
+    for (const ob of openBreaks) {
+      const dur = diffMinutes(ob.start_at, checkOutAt)
+      const excess = Math.max(0, dur - (ob.allowed_minutes || 0))
+      await db.from('break_sessions').update({
+        end_at: checkOutAt,
+        duration_minutes: dur,
+        excess_minutes: excess,
+        updated_at: nowIso,
+      }).eq('id', ob.id).eq('organization_id', orgId).is('end_at', null)
+    }
+  }
+
+  const allBreaks = (checked(
+    await db.from('break_sessions').select('start_at,end_at,is_paid')
+      .eq('organization_id', orgId).eq('attendance_record_id', record.id),
+  ) ?? []) as Array<{ start_at: string; end_at: string | null; is_paid: boolean }>
+
+  const metrics = computeMetrics({
+    checkInAt,
+    checkOutAt,
+    scheduledStartAt,
+    scheduledEndAt,
+    scheduledDurationMinutes,
+    scheduledUnpaidBreakMinutes,
+    lateGraceMinutes: lateGrace,
+    earlyDepartureGraceMinutes: earlyGrace,
+    overtimeEnabled: settings?.overtime_enabled !== false,
+    overtimeMinMinutes: settings?.overtime_min_minutes ?? 30,
+    breaks: allBreaks,
+  })
+
+  const halfDayThreshold = settings?.half_day_threshold_minutes ?? 240
+  const nextStatus = baseStatus === 'half_day'
+    ? 'half_day'
+    : (checkOutAt && scheduledDurationMinutes > 0 && halfDayThreshold > 0 && metrics.net_minutes > 0 && metrics.net_minutes < halfDayThreshold)
+      ? 'half_day'
+      : 'present'
+
+  checked(
+    await db.from('attendance_records').update({
+      check_in_at: checkInAt,
+      check_out_at: checkOutAt,
+      status: nextStatus,
+      ...metrics,
+      updated_at: nowIso,
+    }).eq('id', record.id).eq('organization_id', orgId),
+  )
+}
+
+interface DesktopFallbackSegment {
+  user_id: string
+  local_date: string
+  type: string
+  start_at: string
+  end_at: string | null
+  duration_seconds: number
+  reason?: string | null
+}
+
+interface DesktopFallbackActivity {
+  user_id: string
+  local_date: string
+  monitored_seconds: number
+  idle_seconds?: number
+  manual_pause_seconds: number
+  system_pause_seconds?: number
+}
+
+interface DesktopFallbackDevice {
+  user_id: string
+  local_date?: string | null
+  status: string
+  monitored_seconds?: number
+  last_seen?: string | null
+}
+
+interface FallbackShiftInfo {
+  id?: string
+  name: string
+  start_time: string
+  end_time: string
+  scheduled_duration_minutes?: number
+  unpaid_break_minutes?: number
+  late_grace_minutes?: number
+  early_departure_grace_minutes?: number
+}
+
+function synthesizeDesktopRecord(params: {
+  userId: string
+  dateStr: string
+  orgToday: string
+  tz: string
+  isNonWorkingDay: boolean
+  isHalfDayLeave: boolean
+  shift: FallbackShiftInfo | null
+  settings: {
+    late_grace_minutes?: number
+    early_departure_grace_minutes?: number
+    overtime_enabled?: boolean
+    overtime_min_minutes?: number
+    half_day_threshold_minutes?: number
+  } | null
+  segments: DesktopFallbackSegment[]
+  activities: DesktopFallbackActivity[]
+  devices: DesktopFallbackDevice[]
+}) {
+  const { userId, dateStr, orgToday, tz, isNonWorkingDay, isHalfDayLeave, shift, settings, segments, activities, devices } = params
+  const dayDevices = devices.filter(d => d.local_date === dateStr)
+  const activeDevice = dayDevices.find(d => d.status === 'monitoring' || d.status === 'paused_manual' || d.status === 'paused_system')
+  const totalMonitored = activities.reduce((s, a) => s + (a.monitored_seconds || 0), 0)
+  const totalIdle = activities.reduce((s, a) => s + (a.idle_seconds || 0), 0)
+  const totalManualPause = activities.reduce((s, a) => s + (a.manual_pause_seconds || 0), 0)
+  const totalSystemPause = activities.reduce((s, a) => s + (a.system_pause_seconds || 0), 0)
+  const deviceMonitored = dayDevices.reduce((s, d) => s + (d.monitored_seconds || 0), 0)
+
+  const hasTracking = segments.length > 0 || Boolean(activeDevice) || totalMonitored > 0 || totalIdle > 0 || totalManualPause > 0 || totalSystemPause > 0 || deviceMonitored > 0
+  if (!hasTracking) return null
+
+  const sortedSegs = [...segments].sort((a, b) => a.start_at.localeCompare(b.start_at))
+  const monSegs = sortedSegs.filter(s => s.type === 'monitoring')
+  const firstSeg = monSegs[0] ?? sortedSegs[0] ?? null
+
+  let checkInAt: string | null = firstSeg?.start_at ?? null
+  if (!checkInAt && dayDevices.length > 0) {
+    const latestSeen = dayDevices.map(d => d.last_seen).filter((v): v is string => Boolean(v)).sort().pop()
+    if (latestSeen) {
+      const secs = Math.max(totalMonitored, deviceMonitored)
+      checkInAt = new Date(Date.parse(latestSeen) - secs * 1000).toISOString()
+    }
+  }
+
+  const isCurrentlyActiveToday = dateStr === orgToday && (Boolean(activeDevice) || sortedSegs.some(s => !s.end_at))
+  const hasUnclosedPastSegment = dateStr < orgToday && sortedSegs.some(s => !s.end_at)
+  let checkOutAt: string | null = null
+  if (!isCurrentlyActiveToday && !hasUnclosedPastSegment) {
+    const closedEnds = sortedSegs.map(s => s.end_at).filter((v): v is string => Boolean(v)).sort()
+    checkOutAt = closedEnds[closedEnds.length - 1] ?? null
+    if (!checkOutAt && checkInAt && dayDevices.length > 0 && dateStr <= orgToday) {
+      const latestSeen = dayDevices.map(d => d.last_seen).filter((v): v is string => Boolean(v)).sort().pop()
+      if (latestSeen && Date.parse(latestSeen) >= Date.parse(checkInAt)) checkOutAt = latestSeen
+    }
+  }
+
+  const shiftWindow = shift && !isNonWorkingDay ? buildShiftWindow(dateStr, shift.start_time, shift.end_time, tz) : null
+  const scheduledStartAt = shiftWindow?.scheduledStartAt ?? null
+  const scheduledEndAt = shiftWindow?.scheduledEndAt ?? null
+  const scheduledDurationMinutes = isNonWorkingDay ? 0 : (shift?.scheduled_duration_minutes ?? 540)
+  const scheduledUnpaidBreakMinutes = isNonWorkingDay ? 0 : (shift?.unpaid_break_minutes ?? 60)
+
+  const pauseBreaks = sortedSegs
+    .filter(s => s.type === 'paused_manual')
+    .map(s => ({ start_at: s.start_at, end_at: s.end_at, is_paid: false }))
+
+  const metrics = computeMetrics({
+    checkInAt,
+    checkOutAt,
+    scheduledStartAt,
+    scheduledEndAt,
+    scheduledDurationMinutes,
+    scheduledUnpaidBreakMinutes,
+    lateGraceMinutes: shift?.late_grace_minutes ?? settings?.late_grace_minutes ?? 15,
+    earlyDepartureGraceMinutes: shift?.early_departure_grace_minutes ?? settings?.early_departure_grace_minutes ?? 15,
+    overtimeEnabled: settings?.overtime_enabled !== false,
+    overtimeMinMinutes: settings?.overtime_min_minutes ?? 30,
+    breaks: pauseBreaks,
+  })
+
+  // If activity exists without segment timestamps (legacy sync), fill completed totals from daily_activities
+  if (!checkInAt && !isCurrentlyActiveToday && totalMonitored > 0) {
+    const grossMins = Math.floor((totalMonitored + totalIdle + totalManualPause + totalSystemPause) / 60)
+    const breakMins = Math.floor(totalManualPause / 60)
+    const netMins = Math.max(0, grossMins - breakMins)
+    const expected = Math.max(0, scheduledDurationMinutes - scheduledUnpaidBreakMinutes)
+    metrics.gross_minutes = grossMins
+    metrics.total_break_minutes = breakMins
+    metrics.unpaid_break_minutes = breakMins
+    metrics.net_minutes = netMins
+    metrics.shortfall_minutes = Math.max(0, expected - netMins)
+    if (settings?.overtime_enabled !== false && netMins - expected >= (settings?.overtime_min_minutes ?? 30)) {
+      metrics.overtime_minutes = netMins - expected
+    }
+  }
+
+  const halfDayThreshold = settings?.half_day_threshold_minutes ?? 240
+  const status = isHalfDayLeave
+    ? 'half_day'
+    : (checkOutAt && scheduledDurationMinutes > 0 && halfDayThreshold > 0 && metrics.net_minutes > 0 && metrics.net_minutes < halfDayThreshold)
+      ? 'half_day'
+      : 'present'
+
+  return {
+    id: null as string | null,
+    user_id: userId,
+    attendance_date: dateStr,
+    shift_name_snapshot: shift?.name ?? null,
+    scheduled_start_at: scheduledStartAt,
+    scheduled_end_at: scheduledEndAt,
+    scheduled_duration_minutes: scheduledDurationMinutes,
+    scheduled_unpaid_break_minutes: scheduledUnpaidBreakMinutes,
+    check_in_at: checkInAt,
+    check_out_at: checkOutAt,
+    status,
+    ...metrics,
+    _desktop_on_break: dateStr === orgToday && dayDevices.some(d => d.status === 'paused_manual'),
+  }
+}
+
 export async function handleAttendanceAction(
   action: string,
   body: Record<string, unknown>,
@@ -1364,17 +1767,22 @@ export async function handleAttendanceAction(
     const missingHours = settings?.auto_mark_missing_checkout_hours ?? 16
     const isWeeklyOff = weeklyOffs.map(d => d.toLowerCase()).includes(getWeekdayName(dateStr))
 
-    const [allOrgEmployees, records, leaves, holidays, assignments, defaultShift] = await Promise.all([
+    const [allOrgEmployees, records, leaves, holidays, assignments, defaultShift, desktopSegmentsRes, desktopActivitiesRes, desktopDevicesRes] = await Promise.all([
       db.from('approved_users').select('user_id,name,email,department,role,status,created_at').eq('organization_id', orgId).eq('role', 'employee').order('name'),
       db.from('attendance_records').select('*').eq('organization_id', orgId).eq('attendance_date', dateStr),
       db.from('leave_requests').select('*').eq('organization_id', orgId).eq('status', 'approved').lte('from_date', dateStr).gte('to_date', dateStr),
       db.from('organization_holidays').select('holiday_date,name').eq('organization_id', orgId).eq('holiday_date', dateStr),
       db.from('employee_shift_assignments')
-        .select('user_id,effective_from,effective_to,shift:work_shifts(id,name,start_time,end_time,is_active)')
+        .select('user_id,effective_from,effective_to,shift:work_shifts(id,name,start_time,end_time,scheduled_duration_minutes,unpaid_break_minutes,late_grace_minutes,early_departure_grace_minutes,is_active)')
         .eq('organization_id', orgId).lte('effective_from', dateStr)
         .or(`effective_to.is.null,effective_to.gte.${dateStr}`)
         .order('effective_from', { ascending: false }),
-      db.from('work_shifts').select('id,name,start_time,end_time').eq('organization_id', orgId).eq('is_default', true).eq('is_active', true).limit(1).maybeSingle(),
+      db.from('work_shifts').select('id,name,start_time,end_time,scheduled_duration_minutes,unpaid_break_minutes,late_grace_minutes,early_departure_grace_minutes').eq('organization_id', orgId).eq('is_default', true).eq('is_active', true).limit(1).maybeSingle(),
+      db.from('time_segments').select('user_id,local_date,type,start_at,end_at,duration_seconds,reason').eq('organization_id', orgId).eq('local_date', dateStr),
+      db.from('daily_activities').select('user_id,local_date,monitored_seconds,idle_seconds,manual_pause_seconds,system_pause_seconds').eq('organization_id', orgId).eq('local_date', dateStr),
+      dateStr === orgToday
+        ? db.from('device_status').select('user_id,local_date,status,monitored_seconds,last_seen').eq('organization_id', orgId)
+        : Promise.resolve({ data: [], error: null }),
     ])
 
     const recordList = checked(records) ?? []
@@ -1387,11 +1795,61 @@ export async function handleAttendanceAction(
     const leaveMap = new Map((checked(leaves) ?? []).map(l => [l.user_id, l]))
     const isHoliday = (checked(holidays) ?? []).length > 0
     const breakSet = new Set(activeBreaks.map(b => b.user_id))
-    const defaultShiftRow = checked(defaultShift)
-    const shiftMap = new Map<string, { id: string; name: string; start_time: string; end_time: string }>()
+    const defaultShiftRow = checked(defaultShift) as FallbackShiftInfo | null
+    const shiftMap = new Map<string, FallbackShiftInfo>()
     for (const a of (checked(assignments) ?? [])) {
-      const sh = a.shift as unknown as { id: string; name: string; start_time: string; end_time: string; is_active?: boolean } | null
+      const sh = a.shift as unknown as (FallbackShiftInfo & { is_active?: boolean }) | null
       if (!shiftMap.has(a.user_id) && sh && sh.is_active !== false) shiftMap.set(a.user_id, sh)
+    }
+
+    const segsByUser = new Map<string, DesktopFallbackSegment[]>()
+    for (const s of ((checked(desktopSegmentsRes) ?? []) as DesktopFallbackSegment[])) {
+      const list = segsByUser.get(s.user_id) ?? []
+      list.push(s)
+      segsByUser.set(s.user_id, list)
+    }
+    const actsByUser = new Map<string, DesktopFallbackActivity[]>()
+    for (const a of ((checked(desktopActivitiesRes) ?? []) as DesktopFallbackActivity[])) {
+      const list = actsByUser.get(a.user_id) ?? []
+      list.push(a)
+      actsByUser.set(a.user_id, list)
+    }
+    const devsByUser = new Map<string, DesktopFallbackDevice[]>()
+    for (const d of ((checked(desktopDevicesRes) ?? []) as DesktopFallbackDevice[])) {
+      const devDate = d.local_date || (d.last_seen && Number.isFinite(Date.parse(d.last_seen)) ? getLocalDate(new Date(d.last_seen), tz) : null)
+      if (devDate !== dateStr) continue
+      const normalizedDev = { ...d, local_date: devDate }
+      const list = devsByUser.get(d.user_id) ?? []
+      list.push(normalizedDev)
+      devsByUser.set(d.user_id, list)
+    }
+
+    // Reconcile desktop tracking records for employees who checked in via Sky Track desktop app without a direct attendance_records row yet
+    const desktopOnBreakUsers = new Set<string>()
+    for (const [uid, devs] of devsByUser) {
+      if (devs.some(d => d.status === 'paused_manual')) desktopOnBreakUsers.add(uid)
+    }
+    for (const emp of (checked(allOrgEmployees) ?? [])) {
+      if (recMap.has(emp.user_id)) continue
+      const lv = leaveMap.get(emp.user_id) ?? null
+      const sh = shiftMap.get(emp.user_id) ?? defaultShiftRow
+      const synth = synthesizeDesktopRecord({
+        userId: emp.user_id,
+        dateStr,
+        orgToday,
+        tz,
+        isNonWorkingDay: isHoliday || isWeeklyOff,
+        isHalfDayLeave: Boolean(lv?.is_half_day),
+        shift: sh,
+        settings,
+        segments: segsByUser.get(emp.user_id) ?? [],
+        activities: actsByUser.get(emp.user_id) ?? [],
+        devices: devsByUser.get(emp.user_id) ?? [],
+      })
+      if (synth) {
+        recMap.set(emp.user_id, synth as never)
+        if (synth._desktop_on_break) breakSet.add(emp.user_id)
+      }
     }
 
     // Preserve historical attendance for archived/suspended employees who have a record or leave on dateStr
@@ -1404,7 +1862,7 @@ export async function handleAttendanceAction(
       const rec = recMap.get(emp.user_id) ?? null
       const lv = leaveMap.get(emp.user_id) ?? null
       const sh = shiftMap.get(emp.user_id) ?? null
-      const onBreak = breakSet.has(emp.user_id)
+      const onBreak = breakSet.has(emp.user_id) || Boolean(rec && rec.check_in_at && !rec.check_out_at && dateStr === orgToday && desktopOnBreakUsers.has(emp.user_id))
       const joinDate = emp.created_at && Number.isFinite(Date.parse(emp.created_at))
         ? getLocalDate(new Date(emp.created_at), tz)
         : null
@@ -1495,25 +1953,101 @@ export async function handleAttendanceAction(
     const endDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`
     const orgToday = getLocalDate(new Date(), tz)
 
-    const [allOrgEmployees, recordsRes, holidaysRes, leavesRes, defaultShiftRes] = await Promise.all([
+    const [allOrgEmployees, recordsRes, holidaysRes, leavesRes, defaultShiftRes, monthAssignmentsRes, monthSegmentsRes, monthActivitiesRes, monthDevicesRes] = await Promise.all([
       db.from('approved_users').select('user_id,name,email,department,status,created_at').eq('organization_id', orgId).eq('role', 'employee').order('name'),
       db.from('attendance_records').select('*').eq('organization_id', orgId).gte('attendance_date', startDate).lte('attendance_date', endDate),
       db.from('organization_holidays').select('*').eq('organization_id', orgId).gte('holiday_date', startDate).lte('holiday_date', endDate),
       db.from('leave_requests').select('*').eq('organization_id', orgId).eq('status', 'approved').lte('from_date', endDate).gte('to_date', startDate),
-      db.from('work_shifts').select('scheduled_duration_minutes,unpaid_break_minutes').eq('organization_id', orgId).eq('is_default', true).eq('is_active', true).limit(1).maybeSingle(),
+      db.from('work_shifts').select('id,name,start_time,end_time,scheduled_duration_minutes,unpaid_break_minutes,late_grace_minutes,early_departure_grace_minutes').eq('organization_id', orgId).eq('is_default', true).eq('is_active', true).limit(1).maybeSingle(),
+      db.from('employee_shift_assignments')
+        .select('user_id,effective_from,effective_to,shift:work_shifts(id,name,start_time,end_time,scheduled_duration_minutes,unpaid_break_minutes,late_grace_minutes,early_departure_grace_minutes,is_active)')
+        .eq('organization_id', orgId).lte('effective_from', endDate)
+        .or(`effective_to.is.null,effective_to.gte.${startDate}`)
+        .order('effective_from', { ascending: false }),
+      db.from('time_segments').select('user_id,local_date,type,start_at,end_at,duration_seconds,reason').eq('organization_id', orgId).gte('local_date', startDate).lte('local_date', endDate),
+      db.from('daily_activities').select('user_id,local_date,monitored_seconds,idle_seconds,manual_pause_seconds,system_pause_seconds').eq('organization_id', orgId).gte('local_date', startDate).lte('local_date', endDate),
+      orgToday >= startDate && orgToday <= endDate
+        ? db.from('device_status').select('user_id,local_date,status,monitored_seconds,last_seen').eq('organization_id', orgId)
+        : Promise.resolve({ data: [], error: null }),
     ])
 
-    const records = checked(recordsRes) ?? []
+    const records = [...(checked(recordsRes) ?? [])]
     const holidays = checked(holidaysRes) ?? []
     const leaves = checked(leavesRes) ?? []
-    const defaultShift = checked(defaultShiftRes)
+    const defaultShift = checked(defaultShiftRes) as FallbackShiftInfo | null
+    const monthAssignments = (checked(monthAssignmentsRes) ?? []) as Array<{
+      user_id: string
+      effective_from: string
+      effective_to: string | null
+      shift: (FallbackShiftInfo & { is_active?: boolean }) | null
+    }>
+    const weeklyOffs: string[] = settings?.weekly_offs ?? ['sun']
+    const holidaySet = new Set(holidays.map(h => h.holiday_date))
+    const offSet = new Set(weeklyOffs.map(d => d.toLowerCase()))
+
+    // Reconcile desktop tracking activity for any (user_id, local_date) missing from attendance_records
+    const existingKeys = new Set(records.map(r => `${r.user_id}:${r.attendance_date}`))
+    const desktopSegMap = new Map<string, DesktopFallbackSegment[]>()
+    const desktopActMap = new Map<string, DesktopFallbackActivity[]>()
+    const desktopDevMap = new Map<string, DesktopFallbackDevice[]>()
+    const candidateKeys = new Set<string>()
+    for (const s of ((checked(monthSegmentsRes) ?? []) as DesktopFallbackSegment[])) {
+      const k = `${s.user_id}:${s.local_date}`
+      candidateKeys.add(k)
+      const list = desktopSegMap.get(k) ?? []
+      list.push(s)
+      desktopSegMap.set(k, list)
+    }
+    for (const a of ((checked(monthActivitiesRes) ?? []) as DesktopFallbackActivity[])) {
+      const k = `${a.user_id}:${a.local_date}`
+      candidateKeys.add(k)
+      const list = desktopActMap.get(k) ?? []
+      list.push(a)
+      desktopActMap.set(k, list)
+    }
+    for (const d of ((checked(monthDevicesRes) ?? []) as DesktopFallbackDevice[])) {
+      const devDate = d.local_date || (d.last_seen && Number.isFinite(Date.parse(d.last_seen)) ? getLocalDate(new Date(d.last_seen), tz) : null)
+      if (devDate !== orgToday) continue
+      const k = `${d.user_id}:${devDate}`
+      candidateKeys.add(k)
+      const list = desktopDevMap.get(k) ?? []
+      list.push({ ...d, local_date: devDate })
+      desktopDevMap.set(k, list)
+    }
+    for (const key of candidateKeys) {
+      if (existingKeys.has(key)) continue
+      const sep = key.lastIndexOf(':')
+      const uid = key.slice(0, sep)
+      const dStr = key.slice(sep + 1)
+      const lv = leaves.find(l => l.user_id === uid && l.from_date <= dStr && l.to_date >= dStr)
+      const empAssign = monthAssignments.find(
+        a => a.user_id === uid && a.effective_from <= dStr && (!a.effective_to || a.effective_to >= dStr) && a.shift && a.shift.is_active !== false,
+      )
+      const synth = synthesizeDesktopRecord({
+        userId: uid,
+        dateStr: dStr,
+        orgToday,
+        tz,
+        isNonWorkingDay: holidaySet.has(dStr) || offSet.has(getWeekdayName(dStr)),
+        isHalfDayLeave: Boolean(lv?.is_half_day),
+        shift: empAssign?.shift ?? defaultShift,
+        settings,
+        segments: desktopSegMap.get(key) ?? [],
+        activities: desktopActMap.get(key) ?? [],
+        devices: desktopDevMap.get(key) ?? [],
+      })
+      if (synth) {
+        records.push(synth as never)
+        existingKeys.add(key)
+      }
+    }
+
     const recordUsers = new Set(records.map(r => r.user_id))
     const leaveUsers = new Set(leaves.map(l => l.user_id))
     const employees = (checked(allOrgEmployees) ?? []).filter(emp =>
       emp.status === 'active' || recordUsers.has(emp.user_id) || leaveUsers.has(emp.user_id),
     )
 
-    const weeklyOffs: string[] = settings?.weekly_offs ?? ['sun']
     const defaultExpected = defaultShift
       ? Math.max(0, (defaultShift.scheduled_duration_minutes ?? 540) - (defaultShift.unpaid_break_minutes ?? 60))
       : 480

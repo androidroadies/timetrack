@@ -31,6 +31,21 @@ export interface ChatConversation {
   is_muted?: boolean;
   is_pinned?: boolean;
   mark_unread?: boolean;
+  my_role?: ChatMemberRole;
+  my_notification_pref?: ChatNotificationPref;
+  last_message_id?: string | null;
+  last_message_sender_email?: string | null;
+  last_message_sender_name?: string | null;
+  latest_unread_message_id?: string | null;
+  latest_unread_at?: string | null;
+  latest_unread_sender_email?: string | null;
+  latest_unread_sender_name?: string | null;
+  latest_unread_preview?: string | null;
+  latest_unread_mentioned_me?: boolean;
+  latest_mention_message_id?: string | null;
+  latest_mention_at?: string | null;
+  latest_mention_sender_name?: string | null;
+  latest_mention_preview?: string | null;
   members?: ChatConversationMember[];
 }
 

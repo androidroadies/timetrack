@@ -18,6 +18,7 @@ import { WindowsUsbAudit, type UsbAuditEvent } from '../input/windowsUsbAudit';
 import { AppUsageTracker, type AppLogEntry } from '../input/appUsageTracker';
 import { applyWindowsBrowserPolicy, applyWindowsBrowserPolicyAsAdmin } from '../input/windowsBrowserPolicy';
 import { normalizeBlockedUrls } from '../../../supabase/functions/_shared/blockedUrls';
+import type { IdleNotificationState } from '../notifications/idleNotifier';
 
 type DesktopSession = {
   token: string;
@@ -58,6 +59,7 @@ export class SupabaseDesktopMonitor {
   private message = 'Ready to check in.';
   private consent = true;
   private isIdle = false;
+  private idleStartedAtMs: number | null = null;
   private accessRevoked = false;
   private lastActiveAuditMinute: string | null = null;
   private lastActiveTransitionMs = 0;
@@ -172,6 +174,7 @@ export class SupabaseDesktopMonitor {
     this.accessRevoked = false;
     this.session = session; this.queue = queue; this.activity = activity;
     this.isIdle = false;
+    this.idleStartedAtMs = null;
     this.lastActiveAuditMinute = null;
     this.lastActiveTransitionMs = 0;
     this.eventsPath = eventsPath;
@@ -255,6 +258,8 @@ export class SupabaseDesktopMonitor {
         this.usbAudit.stop();
         this.appTracker.stop();
         this.status = 'paused_system';
+        this.isIdle = false;
+        this.idleStartedAtMs = null;
         this.consent = false;
         void this.activity.closeActiveSegment(this.session.user.user_id, this.settings.timezone);
         this.message = 'Access expired or was revoked. Sign out and contact your administrator.';
@@ -275,6 +280,7 @@ export class SupabaseDesktopMonitor {
     if (session.expires !== null && Date.parse(session.expires) <= Date.now()) {
       if (this.status !== 'idle') await activity.closeActiveSegment(session.user.user_id, this.settings.timezone);
       this.status = 'idle'; this.consent = false;
+      this.isIdle = false; this.idleStartedAtMs = null;
       this.message = 'Session expired. Sign out and sign in again.';
       return;
     }
@@ -326,12 +332,18 @@ export class SupabaseDesktopMonitor {
         }
       }
       if (!this.isIdle && osIdle >= threshold) {
-        this.isIdle = true;
-        this.message = 'Idle (no mouse/keyboard activity).';
-        await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(inputAtMs));
-        this.nextSync = 0;
+        const rec = await activity.splitOpenSegmentToIdle(session.user.user_id, zone, new Date(inputAtMs));
+        if (this.status === 'monitoring') {
+          const openIdle = [...rec.segments].reverse().find(seg => seg.type === 'idle' && seg.end_at === null);
+          const parsedStart = openIdle ? Date.parse(openIdle.start_at) : Number.NaN;
+          this.idleStartedAtMs = Number.isFinite(parsedStart) ? parsedStart : inputAtMs;
+          this.isIdle = true;
+          this.message = 'Idle (no mouse/keyboard activity).';
+          this.nextSync = 0;
+        }
       } else if (this.isIdle && osIdle < threshold) {
         this.isIdle = false;
+        this.idleStartedAtMs = null;
         this.message = 'Checked in.';
         const resumedAt = new Date(nowMs);
         this.lastActiveAuditMinute = resumedAt.toISOString().slice(0, 16);
@@ -352,6 +364,8 @@ export class SupabaseDesktopMonitor {
     if (this.status === 'monitoring') {
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) {
         this.status = 'paused_system';
+        this.isIdle = false;
+        this.idleStartedAtMs = null;
         this.mouseAudit.stop();
         this.usbAudit.stop();
         this.appTracker.stop();
@@ -490,6 +504,24 @@ export class SupabaseDesktopMonitor {
     if (activity?.date === date && activity.segments.some(segment => segment.type === 'monitoring')) return null;
     return { userId: session.user.user_id, date };
   }
+  idleNotificationState(nowMs = Date.now()): IdleNotificationState | null {
+    const session = this.session;
+    if (!session || this.accessRevoked || this.status !== 'monitoring' || !this.isIdle) return null;
+    if (session.expires !== null && Date.parse(session.expires) <= nowMs) return null;
+    const threshold = this.settings.idle_timeout_seconds ?? DEFAULT_GLOBAL_SETTINGS.idle_timeout_seconds;
+    let osIdle: number | null = null;
+    if (this.deps.getIdleSeconds) {
+      osIdle = Math.max(0, Math.floor(this.deps.getIdleSeconds()));
+      if (osIdle < threshold) return null;
+    }
+    const idleStartedAtMs = this.idleStartedAtMs ?? (osIdle !== null ? nowMs - osIdle * 1000 : nowMs);
+    const idleDurationSeconds = Math.max(0, Math.floor((nowMs - idleStartedAtMs) / 1000));
+    return {
+      userId: session.user.user_id,
+      idleStartedAtMs,
+      idleDurationSeconds,
+    };
+  }
   private async runSessionAction(action: () => Promise<SupabaseDesktopState>): Promise<SupabaseDesktopState> {
     if (this.controlPending) throw new Error('Wait for the current action to finish.');
     this.controlPending = true;
@@ -532,7 +564,7 @@ export class SupabaseDesktopMonitor {
       if (permission === 'denied' || permission === 'restricted') throw new Error('Enable screen recording permission first.');
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
       const startedAt = new Date();
-      this.consent = true; this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
+      this.consent = true; this.isIdle = false; this.idleStartedAtMs = null; this.status = 'monitoring'; this.nextCapture = 0;
       this.lastActiveAuditMinute = startedAt.toISOString().slice(0, 16);
       this.lastActiveTransitionMs = startedAt.getTime();
       await this.activity.openSegment(id, zone, 'monitoring', 'user_started', startedAt);
@@ -540,12 +572,13 @@ export class SupabaseDesktopMonitor {
       await this.deps.validateAppVersion?.();
       if (this.settings.enforce_working_hours && !isWithinWorkingSchedule(new Date(), this.settings)) throw new Error('Outside working hours.');
       const resumedAt = new Date();
-      this.isIdle = false; this.status = 'monitoring'; this.nextCapture = 0;
+      this.isIdle = false; this.idleStartedAtMs = null; this.status = 'monitoring'; this.nextCapture = 0;
       this.lastActiveAuditMinute = resumedAt.toISOString().slice(0, 16);
       this.lastActiveTransitionMs = resumedAt.getTime();
       await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed', resumedAt);
     } else if (action === 'pause' && previous === 'monitoring') {
       this.isIdle = false;
+      this.idleStartedAtMs = null;
       await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused', new Date(), reason);
     } else if (action === 'stop' && this.status !== 'idle') {
       const now = new Date();
@@ -560,6 +593,7 @@ export class SupabaseDesktopMonitor {
       }
       this.mouseAudit.stop();
       this.isIdle = false;
+      this.idleStartedAtMs = null;
     }
     this.message = this.status === 'monitoring' ? 'Checked in.' : this.status === 'idle' ? 'Checked out.' : 'Paused.';
     this.nextSync = 0;
@@ -569,6 +603,7 @@ export class SupabaseDesktopMonitor {
   async systemPause() {
     if (this.status !== 'monitoring' || !this.session || !this.activity) return;
     this.isIdle = false;
+    this.idleStartedAtMs = null;
     this.mouseAudit.stop();
     this.lastInputSampleAt = 0;
     this.status = 'paused_system';
@@ -585,6 +620,7 @@ export class SupabaseDesktopMonitor {
     this.mouseAudit.stop();
     await this.deps.crypto.deleteSecretFile(sessionFile);
     this.isIdle = false;
+    this.idleStartedAtMs = null;
     this.lastInputSampleAt = 0;
     this.status = 'idle';
     if (this.work) await this.work;
@@ -606,6 +642,7 @@ export class SupabaseDesktopMonitor {
   async shutdown() {
     this.mouseAudit.stop();
     this.isIdle = false;
+    this.idleStartedAtMs = null;
     this.lastInputSampleAt = 0;
     this.status = 'idle';
     if (this.timer) clearInterval(this.timer);

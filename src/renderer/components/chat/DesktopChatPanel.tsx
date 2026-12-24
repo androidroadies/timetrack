@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { AlertCircle, Forward, MessageSquarePlus, UploadCloud, WifiOff, X } from 'lucide-react';
 import type {
   ChatAttachment,
   ChatConversation,
@@ -55,6 +56,7 @@ export function DesktopChatPanel({
   onTyping,
   onManageGroupMember,
   onUpdateNotificationPrefs,
+  onTestNotification,
   onLoadOlderMessages,
 }: {
   currentUserId: string;
@@ -97,6 +99,7 @@ export function DesktopChatPanel({
     role?: 'admin' | 'member',
   ) => Promise<void> | void;
   onUpdateNotificationPrefs: (next: ChatNotificationPreferences) => Promise<void> | void;
+  onTestNotification?: () => Promise<boolean>;
   onLoadOlderMessages: (conversationId: string) => Promise<void> | void;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -109,6 +112,8 @@ export function DesktopChatPanel({
   const [notifOpen, setNotifOpen] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragDepthRef = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const selectedConv = useMemo(
@@ -143,11 +148,37 @@ export function DesktopChatPanel({
   }, [employees, dmFilter]);
 
   useEffect(() => {
+    setRightPanel('none');
+    setMsgSearchOpen(false);
+    setMsgSearchQuery('');
+    setReplyTo(null);
+  }, [selectedId]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [selectedId, messages.length]);
 
+  function handleDragEnter(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    if (!selectedConv) return;
+    dragDepthRef.current += 1;
+    if (e.dataTransfer.types?.includes('Files')) {
+      setIsDragging(true);
+    }
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragging(false);
+    }
+  }
+
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragging(false);
     if (selectedConv && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       void onUploadFiles(selectedConv.id, e.dataTransfer.files);
     }
@@ -155,41 +186,95 @@ export function DesktopChatPanel({
 
   return (
     <div
-      className="flex min-h-0 w-full flex-1 flex-col gap-2"
+      className="relative flex min-h-0 w-full flex-1 flex-col gap-2"
+      onDragEnter={handleDragEnter}
       onDragOver={(e) => e.preventDefault()}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {isDragging && selectedConv && (
+        <div
+          className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed backdrop-blur-[2px]"
+          style={{
+            borderColor: 'var(--dt-accent)',
+            background: 'var(--dt-accent-soft)',
+          }}
+        >
+          <UploadCloud className="h-7 w-7 text-[var(--dt-accent-text)]" aria-hidden="true" />
+          <p className="text-xs font-semibold text-[var(--dt-text)]">Drop files to share in this chat</p>
+        </div>
+      )}
+
       {!connected && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300">
-          Reconnecting to organisation chat…
+        <div
+          className="flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs"
+          style={{
+            background: 'var(--dt-warning-bg)',
+            borderColor: 'var(--dt-warning-border)',
+            color: 'var(--dt-warning-text)',
+          }}
+        >
+          <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Reconnecting to organisation chat…</span>
         </div>
       )}
 
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-          {error}
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs"
+          style={{
+            background: 'var(--dt-danger-bg)',
+            borderColor: 'var(--dt-danger-border)',
+            color: 'var(--dt-danger-text)',
+          }}
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{error}</span>
         </div>
       )}
 
       {orgSettings && !orgSettings.chat_enabled && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          Chat is currently disabled by your organisation administrator.
+        <div
+          className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs"
+          style={{
+            background: 'var(--dt-warning-bg)',
+            borderColor: 'var(--dt-warning-border)',
+            color: 'var(--dt-warning-text)',
+          }}
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Chat is currently disabled by your organisation administrator.</span>
         </div>
       )}
 
       {notifOpen && (
         <NotificationSettings
           prefs={notificationPrefs}
+          orgPolicy={orgSettings?.notification_policy}
           onChange={(next) => void onUpdateNotificationPrefs(next)}
+          onTestNotification={onTestNotification}
+          onClose={() => setNotifOpen(false)}
         />
       )}
 
       {newDmOpen && (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-200">
-            <span>Start Direct Message (Same Organisation)</span>
-            <button type="button" onClick={() => setNewDmOpen(false)} className="text-zinc-400 hover:text-white">
-              Close
+        <div
+          className="rounded-xl border p-3"
+          style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-surface)' }}
+        >
+          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[var(--dt-text)]">
+            <span className="inline-flex items-center gap-1.5">
+              <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--dt-accent-text)]" aria-hidden="true" />
+              Start Direct Message
+            </span>
+            <button
+              type="button"
+              onClick={() => setNewDmOpen(false)}
+              aria-label="Close direct message picker"
+              className="dt-icon-btn h-6 w-6"
+            >
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
           <input
@@ -197,11 +282,12 @@ export function DesktopChatPanel({
             value={dmFilter}
             onChange={(e) => setDmFilter(e.target.value)}
             placeholder="Filter colleagues by name or email…"
-            className="mb-2 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+            aria-label="Filter colleagues by name or email"
+            className="dt-input mb-2 w-full px-2.5 py-1.5 text-xs"
           />
           <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
             {filteredDmEmployees.length === 0 ? (
-              <span className="text-xs text-zinc-500">
+              <span className="text-xs text-[var(--dt-text-muted)]">
                 {loading ? 'Loading colleagues…' : 'No matching active employees in your organisation.'}
               </span>
             ) : (
@@ -214,7 +300,7 @@ export function DesktopChatPanel({
                     setNewDmOpen(false);
                     setDmFilter('');
                   }}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 hover:border-indigo-500 hover:text-white"
+                  className="dt-btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
                 >
                   {emp.name}
                 </button>
@@ -225,14 +311,25 @@ export function DesktopChatPanel({
       )}
 
       {forwardMsg && (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-200">
-            <span>Forward message within your organisation</span>
-            <button type="button" onClick={() => setForwardMsg(null)} className="text-zinc-400 hover:text-white">
-              Cancel
+        <div
+          className="rounded-xl border p-3"
+          style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-surface)' }}
+        >
+          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[var(--dt-text)]">
+            <span className="inline-flex items-center gap-1.5">
+              <Forward className="h-3.5 w-3.5 text-[var(--dt-accent-text)]" aria-hidden="true" />
+              Forward message
+            </span>
+            <button
+              type="button"
+              onClick={() => setForwardMsg(null)}
+              aria-label="Cancel forwarding"
+              className="dt-icon-btn h-6 w-6"
+            >
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
             {conversations.map((c) => {
               const other =
                 c.type === 'direct'
@@ -247,7 +344,7 @@ export function DesktopChatPanel({
                     await onSendMessage(c.id, forwardMsg.content, { forwardedFromId: forwardMsg.id });
                     setForwardMsg(null);
                   }}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 hover:border-indigo-500"
+                  className="dt-btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
                 >
                   {label}
                 </button>
@@ -260,6 +357,7 @@ export function DesktopChatPanel({
       <ChatLayout
         expanded={expanded}
         hasSelection={Boolean(selectedConv)}
+        onDismissRightPanel={() => setRightPanel('none')}
         sidebar={
           <ConversationList
             conversations={conversations}
@@ -272,9 +370,15 @@ export function DesktopChatPanel({
             onSearchChange={setSearchQuery}
             onSelect={(id) => onSelectConversation(id)}
             onStartDirect={(empEmail) => void onCreateDirect(empEmail)}
-            onNewMessage={() => setNewDmOpen((v) => !v)}
+            onNewMessage={() => {
+              setNotifOpen(false);
+              setNewDmOpen((v) => !v);
+            }}
             onCreateGroup={() => setGroupModalOpen(true)}
-            onToggleNotifications={() => setNotifOpen((v) => !v)}
+            onToggleNotifications={() => {
+              setNewDmOpen(false);
+              setNotifOpen((v) => !v);
+            }}
           />
         }
         main={
@@ -285,6 +389,8 @@ export function DesktopChatPanel({
                 currentUserId={currentUserId}
                 typingUsers={typingByConv[selectedConv.id] ?? []}
                 expanded={expanded}
+                searchOpen={msgSearchOpen}
+                activeRightPanel={rightPanel}
                 onBack={() => onSelectConversation(null)}
                 onToggleExpand={onToggleExpand}
                 onToggleMute={() => void onToggleMuteConversation(selectedConv.id, !selectedConv.is_muted)}
@@ -309,7 +415,7 @@ export function DesktopChatPanel({
                     <button
                       type="button"
                       onClick={() => void onLoadOlderMessages(selectedConv.id)}
-                      className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 text-[11px] text-zinc-400 hover:text-zinc-100"
+                      className="dt-btn-secondary rounded-lg px-3 py-1 text-[11px] font-medium"
                     >
                       Load older messages
                     </button>

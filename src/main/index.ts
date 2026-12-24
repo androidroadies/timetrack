@@ -14,7 +14,11 @@ import {
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
-import { showDesktopChatNotification, updateAppUnreadBadge } from './chat/notifications';
+import {
+  sendOpenConversationToWindow,
+  showDesktopChatNotification,
+  updateAppUnreadBadge,
+} from './chat/notifications';
 import type { LiveScreenRequest } from '@shared/liveScreen';
 import { CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, PAUSE_REASON_REQUIRED } from '@shared/supabaseDesktop';
 import { AuthorizationService } from './auth/authorizationService';
@@ -36,6 +40,7 @@ import { getOrCreateDeviceIdentity } from './storage/deviceIdentity';
 import { OfflineQueueService } from './storage/offlineQueue';
 import { SettingsStore } from './storage/settingsStore';
 import { TrayManager } from './tray/trayManager';
+import { IdleNotificationController } from './notifications/idleNotifier';
 import { SupabaseDesktopMonitor, supabaseDesktopConfig } from './supabase/desktopMonitor';
 import { AppUpdaterService, createElectronUpdaterAdapter } from './updater/appUpdater';
 import { createMacReleaseUpdate, getMacArchitecture, hasDeveloperIdSignature } from './updater/macReleaseUpdate';
@@ -70,14 +75,15 @@ function resolveAssetsDir(): string {
   return path.resolve(process.cwd(), 'assets');
 }
 
-function showOrFocusWindow(): void {
+function showOrFocusWindow(): BrowserWindow | null {
   if ((!mainWindow || mainWindow.isDestroyed()) && createWindow) {
     mainWindow = createWindow();
   }
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  return mainWindow;
 }
 
 async function startWindowsCheckInReminder(monitor: SupabaseDesktopMonitor, userDataDir: string): Promise<void> {
@@ -129,7 +135,7 @@ function createMainWindow(
     height: compact ? 610 : 820,
     minWidth: compact ? 380 : 980,
     minHeight: compact ? 500 : 680,
-    backgroundColor: '#000000',
+    backgroundColor: '#090b10',
     autoHideMenuBar: compact,
     title: APP_NAME,
     icon: path.join(assetsDir, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
@@ -142,6 +148,8 @@ function createMainWindow(
       webSecurity: true,
       allowRunningInsecureContent: false,
       webviewTag: false,
+      // Keep chat notification polling responsive even when minimized or hidden to tray
+      backgroundThrottling: false,
     },
   });
 
@@ -157,6 +165,21 @@ function createMainWindow(
       event.preventDefault();
     }
   });
+
+  const emitFocusState = () => {
+    if (win.isDestroyed()) return;
+    const focused = win.isVisible() && !win.isMinimized() && win.isFocused();
+    if (focused && process.platform === 'win32') {
+      win.flashFrame(false);
+    }
+    win.webContents.send('window:focus-changed', focused);
+  };
+  win.on('focus', emitFocusState);
+  win.on('blur', emitFocusState);
+  win.on('show', emitFocusState);
+  win.on('hide', emitFocusState);
+  win.on('minimize', emitFocusState);
+  win.on('restore', emitFocusState);
 
   win.once('ready-to-show', () => {
     win.show();
@@ -193,7 +216,11 @@ async function bootstrap(): Promise<void> {
   });
 
   await app.whenReady();
-  app.setAppUserModelId('com.timetrack.employeemonitor');
+  if (process.platform === 'win32') {
+    // In packaged NSIS builds, match electron-builder's appId; in unpackaged dev runs,
+    // use process.execPath so Windows Action Center does not drop notifications for an unregistered AUMID.
+    app.setAppUserModelId(app.isPackaged ? 'com.timetrack.employeemonitor' : process.execPath);
+  }
 
   // Block all renderer web permission requests (webcam, microphone, geolocation, etc.)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
@@ -263,6 +290,24 @@ async function bootstrap(): Promise<void> {
     let screenLocked = false;
     let sleeping = false;
     let captureGeneration = 0;
+    const idleNotifier = new IdleNotificationController({
+      isSupported: () => Notification.isSupported(),
+      showNotification: (payload, onClose) => {
+        const toast = new Notification({
+          title: payload.title,
+          body: payload.body,
+          silent: Boolean(payload.silent),
+        });
+        toast.on('click', showOrFocusWindow);
+        toast.on('close', onClose);
+        toast.on('failed', (_event, error) => {
+          console.warn('Idle notification failed:', error);
+          onClose();
+        });
+        toast.show();
+        return toast;
+      },
+    });
     type LifetimeApproval = { adminId: string; adminEmail: string; display: { id: string; label: string } };
     const blockedLifetimeFiles = new Set<string>();
     let lifetimeWrite = Promise.resolve();
@@ -288,9 +333,6 @@ async function bootstrap(): Promise<void> {
       lifetimePermissionUntil = 0;
       shiftRequesterId = undefined;
       screenRequest = null;
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.setBackgroundThrottling(true);
-      }
     }
     function stopLiveScreen() {
       clearLiveScreen();
@@ -457,9 +499,11 @@ async function bootstrap(): Promise<void> {
         }
       })();
     });
-    ipcMain.handle('supabase:logout', () => {
+    ipcMain.handle('supabase:logout', async () => {
       stopLiveScreen();
-      return monitor.logout();
+      const next = await monitor.logout();
+      idleNotifier.dismiss();
+      return next;
     });
     ipcMain.handle('supabase:browser-policy-apply', () => monitor.applyBrowserPolicyAsAdmin());
     ipcMain.handle('supabase:screen-permission', async () => {
@@ -469,11 +513,13 @@ async function bootstrap(): Promise<void> {
         await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
       }
     });
-    ipcMain.handle('supabase:control', (_event, action: unknown, consent: unknown, reason: unknown) => {
+    ipcMain.handle('supabase:control', async (_event, action: unknown, consent: unknown, reason: unknown) => {
       if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
         throw new Error('Invalid action.');
       if (action === 'stop' || action === 'pause') stopLiveScreen();
-      return monitor.control(action, consent === true, reason);
+      const next = await monitor.control(action, consent === true, reason);
+      if (action === 'stop' || action === 'pause') idleNotifier.dismiss();
+      return next;
     });
     ipcMain.handle('supabase:chat', (_event, operation: unknown, payload: unknown) => {
       if (typeof operation !== 'string' || !operation.trim()) {
@@ -486,19 +532,44 @@ async function bootstrap(): Promise<void> {
     });
     ipcMain.handle('supabase:chat-notify', (_event, payload: unknown) => {
       if (!payload || typeof payload !== 'object') return false;
-      const p = payload as { title?: string; body?: string; conversationId?: string; silent?: boolean; showPreviews?: boolean };
+      const p = payload as {
+        title?: string;
+        body?: string;
+        conversationId?: string;
+        silent?: boolean;
+        showPreviews?: boolean;
+        flashTaskbar?: boolean;
+      };
       if (!p.title || !p.conversationId) return false;
-      return showDesktopChatNotification({
-        title: String(p.title),
-        body: String(p.body ?? ''),
-        conversationId: String(p.conversationId),
-        silent: Boolean(p.silent),
-        showPreviews: p.showPreviews !== false,
-      }, () => showOrFocusWindow());
+      const convId = String(p.conversationId);
+      return showDesktopChatNotification(
+        {
+          title: String(p.title),
+          body: String(p.body ?? ''),
+          conversationId: convId,
+          silent: Boolean(p.silent),
+          showPreviews: p.showPreviews !== false,
+          flashTaskbar: p.flashTaskbar !== false,
+        },
+        {
+          iconPath: path.join(assetsDir, 'icon.png'),
+          window: mainWindow,
+          onClick: () => showOrFocusWindow(),
+          onFailed: (title, body, failedConvId) => {
+            trayManagerRef?.displayNotificationFallback(title, body, () => {
+              const win = showOrFocusWindow();
+              if (win && !win.isDestroyed()) {
+                sendOpenConversationToWindow(win, failedConvId);
+              }
+            });
+          },
+        },
+      );
     });
     ipcMain.handle('supabase:chat-unread', (_event, count: unknown) => {
       const n = typeof count === 'number' && Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-      updateAppUnreadBadge(n);
+      updateAppUnreadBadge(n, mainWindow);
+      trayManagerRef?.setUnreadChatCount(n);
     });
     ipcMain.handle('supabase:chat-resize', (_event, mode: unknown) => {
       if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
@@ -547,6 +618,7 @@ async function bootstrap(): Promise<void> {
         beforeInstall: async () => {
           isQuitting = true;
           installingUpdate = true;
+          idleNotifier.dismiss();
           await monitor.shutdown().catch(() => undefined);
           trayManagerRef?.destroy();
         },
@@ -585,7 +657,9 @@ async function bootstrap(): Promise<void> {
     }
     const controlFromTray = (action: 'start' | 'pause' | 'resume' | 'stop') => {
       if (action === 'stop' || action === 'pause') stopLiveScreen();
-      void monitor.control(action).catch((error: unknown) => {
+      void monitor.control(action).then(() => {
+        if (action === 'stop' || action === 'pause') idleNotifier.dismiss();
+      }).catch((error: unknown) => {
         showOrFocusWindow();
         if (!mainWindow || mainWindow.isDestroyed()) return;
         const message = error instanceof Error ? error.message : 'The action could not be completed.';
@@ -602,6 +676,12 @@ async function bootstrap(): Promise<void> {
     };
     const tray = new TrayManager(assetsDir, {
       onShowWindow: showOrFocusWindow,
+      onOpenChat: () => {
+        const win = showOrFocusWindow();
+        if (win && !win.isDestroyed()) {
+          sendOpenConversationToWindow(win, '');
+        }
+      },
       onStart: () => controlFromTray('start'),
       onPause: () => controlFromTray('pause'),
       onResume: () => controlFromTray('resume'),
@@ -615,19 +695,33 @@ async function bootstrap(): Promise<void> {
       const state = monitor.trayState();
       if ((shiftRequesterId || lifetimeRequestId) && state.status !== 'monitoring') stopLiveScreen();
       tray.update(state, sharingScreen ? (viewerActive ? 'live' : 'ready') : undefined, !!lifetimeRequestId);
+      if (isQuitting || screenLocked || sleeping) {
+        idleNotifier.dismiss();
+      } else {
+        idleNotifier.evaluate(monitor.idleNotificationState());
+      }
     }, 1000);
-    app.once('will-quit', () => clearInterval(trayTimer));
+    app.once('before-quit', () => {
+      clearInterval(trayTimer);
+      idleNotifier.dismiss();
+    });
+    app.once('will-quit', () => {
+      clearInterval(trayTimer);
+      idleNotifier.dismiss();
+    });
     screen.on('display-removed', () => {
       if (lifetimeRequestId) stopLiveScreen();
     });
     powerMonitor.on('suspend', () => {
       sleeping = true;
+      idleNotifier.dismiss();
       stopLiveScreen();
       void monitor.systemPause();
     });
     powerMonitor.on('resume', () => { sleeping = false; });
     powerMonitor.on('lock-screen', () => {
       screenLocked = true;
+      idleNotifier.dismiss();
       stopLiveScreen();
       void monitor.systemPause();
     });

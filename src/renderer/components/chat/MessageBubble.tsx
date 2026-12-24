@@ -3,6 +3,8 @@ import { Check, CheckCheck, Copy, Forward, Pencil, Pin, Reply, Smile, Trash2 } f
 import type { ChatAttachment, ChatMessage } from '@shared/chat';
 import { MessageAttachment } from './MessageAttachment';
 
+const QUICK_REACTIONS = ['👍', '✅', '❤️', '🎉', '👀'];
+
 export function MessageBubble({
   message,
   isOwn,
@@ -27,13 +29,13 @@ export function MessageBubble({
   onDownloadAttachment?: (attachment: ChatAttachment) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [reactPickerOpen, setReactPickerOpen] = useState(false);
   const [draft, setDraft] = useState(message.content);
   const time = new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const isDeleted = Boolean(message.deleted_at);
   const isRead = (message.receipts ?? []).some((r) => Boolean(r.read_at));
   const isDelivered = (message.receipts ?? []).some((r) => Boolean(r.delivered_at));
 
-  // Group reactions by emoji with count
   const reactionCounts = new Map<string, number>();
   for (const r of message.reactions ?? []) {
     reactionCounts.set(r.emoji, (reactionCounts.get(r.emoji) ?? 0) + 1);
@@ -47,28 +49,47 @@ export function MessageBubble({
     setEditing(false);
   }
 
+  const bubbleStyle = message.is_announcement
+    ? {
+        background: 'var(--dt-warning-bg)',
+        border: '1px solid var(--dt-warning-border)',
+        color: 'var(--dt-warning-text)',
+      }
+    : isOwn
+      ? {
+          background: 'var(--dt-accent)',
+          color: '#ffffff',
+        }
+      : {
+          background: 'var(--dt-surface)',
+          border: '1px solid var(--dt-border)',
+          color: 'var(--dt-text)',
+        };
+
   return (
-    <div className={`group flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
+    <div
+      className={`group flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}
+      onMouseLeave={() => setReactPickerOpen(false)}
+    >
       {!isOwn && (
-        <span className="mb-0.5 px-1 text-[11px] font-medium text-zinc-400">{senderName}</span>
+        <span className="mb-1 px-1 text-[11px] font-medium text-[var(--dt-text-muted)]">
+          {senderName}
+        </span>
       )}
       <div
-        className={`relative max-w-[85%] rounded-2xl px-3 py-2 text-xs ${
-          message.is_announcement
-            ? 'border border-amber-500/40 bg-amber-950/50 text-amber-100'
-            : isOwn
-              ? 'bg-indigo-600 text-white'
-              : 'border border-zinc-800 bg-zinc-900 text-zinc-100'
+        className={`relative max-w-[86%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed shadow-xs ${
+          isOwn ? 'rounded-br-md' : 'rounded-bl-md'
         }`}
+        style={bubbleStyle}
       >
         {message.is_pinned && (
           <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide opacity-80">
-            <Pin className="h-3 w-3" /> Pinned
+            <Pin className="h-3 w-3" aria-hidden="true" /> Pinned
           </div>
         )}
         {message.forwarded_from_id && !isDeleted && (
           <div className="mb-1 flex items-center gap-1 text-[10px] italic opacity-75">
-            <Forward className="h-3 w-3" /> Forwarded
+            <Forward className="h-3 w-3" aria-hidden="true" /> Forwarded
           </div>
         )}
 
@@ -83,9 +104,10 @@ export function MessageBubble({
                 if (e.key === 'Escape') setEditing(false);
               }}
               autoFocus
-              className="rounded-lg bg-black/40 px-2 py-1 text-xs text-white focus:outline-none"
+              aria-label="Edit message"
+              className="rounded-lg bg-black/25 px-2.5 py-1.5 text-xs text-white focus:outline-none"
             />
-            <div className="flex justify-end gap-1.5 text-[10px]">
+            <div className="flex justify-end gap-2 text-[11px]">
               <button type="button" onClick={() => setEditing(false)} className="opacity-80 hover:opacity-100">
                 Cancel
               </button>
@@ -95,7 +117,7 @@ export function MessageBubble({
             </div>
           </div>
         ) : (
-          <p className={`whitespace-pre-wrap break-words ${isDeleted ? 'italic opacity-60' : ''}`}>
+          <p className={`whitespace-pre-wrap break-words ${isDeleted ? 'italic opacity-65' : ''}`}>
             {isDeleted ? 'This message was deleted.' : message.content}
           </p>
         )}
@@ -105,6 +127,7 @@ export function MessageBubble({
             <MessageAttachment
               key={att.id}
               attachment={att}
+              inverted={isOwn}
               onDownload={onDownloadAttachment}
             />
           ))}
@@ -114,7 +137,7 @@ export function MessageBubble({
           <span>{time}</span>
           {isOwn &&
             (isRead ? (
-              <span title="Read" className="inline-flex text-sky-300">
+              <span title="Read" className="inline-flex text-sky-200">
                 <CheckCheck className="h-3 w-3" />
               </span>
             ) : isDelivered ? (
@@ -129,68 +152,100 @@ export function MessageBubble({
         </div>
 
         {!isDeleted && !editing && (
-          <div className="absolute -top-3 right-1 hidden items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 shadow-lg group-hover:flex">
-            <button
-              type="button"
-              onClick={() => onReact?.(message.id, '👍')}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              title="React"
-            >
-              <Smile className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onReply?.(message)}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              title="Reply"
-            >
-              <Reply className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onForward?.(message)}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              title="Forward"
-            >
-              <Forward className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => void navigator.clipboard?.writeText(message.content)}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              title="Copy"
-            >
-              <Copy className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onPin?.(message.id)}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              title="Pin"
-            >
-              <Pin className="h-3 w-3" />
-            </button>
-            {isOwn && (
+          <div
+            className="absolute -top-3.5 right-1 z-10 hidden items-center gap-0.5 rounded-lg border p-0.5 shadow-lg group-focus-within:flex group-hover:flex"
+            style={{
+              background: 'var(--dt-elevated)',
+              borderColor: 'var(--dt-border-strong)',
+            }}
+          >
+            {reactPickerOpen ? (
+              QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    onReact?.(message.id, emoji);
+                    setReactPickerOpen(false);
+                  }}
+                  aria-label={`React with ${emoji}`}
+                  className="rounded px-1 py-0.5 text-xs hover:bg-[var(--dt-surface-hover)]"
+                >
+                  {emoji}
+                </button>
+              ))
+            ) : (
               <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setDraft(message.content);
-                    setEditing(true);
-                  }}
-                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                  title="Edit"
+                  onClick={() => setReactPickerOpen(true)}
+                  className="dt-icon-btn h-6 w-6"
+                  title="React"
+                  aria-label="React to message"
                 >
-                  <Pencil className="h-3 w-3" />
+                  <Smile className="h-3 w-3" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDelete?.(message.id)}
-                  className="rounded p-1 text-rose-400 hover:bg-zinc-800"
-                  title="Delete"
+                  onClick={() => onReply?.(message)}
+                  className="dt-icon-btn h-6 w-6"
+                  title="Reply"
+                  aria-label="Reply to message"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Reply className="h-3 w-3" />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => onForward?.(message)}
+                  className="dt-icon-btn h-6 w-6"
+                  title="Forward"
+                  aria-label="Forward message"
+                >
+                  <Forward className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard?.writeText(message.content)}
+                  className="dt-icon-btn h-6 w-6"
+                  title="Copy"
+                  aria-label="Copy message"
+                >
+                  <Copy className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPin?.(message.id)}
+                  className="dt-icon-btn h-6 w-6"
+                  title="Pin"
+                  aria-label="Pin message"
+                >
+                  <Pin className="h-3 w-3" />
+                </button>
+                {isOwn && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft(message.content);
+                        setEditing(true);
+                      }}
+                      className="dt-icon-btn h-6 w-6"
+                      title="Edit"
+                      aria-label="Edit message"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDelete?.(message.id)}
+                      className="dt-icon-btn h-6 w-6 text-rose-500 hover:text-rose-400"
+                      title="Delete"
+                      aria-label="Delete message"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -204,7 +259,12 @@ export function MessageBubble({
               key={emoji}
               type="button"
               onClick={() => onReact?.(message.id, emoji)}
-              className="rounded-full border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-200 hover:border-zinc-600"
+              className="rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors"
+              style={{
+                background: 'var(--dt-surface)',
+                borderColor: 'var(--dt-border)',
+                color: 'var(--dt-text)',
+              }}
             >
               {emoji} {count > 1 ? count : ''}
             </button>

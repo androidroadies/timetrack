@@ -1,4 +1,4 @@
-import { Bell, MessageSquarePlus, Search, Users } from 'lucide-react';
+import { Bell, MessageSquarePlus, Search, Users, X } from 'lucide-react';
 import type { ChatConversation, ChatEmployee } from '@shared/chat';
 import { ConversationItem } from './ConversationItem';
 import { EmployeeAvatar } from './EmployeeAvatar';
@@ -46,63 +46,93 @@ export function ConversationList({
     return nameMatch || previewMatch || memberMatch;
   });
 
-  // Always show matching colleagues when searching, or show preloaded colleagues below conversations
   const matchingEmployees = employees.filter((e) => {
     if (!q) return true;
     return e.name.toLowerCase().includes(q) || e.email.toLowerCase().includes(q);
   });
 
   return (
-    <div className="flex h-full min-h-0 flex-col border-r border-zinc-800 bg-zinc-950">
-      <div className="flex items-center justify-between gap-1.5 border-b border-zinc-800 p-2.5">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-500" />
+    <div
+      className="flex h-full min-h-0 flex-col md:border-r"
+      style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-surface)' }}
+    >
+      {/* Header + Actions */}
+      <div className="space-y-2 border-b p-2.5" style={{ borderColor: 'var(--dt-border)' }}>
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <span className="text-xs font-bold tracking-tight text-[var(--dt-text)]">Messages</span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onNewMessage}
+              title="New direct message"
+              aria-label="New direct message"
+              className="dt-icon-btn h-7 w-7 border"
+              style={{ borderColor: 'var(--dt-border)' }}
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+            </button>
+            {canCreateGroups && (
+              <button
+                type="button"
+                onClick={onCreateGroup}
+                title="Create group"
+                aria-label="Create group"
+                className="dt-icon-btn h-7 w-7 border"
+                style={{ borderColor: 'var(--dt-border)' }}
+              >
+                <Users className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onToggleNotifications && (
+              <button
+                type="button"
+                onClick={onToggleNotifications}
+                title="Notification settings"
+                aria-label="Notification settings"
+                className="dt-icon-btn h-7 w-7 border"
+                style={{ borderColor: 'var(--dt-border)' }}
+              >
+                <Bell className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Full-width Search Bar (no truncation) */}
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--dt-text-muted)]"
+            aria-hidden="true"
+          />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search people or groups…"
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pl-8 pr-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+            aria-label="Search people or groups"
+            className="dt-input w-full py-1.5 pl-8 pr-7 text-xs"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchChange('')}
+              aria-label="Clear search"
+              className="dt-icon-btn absolute right-1 top-1/2 h-5 w-5 -translate-y-1/2"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={onNewMessage}
-          title="New direct message"
-          className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white"
-        >
-          <MessageSquarePlus className="h-4 w-4" />
-        </button>
-        {canCreateGroups && (
-          <button
-            type="button"
-            onClick={onCreateGroup}
-            title="Create group"
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white"
-          >
-            <Users className="h-4 w-4" />
-          </button>
-        )}
-        {onToggleNotifications && (
-          <button
-            type="button"
-            onClick={onToggleNotifications}
-            title="Notification settings"
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white"
-          >
-            <Bell className="h-4 w-4" />
-          </button>
-        )}
       </div>
 
       <div className="flex-1 space-y-1 overflow-y-auto p-2">
         {loading && conversations.length === 0 && employees.length === 0 && (
-          <p className="py-6 text-center text-xs text-zinc-500">Loading organisation directory…</p>
+          <p className="py-6 text-center text-xs text-[var(--dt-text-muted)]">Loading organisation directory…</p>
         )}
 
         {filtered.length > 0 && (
-          <div className="space-y-1">
-            <p className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="space-y-0.5">
+            <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--dt-text-muted)]">
               Conversations
             </p>
             {filtered.map((c) => (
@@ -118,8 +148,8 @@ export function ConversationList({
         )}
 
         {matchingEmployees.length > 0 && (
-          <div className={filtered.length > 0 ? 'pt-2.5' : ''}>
-            <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className={filtered.length > 0 ? 'pt-3' : ''}>
+            <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--dt-text-muted)]">
               People ({matchingEmployees.length})
             </p>
             <div className="space-y-0.5">
@@ -128,12 +158,12 @@ export function ConversationList({
                   key={emp.id}
                   type="button"
                   onClick={() => onStartDirect?.(emp.email)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-zinc-300 transition-colors hover:bg-zinc-900"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dt-surface-hover)]"
                 >
                   <EmployeeAvatar name={emp.name} status={emp.presence ?? 'offline'} size="sm" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium text-zinc-100">{emp.name}</p>
-                    <p className="truncate text-[11px] text-zinc-500">{emp.email}</p>
+                    <p className="truncate text-xs font-medium text-[var(--dt-text)]">{emp.name}</p>
+                    <p className="truncate text-[11px] text-[var(--dt-text-muted)]">{emp.email}</p>
                   </div>
                 </button>
               ))}
@@ -142,7 +172,7 @@ export function ConversationList({
         )}
 
         {!loading && filtered.length === 0 && matchingEmployees.length === 0 && (
-          <p className="py-8 text-center text-xs text-zinc-500">
+          <p className="py-8 text-center text-xs text-[var(--dt-text-muted)]">
             {q ? `No matches for "${searchQuery}".` : 'No other active employees in your organisation.'}
           </p>
         )}

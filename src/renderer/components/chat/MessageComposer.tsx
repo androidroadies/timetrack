@@ -1,5 +1,5 @@
 import { Paperclip, Send, Smile, X } from 'lucide-react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { ChatMessage } from '@shared/chat';
 
 const QUICK_EMOJIS = ['👍', '✅', '🎉', '❤️', '🙏', '👀'];
@@ -23,8 +23,7 @@ export function MessageComposer({
   const [showEmoji, setShowEmoji] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function submitMessage() {
     const trimmed = text.trim();
     if (!trimmed || disabled) return;
     setText('');
@@ -32,25 +31,57 @@ export function MessageComposer({
     await onSend(trimmed);
   }
 
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    void submitMessage();
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void submitMessage();
+    }
+  }
+
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="border-t border-zinc-800 bg-zinc-950 p-2.5">
+    <form
+      onSubmit={handleSubmit}
+      className="shrink-0 border-t p-2.5"
+      style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-surface)' }}
+    >
       {replyTo && (
-        <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-300">
+        <div
+          className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+          style={{
+            background: 'var(--dt-elevated)',
+            borderColor: 'var(--dt-border)',
+            color: 'var(--dt-text-secondary)',
+          }}
+        >
           <span className="truncate">Replying to: {replyTo.content}</span>
-          <button type="button" onClick={onClearReply} className="text-zinc-500 hover:text-zinc-200">
+          <button
+            type="button"
+            onClick={onClearReply}
+            aria-label="Cancel reply"
+            className="dt-icon-btn h-5 w-5"
+          >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {showEmoji && (
-        <div className="mb-2 flex gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 p-1.5">
+        <div
+          className="mb-2 flex gap-1 rounded-lg border p-1.5"
+          style={{ background: 'var(--dt-elevated)', borderColor: 'var(--dt-border)' }}
+        >
           {QUICK_EMOJIS.map((emoji) => (
             <button
               key={emoji}
               type="button"
               onClick={() => setText((prev) => `${prev}${emoji}`)}
-              className="rounded px-1.5 py-0.5 text-sm hover:bg-zinc-800"
+              aria-label={`Insert ${emoji}`}
+              className="rounded px-1.5 py-0.5 text-sm hover:bg-[var(--dt-surface-hover)]"
             >
               {emoji}
             </button>
@@ -58,7 +89,7 @@ export function MessageComposer({
         </div>
       )}
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-end gap-1.5">
         <input
           ref={fileInputRef}
           type="file"
@@ -76,7 +107,8 @@ export function MessageComposer({
           onClick={() => fileInputRef.current?.click()}
           disabled={disabled}
           title="Attach file"
-          className="rounded-lg p-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100 disabled:opacity-50"
+          aria-label="Attach file"
+          className="dt-icon-btn h-8 w-8 shrink-0 disabled:opacity-40"
         >
           <Paperclip className="h-4 w-4" />
         </button>
@@ -85,28 +117,33 @@ export function MessageComposer({
           onClick={() => setShowEmoji((v) => !v)}
           disabled={disabled}
           title="Emoji"
-          className="rounded-lg p-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100 disabled:opacity-50"
+          aria-label="Toggle emoji picker"
+          data-active={showEmoji}
+          className="dt-icon-btn h-8 w-8 shrink-0 disabled:opacity-40"
         >
           <Smile className="h-4 w-4" />
         </button>
-        <input
-          type="text"
+        <textarea
+          rows={1}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
             onTyping?.();
           }}
-          placeholder="Write a message…"
+          onKeyDown={handleKeyDown}
+          placeholder="Write a message… (Enter to send)"
+          aria-label="Message input"
           disabled={disabled}
-          className="flex-1 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none disabled:opacity-50"
+          className="dt-input max-h-24 min-h-[34px] flex-1 resize-none px-3 py-2 text-xs leading-snug disabled:opacity-50"
         />
         <button
           type="submit"
           disabled={!text.trim() || disabled}
-          title="Send"
-          className="rounded-xl bg-sky-500 p-2 text-black hover:bg-sky-400 disabled:opacity-40"
+          title="Send message"
+          aria-label="Send message"
+          className="dt-btn-primary flex h-8 w-8 shrink-0 items-center justify-center rounded-xl disabled:opacity-40"
         >
-          <Send className="h-4 w-4" />
+          <Send className="h-3.5 w-3.5" />
         </button>
       </div>
     </form>

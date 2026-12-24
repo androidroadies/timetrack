@@ -10,7 +10,20 @@ import {
   type ChatOrgSettings,
   type ChatUploadProgressItem,
 } from '@shared/chat';
+import {
+  createChatNotificationWatermark,
+  evaluateChatNotifications,
+  resetChatNotificationWatermark,
+} from '@shared/chatNotifications';
 import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
+
+export interface InAppChatNotification {
+  id: string;
+  conversationId: string;
+  title: string;
+  body: string;
+  createdAt: number;
+}
 
 type BootstrapResponse = {
   me: ChatEmployee;
@@ -39,6 +52,35 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function playNotificationChime(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.08);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.11, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 400);
+  } catch {
+    // Ignore Web Audio hardware/autoplay errors
+  }
+}
+
 export function useDesktopChat(params: {
   bridge: SupabaseDesktopApi;
   userEmail: string | null;
@@ -61,24 +103,96 @@ export function useDesktopChat(params: {
   const [connected, setConnected] = useState(true);
   const [chatError, setChatError] = useState('');
   const [uploads, setUploads] = useState<ChatUploadProgressItem[]>([]);
+  const [inAppNotifications, setInAppNotifications] = useState<InAppChatNotification[]>([]);
 
   const activeConvRef = useRef<string | null>(null);
   activeConvRef.current = selectedConversationId;
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
-  const bootstrappedRef = useRef(false);
-  const lastSeenMsgAtRef = useRef<Map<string, string>>(new Map());
+  const messagesByConvRef = useRef<Record<string, ChatMessage[]>>({});
+  messagesByConvRef.current = messagesByConv;
+  const windowFocusedRef = useRef<boolean>(
+    typeof document !== 'undefined' ? !document.hidden && document.hasFocus() : true,
+  );
+  const watermarkRef = useRef(createChatNotificationWatermark());
+  const syncSeqRef = useRef(0);
   const typingTimerRef = useRef<number>(0);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
   const pendingRetryRef = useRef<
     Array<{ conversationId: string; clientMessageId: string; content: string; replyToId?: string | null }>
   >([]);
 
+  const dismissInAppNotification = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setInAppNotifications((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushInAppNotification = useCallback((item: Omit<InAppChatNotification, 'id' | 'createdAt'>) => {
+    const id = crypto.randomUUID();
+    const entry: InAppChatNotification = { ...item, id, createdAt: Date.now() };
+    setInAppNotifications((prev) => [...prev.slice(-2), entry]);
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setInAppNotifications((prev) => prev.filter((t) => t.id !== id));
+    }, 6000);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+
+  const isWindowVisibleAndFocused = useCallback(() => {
+    const domFocused =
+      typeof document === 'undefined' ? true : !document.hidden && document.hasFocus();
+    return windowFocusedRef.current && domFocused;
+  }, []);
+
+  const isActivelyViewingConversation = useCallback(
+    (conversationId: string) => {
+      return (
+        activeTabRef.current === 'chat' &&
+        activeConvRef.current === conversationId &&
+        isWindowVisibleAndFocused()
+      );
+    },
+    [isWindowVisibleAndFocused],
+  );
+
+  const markConversationRead = useCallback(
+    async (conversationId: string, upToCreatedAt?: string) => {
+      if (!normalizedMe) return;
+      const payload: Record<string, unknown> = { conversationId };
+      if (upToCreatedAt) payload.upToCreatedAt = upToCreatedAt;
+      await bridge.chat('mark_read', payload).catch(() => undefined);
+      setConversations((prev) => {
+        let nextTotal = 0;
+        const next = prev.map((c) => {
+          if (c.id === conversationId) {
+            return { ...c, unread_count: 0, mark_unread: false };
+          }
+          nextTotal += c.unread_count ?? 0;
+          return c;
+        });
+        setTotalUnread(nextTotal);
+        void bridge.chatSetUnreadCount(nextTotal).catch(() => undefined);
+        return next;
+      });
+      setInAppNotifications((prev) => prev.filter((t) => t.conversationId !== conversationId));
+    },
+    [bridge, normalizedMe],
+  );
+
   const syncBootstrap = useCallback(
     async (silent = true) => {
       if (!normalizedMe) return;
+      const reqSeq = ++syncSeqRef.current;
       if (!silent) setLoading(true);
       try {
         const res = await bridge.chat<BootstrapResponse>('bootstrap', {});
+        // Discard out-of-order responses from slower earlier requests
+        if (reqSeq < syncSeqRef.current) return;
+
         setConnected(true);
         setChatError('');
         setEmployees(res.employees ?? []);
@@ -90,48 +204,58 @@ export function useDesktopChat(params: {
         setTotalUnread(unread);
         void bridge.chatSetUnreadCount(unread).catch(() => undefined);
 
-        // Fire native desktop notifications for genuinely new messages
+        // Evaluate desktop & in-app notifications respecting org policy, DND, mute, mentions, and window focus
         const prefs = res.myPermissions;
-        const dnd = Boolean(prefs?.dnd_enabled);
-        const showPreviews = prefs?.show_previews !== false;
-        const soundEnabled = prefs?.sound_enabled !== false;
+        const notifEvents = evaluateChatNotifications({
+          watermark: watermarkRef.current,
+          conversations: res.conversations ?? [],
+          currentUserEmail: normalizedMe,
+          prefs: {
+            dnd_enabled: Boolean(prefs?.dnd_enabled),
+            show_previews: prefs?.show_previews !== false,
+            sound_enabled: prefs?.sound_enabled !== false,
+          },
+          orgPolicy: res.orgSettings?.notification_policy ?? 'all',
+          isActivelyViewingConversation,
+        });
 
-        if (!bootstrappedRef.current) {
-          for (const c of res.conversations ?? []) {
-            if (c.last_message_at) lastSeenMsgAtRef.current.set(c.id, c.last_message_at);
-          }
-          bootstrappedRef.current = true;
-        } else if (!dnd) {
-          for (const c of res.conversations ?? []) {
-            if (!c.last_message_at || c.is_muted) continue;
-            const prevAt = lastSeenMsgAtRef.current.get(c.id);
-            if (prevAt !== c.last_message_at) {
-              lastSeenMsgAtRef.current.set(c.id, c.last_message_at);
-              const isViewingThis =
-                activeTabRef.current === 'chat' &&
-                activeConvRef.current === c.id &&
-                typeof document !== 'undefined' &&
-                document.hasFocus();
-              if (!isViewingThis && (c.unread_count ?? 0) > 0) {
-                const other =
-                  c.type === 'direct'
-                    ? c.members?.find((m) => m.employee_id !== normalizedMe)?.employee
-                    : undefined;
-                const title =
-                  c.type === 'group'
-                    ? c.name || 'Group Chat'
-                    : other?.name || other?.email || 'New Message';
-                void bridge
-                  .chatNotify({
-                    title,
-                    body: c.last_message_preview || 'New message',
-                    conversationId: c.id,
-                    silent: !soundEnabled,
-                    showPreviews,
-                  })
-                  .catch(() => undefined);
+        if (notifEvents.length > 0) {
+          const focused = isWindowVisibleAndFocused();
+          let playedFocusedChime = false;
+          for (const ev of notifEvents) {
+            if (focused) {
+              pushInAppNotification({
+                conversationId: ev.conversationId,
+                title: ev.title,
+                body: ev.body,
+              });
+              if (!ev.silent && !playedFocusedChime) {
+                playNotificationChime();
+                playedFocusedChime = true;
               }
             }
+            void bridge
+              .chatNotify({
+                title: ev.title,
+                body: ev.body,
+                conversationId: ev.conversationId,
+                // When focused, we already played the clean in-app chime above to avoid double-chime
+                silent: focused ? true : ev.silent,
+                showPreviews: ev.showPreviews,
+                flashTaskbar: !focused,
+              })
+              .then((shown) => {
+                if (!shown && !focused && !ev.silent && !playedFocusedChime) {
+                  playNotificationChime();
+                  playedFocusedChime = true;
+                }
+              })
+              .catch(() => {
+                if (!focused && !ev.silent && !playedFocusedChime) {
+                  playNotificationChime();
+                  playedFocusedChime = true;
+                }
+              });
           }
         }
 
@@ -148,15 +272,16 @@ export function useDesktopChat(params: {
           }
         }
       } catch (err) {
+        if (reqSeq < syncSeqRef.current) return;
         setConnected(false);
         if (!silent) {
           setChatError(err instanceof Error ? err.message : 'Unable to connect to chat');
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && reqSeq === syncSeqRef.current) setLoading(false);
       }
     },
-    [bridge, normalizedMe],
+    [bridge, normalizedMe, isActivelyViewingConversation, isWindowVisibleAndFocused, pushInAppNotification],
   );
 
   const fetchMessages = useCallback(
@@ -189,60 +314,121 @@ export function useDesktopChat(params: {
         setHasMoreByConv((prev) => ({ ...prev, [conversationId]: incoming.length >= 50 }));
 
         if (opts?.markRead) {
-          await bridge.chat('mark_read', { conversationId }).catch(() => undefined);
-          setConversations((prev) =>
-            prev.map((c) => (c.id === conversationId ? { ...c, unread_count: 0, mark_unread: false } : c)),
-          );
+          const latestCreatedAt = incoming.length > 0 ? incoming[incoming.length - 1]?.created_at : undefined;
+          await markConversationRead(conversationId, latestCreatedAt);
         }
       } catch (err) {
         setChatError(err instanceof Error ? err.message : 'Failed to load messages');
       }
     },
-    [bridge, normalizedMe],
+    [bridge, normalizedMe, markConversationRead],
   );
+
+  // Track Electron + DOM window focus/visibility so background/minimized windows never silently mark messages read
+  useEffect(() => {
+    const handleFocusReturn = () => {
+      const focused = typeof document === 'undefined' ? true : !document.hidden && document.hasFocus();
+      windowFocusedRef.current = focused;
+      if (focused && activeTabRef.current === 'chat' && activeConvRef.current) {
+        const list = messagesByConvRef.current[activeConvRef.current] ?? [];
+        const latestAt = list.length > 0 ? list[list.length - 1]?.created_at : undefined;
+        void markConversationRead(activeConvRef.current, latestAt);
+      }
+    };
+    const handleBlur = () => {
+      windowFocusedRef.current = false;
+    };
+    const handleVisibility = () => {
+      const focused = !document.hidden && document.hasFocus();
+      windowFocusedRef.current = focused;
+      if (focused && activeTabRef.current === 'chat' && activeConvRef.current) {
+        const list = messagesByConvRef.current[activeConvRef.current] ?? [];
+        const latestAt = list.length > 0 ? list[list.length - 1]?.created_at : undefined;
+        void markConversationRead(activeConvRef.current, latestAt);
+      }
+    };
+
+    window.addEventListener('focus', handleFocusReturn);
+    window.addEventListener('blur', handleBlur);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const unsubFocus = bridge.onWindowFocusChange?.((focused) => {
+      windowFocusedRef.current = focused;
+      if (focused && activeTabRef.current === 'chat' && activeConvRef.current) {
+        const list = messagesByConvRef.current[activeConvRef.current] ?? [];
+        const latestAt = list.length > 0 ? list[list.length - 1]?.created_at : undefined;
+        void markConversationRead(activeConvRef.current, latestAt);
+      }
+    });
+
+    return () => {
+      window.removeEventListener('focus', handleFocusReturn);
+      window.removeEventListener('blur', handleBlur);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubFocus?.();
+    };
+  }, [bridge, markConversationRead]);
+
+  // Clean up any pending in-app notification dismiss timers on unmount
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   // Reset state on logout / user switch
   useEffect(() => {
     if (!normalizedMe) {
+      syncSeqRef.current += 1;
       setEmployees([]);
       setConversations([]);
       setMessagesByConv({});
       setSelectedConversationId(null);
       setTotalUnread(0);
-      bootstrappedRef.current = false;
-      lastSeenMsgAtRef.current.clear();
+      setInAppNotifications([]);
+      resetChatNotificationWatermark(watermarkRef.current);
+      void bridge.chatSetUnreadCount(0).catch(() => undefined);
       return;
     }
     void syncBootstrap(false);
-  }, [normalizedMe, syncBootstrap]);
+  }, [normalizedMe, syncBootstrap, bridge]);
 
   // Background polling for real-time updates (works even when minimized or on Time Tracking tab)
   useEffect(() => {
     if (!normalizedMe) return;
-    const intervalMs = activeTab === 'chat' ? 3500 : 10000;
+    const intervalMs = activeTab === 'chat' ? 3500 : 5000;
     const timer = window.setInterval(() => {
       void syncBootstrap(true);
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [normalizedMe, activeTab, syncBootstrap]);
 
-  // Active conversation real-time message polling
+  // Active conversation real-time message polling — only mark read when user is actively viewing the window
   useEffect(() => {
     if (!normalizedMe || !selectedConversationId || activeTab !== 'chat') return;
-    void fetchMessages(selectedConversationId, { markRead: true });
+    void fetchMessages(selectedConversationId, {
+      markRead: isActivelyViewingConversation(selectedConversationId),
+    });
     const timer = window.setInterval(() => {
-      void fetchMessages(selectedConversationId, { markRead: true });
+      void fetchMessages(selectedConversationId, {
+        markRead: isActivelyViewingConversation(selectedConversationId),
+      });
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [normalizedMe, selectedConversationId, activeTab, fetchMessages]);
+  }, [normalizedMe, selectedConversationId, activeTab, fetchMessages, isActivelyViewingConversation]);
 
-  // Handle native desktop notification clicks
+  // Handle native desktop notification clicks & tray "Open Chat"
   useEffect(() => {
     if (!bridge.onOpenChatConversation) return;
     return bridge.onOpenChatConversation((convId) => {
-      setSelectedConversationId(convId);
       onNotificationOpenConversation(convId);
-      void fetchMessages(convId, { markRead: true });
+      if (convId && convId !== '__test__') {
+        setSelectedConversationId(convId);
+        void fetchMessages(convId, { markRead: true });
+      }
     });
   }, [bridge, onNotificationOpenConversation, fetchMessages]);
 
@@ -254,6 +440,16 @@ export function useDesktopChat(params: {
       }
     },
     [fetchMessages],
+  );
+
+  const openFromInAppNotification = useCallback(
+    (toast: InAppChatNotification) => {
+      dismissInAppNotification(toast.id);
+      onNotificationOpenConversation(toast.conversationId);
+      setSelectedConversationId(toast.conversationId);
+      void fetchMessages(toast.conversationId, { markRead: true });
+    },
+    [dismissInAppNotification, onNotificationOpenConversation, fetchMessages],
   );
 
   const startDirectMessage = useCallback(
@@ -523,6 +719,17 @@ export function useDesktopChat(params: {
 
   const updateNotificationPrefs = useCallback(
     async (next: ChatNotificationPreferences) => {
+      const previous = myPermissions;
+      setMyPermissions((prev) =>
+        prev
+          ? { ...prev, ...next }
+          : {
+              chat_enabled: true,
+              can_create_groups: true,
+              can_share_files: true,
+              ...next,
+            },
+      );
       try {
         const res = await bridge.chat<{ permissions: BootstrapResponse['myPermissions'] }>(
           'update_notification_prefs',
@@ -530,11 +737,32 @@ export function useDesktopChat(params: {
         );
         if (res.permissions) setMyPermissions(res.permissions);
       } catch (err) {
+        setMyPermissions(previous);
         setChatError(err instanceof Error ? err.message : 'Could not save notification preferences');
       }
     },
-    [bridge],
+    [bridge, myPermissions],
   );
+
+  const sendTestNotification = useCallback(async (): Promise<boolean> => {
+    const soundEnabled = myPermissions?.sound_enabled !== false;
+    const showPreviews = myPermissions?.show_previews !== false;
+    if (soundEnabled) {
+      playNotificationChime();
+    }
+    try {
+      return await bridge.chatNotify({
+        title: 'Sky Track Chat',
+        body: 'Desktop chat notifications are working.',
+        conversationId: activeConvRef.current || '__test__',
+        silent: true,
+        showPreviews,
+        flashTaskbar: false,
+      });
+    } catch {
+      return false;
+    }
+  }, [bridge, myPermissions]);
 
   const loadOlderMessages = useCallback(
     async (conversationId: string) => {
@@ -560,8 +788,11 @@ export function useDesktopChat(params: {
     connected,
     chatError,
     uploads,
+    inAppNotifications,
     setChatError,
     dismissUpload: (id: string) => setUploads((prev) => prev.filter((u) => u.id !== id)),
+    dismissInAppNotification,
+    openFromInAppNotification,
     refresh: () => syncBootstrap(false),
     selectConversation,
     startDirectMessage,
@@ -577,6 +808,7 @@ export function useDesktopChat(params: {
     downloadAttachment,
     manageGroupMember,
     updateNotificationPrefs,
+    sendTestNotification,
     loadOlderMessages,
   };
 }

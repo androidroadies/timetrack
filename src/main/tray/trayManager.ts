@@ -6,6 +6,7 @@ import type { MonitorRuntimeState } from '@shared/types';
 
 export interface TrayActions {
   onShowWindow: () => void;
+  onOpenChat?: () => void;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -21,6 +22,11 @@ export class TrayManager {
   private lastIconKey = '';
   private lastTooltip = '';
   private lastMenuKey = '';
+  private unreadChatCount = 0;
+  private lastState: MonitorRuntimeState | null = null;
+  private lastSharingScreen?: 'live' | 'ready';
+  private lastLifetimeApproval = false;
+  private balloonClickHandler: (() => void) | null = null;
 
   constructor(assetsDir: string, actions: TrayActions) {
     this.assetsDir = assetsDir;
@@ -37,7 +43,42 @@ export class TrayManager {
     this.update(initialState);
   }
 
+  setUnreadChatCount(count: number): void {
+    const safeCount = Math.max(0, Math.floor(count));
+    if (safeCount === this.unreadChatCount) return;
+    this.unreadChatCount = safeCount;
+    if (this.lastState) {
+      this.update(this.lastState, this.lastSharingScreen, this.lastLifetimeApproval);
+    }
+  }
+
+  displayNotificationFallback(title: string, content: string, onClick?: () => void): void {
+    if (!this.tray || process.platform !== 'win32') return;
+    if (this.balloonClickHandler) {
+      this.tray.removeListener('balloon-click', this.balloonClickHandler);
+      this.balloonClickHandler = null;
+    }
+    if (onClick) {
+      this.balloonClickHandler = () => {
+        if (this.tray && this.balloonClickHandler) {
+          this.tray.removeListener('balloon-click', this.balloonClickHandler);
+        }
+        this.balloonClickHandler = null;
+        onClick();
+      };
+      this.tray.on('balloon-click', this.balloonClickHandler);
+    }
+    this.tray.displayBalloon({
+      iconType: 'info',
+      title,
+      content,
+    });
+  }
+
   update(state: MonitorRuntimeState, sharingScreen?: 'live' | 'ready', lifetimeApproval = false): void {
+    this.lastState = state;
+    this.lastSharingScreen = sharingScreen;
+    this.lastLifetimeApproval = lifetimeApproval;
     if (!this.tray) return;
 
     let iconKey = 'tray-idle.png';
@@ -76,14 +117,18 @@ export class TrayManager {
     }
 
     const duration = formatDurationHms(state.todayMonitoredSeconds);
-    const nextTooltip = `${APP_NAME} — ${statusLabel} (${duration})`;
+    const unreadSuffix =
+      this.unreadChatCount > 0
+        ? ` · ${this.unreadChatCount} unread ${this.unreadChatCount === 1 ? 'message' : 'messages'}`
+        : '';
+    const nextTooltip = `${APP_NAME} — ${statusLabel} (${duration})${unreadSuffix}`;
     if (nextTooltip !== this.lastTooltip) {
       this.tray.setToolTip(nextTooltip);
       this.lastTooltip = nextTooltip;
     }
 
     const minuteBucket = Math.floor(state.todayMonitoredSeconds / 60);
-    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}|${sharingScreen}|${lifetimeApproval}`;
+    const menuKey = `${state.status}|${state.consentRequired}|${minuteBucket}|${sharingScreen}|${lifetimeApproval}|${this.unreadChatCount}`;
     if (menuKey === this.lastMenuKey) {
       return;
     }
@@ -94,6 +139,11 @@ export class TrayManager {
       { label: `Today: ${duration}`, enabled: false },
       { type: 'separator' },
       { label: 'Open Dashboard', click: () => this.actions.onShowWindow() },
+      {
+        label: this.unreadChatCount > 0 ? `Open Chat (${this.unreadChatCount} unread)` : 'Open Chat',
+        visible: Boolean(this.actions.onOpenChat),
+        click: () => this.actions.onOpenChat?.(),
+      },
       { label: 'Stop live screen access', visible: !!sharingScreen && !lifetimeApproval, click: () => this.actions.onStopLiveScreen?.() },
       { type: 'separator' },
       {

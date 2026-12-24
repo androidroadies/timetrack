@@ -295,4 +295,96 @@ describe('SupabaseDesktopMonitor per-minute active audit events', () => {
     expect(syncCalls.at(-1)).toMatchObject({ localDate: '2026-12-17', status: 'monitoring', historical: false });
     await monitor.shutdown();
   });
+
+  it('reports live idle notification state across idle start, repeat, resume, pause, and midnight rollover', async () => {
+    vi.setSystemTime(new Date('2026-12-16T23:55:00.000Z'));
+    const dir = await makeTempDir();
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (body.action === 'desktop_login') {
+        return Response.json({
+          token: 'b'.repeat(64),
+          expires: null,
+          user: { user_id: 'emp-idle', name: 'Bob', email: 'bob@example.com' },
+        });
+      }
+      if (body.action === 'desktop_settings') {
+        return Response.json({
+          settings: {
+            timezone: 'UTC',
+            screenshot_interval_seconds: 3600,
+            idle_timeout_seconds: 60,
+            sync_interval_seconds: 60,
+            screenshot_quality: 75,
+            screenshot_max_width: 1920,
+            retention_days: 7,
+          },
+        });
+      }
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+
+    let idleSeconds = 0;
+    const monitor = new SupabaseDesktopMonitor({
+      dir,
+      crypto: new CryptoService(dir, mockSafe),
+      device: { device_id: 'DEV-IDLE', device_name: 'Bob-PC', os: 'Windows 11', platform: 'win32' },
+      capture: {
+        getMacScreenPermissionStatus: () => 'not-applicable',
+        captureAllMonitors: async () => [],
+      } as unknown as ScreenshotCaptureService,
+      guard: { check: async () => ({ excluded: false }) } as unknown as SensitiveAppGuard,
+      getIdleSeconds: () => idleSeconds,
+    });
+
+    expect(monitor.idleNotificationState()).toBeNull();
+    await monitor.login('bob@example.com', 'password123');
+    expect(monitor.idleNotificationState()).toBeNull();
+
+    await monitor.control('start', true);
+    expect(monitor.idleNotificationState()).toBeNull();
+
+    // Stop activity at 23:56:00 -> reaches idle threshold at 23:57:00
+    vi.setSystemTime(new Date('2026-12-16T23:57:00.000Z'));
+    idleSeconds = 60;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+
+    const started = monitor.idleNotificationState();
+    expect(started).toEqual({
+      userId: 'emp-idle',
+      idleStartedAtMs: Date.parse('2026-12-16T23:56:00.000Z'),
+      idleDurationSeconds: 60,
+    });
+
+    // Crosses midnight while still continuously idle -> preserves idleStartedAtMs & grows duration
+    vi.setSystemTime(new Date('2026-12-17T00:02:00.000Z'));
+    idleSeconds = 360;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+
+    expect(monitor.idleNotificationState()).toEqual({
+      userId: 'emp-idle',
+      idleStartedAtMs: Date.parse('2026-12-16T23:56:00.000Z'),
+      idleDurationSeconds: 360,
+    });
+
+    // Immediately clears notification state once OS input resumes (even before next tick)
+    idleSeconds = 0;
+    expect(monitor.idleNotificationState()).toBeNull();
+
+    // Tick transitions back to active monitoring
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+    expect(monitor.state().isIdle).toBe(false);
+    expect(monitor.idleNotificationState()).toBeNull();
+
+    // Go idle again, then systemPause clears idle notification state
+    vi.setSystemTime(new Date('2026-12-17T00:05:00.000Z'));
+    idleSeconds = 60;
+    await (monitor as unknown as { tick(): Promise<void> }).tick();
+    expect(monitor.idleNotificationState()?.idleDurationSeconds).toBe(60);
+
+    await monitor.systemPause();
+    expect(monitor.idleNotificationState()).toBeNull();
+
+    await monitor.shutdown();
+  });
 });

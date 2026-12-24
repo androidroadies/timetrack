@@ -1,7 +1,36 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Bell,
+  Camera,
+  CheckCircle2,
+  Clock,
+  CloudUpload,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  MessageSquare,
+  Moon,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  Square,
+  Sun,
+  X,
+} from 'lucide-react';
 import skyTrackLogo from '../Group.svg';
 import { loginErrorMessage } from '@shared/loginError';
-import { ACTIVITY_REASON_MAX_LENGTH, CHECK_IN_REMINDER_MESSAGE, EARLY_CHECKOUT_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
+import {
+  ACTIVITY_REASON_MAX_LENGTH,
+  CHECK_IN_REMINDER_MESSAGE,
+  EARLY_CHECKOUT_REASON_REQUIRED,
+  SIGN_OUT_REQUIRES_CHECKOUT,
+} from '@shared/supabaseDesktop';
 import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 import { EmployeeLiveScreen } from './EmployeeLiveScreen';
 import { DesktopChatPanel } from './components/chat/DesktopChatPanel';
@@ -9,6 +38,17 @@ import { UnreadBadge } from './components/chat/UnreadBadge';
 import { useDesktopChat } from './hooks/useDesktopChat';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
+const THEME_KEY = 'skytrack.desktop.theme';
+const SHIFT_TARGET_SECONDS = 8 * 3600;
+const PAUSE_PRESETS = ['Lunch break', 'Tea / Coffee', 'Meeting', 'Personal'];
+
+function readDesktopTheme(): 'dark' | 'light' {
+  try {
+    return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
 
 function formatDuration(totalSeconds: number) {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -17,7 +57,24 @@ function formatDuration(totalSeconds: number) {
   return `${hours}h ${String(minutes).padStart(2, '0')}m`;
 }
 
+function formatClockHMS(totalSeconds: number) {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function getUserInitials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return (parts[0] ?? '').slice(0, 2).toUpperCase();
+  return `${parts[0]?.[0] ?? ''}${parts[parts.length - 1]?.[0] ?? ''}`.toUpperCase();
+}
+
 export function SupabaseEmployeePage() {
+  const [theme, setTheme] = useState<'dark' | 'light'>(readDesktopTheme);
+  const [showPassword, setShowPassword] = useState(false);
   const [state, setState] = useState<SupabaseDesktopState | null>(null);
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [error, setError] = useState('');
@@ -29,9 +86,25 @@ export function SupabaseEmployeePage() {
   const [activityReason, setActivityReason] = useState('');
   const [activeTab, setActiveTab] = useState<'time_tracking' | 'chat'>('time_tracking');
   const [chatExpanded, setChatExpanded] = useState(false);
+  const chatExpandedRef = useRef(chatExpanded);
+  chatExpandedRef.current = chatExpanded;
+
+  useLayoutEffect(() => {
+    if (theme === 'light') {
+      document.documentElement.dataset.theme = 'light';
+    } else {
+      delete document.documentElement.dataset.theme;
+    }
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const handleOpenFromNotification = useCallback(() => {
     setActiveTab('chat');
+    void bridge.chatSetWindowMode?.(chatExpandedRef.current ? 'chat_expanded' : 'chat_compact').catch(() => undefined);
   }, []);
 
   const chat = useDesktopChat({
@@ -77,9 +150,11 @@ export function SupabaseEmployeePage() {
       setState(await fn());
       setReasonAction(null);
       setActivityReason('');
+    } catch (e) {
+      setError(loginErrorMessage(e instanceof Error ? e.message : 'Request failed'));
+    } finally {
+      setBusy(false);
     }
-    catch (e) { setError(loginErrorMessage(e instanceof Error ? e.message : 'Request failed')); }
-    finally { setBusy(false); }
   }
 
   async function runUpdateAction(fn: () => Promise<AppUpdateState>) {
@@ -105,11 +180,11 @@ export function SupabaseEmployeePage() {
     void run(async () => {
       try {
         return await bridge.control(action, undefined, reason);
-      } catch (error) {
-        if (error instanceof Error && loginErrorMessage(error.message) === EARLY_CHECKOUT_REASON_REQUIRED) {
+      } catch (err) {
+        if (err instanceof Error && loginErrorMessage(err.message) === EARLY_CHECKOUT_REASON_REQUIRED) {
           setReasonAction('stop');
         }
-        throw error;
+        throw err;
       }
     });
   }
@@ -120,119 +195,215 @@ export function SupabaseEmployeePage() {
   const reasonPrompt = reasonAction === 'pause' && checkedIn ? 'pause' : reasonAction === 'stop' && mustCheckOut ? 'stop' : null;
   const updateRequired = Boolean(updateState?.availableVersion);
   const statusLabel = paused ? 'Paused' : !checkedIn ? 'Checked out' : state?.isIdle ? 'Idle' : 'Checked in';
-  const statusBadgeClass = paused
-    ? 'border border-amber-700/60 bg-amber-950/60 text-amber-300'
+  const statusDetail = paused
+    ? 'Session paused · Resume when ready'
     : !checkedIn
-    ? 'border border-zinc-700 bg-zinc-900 text-zinc-300'
-    : state?.isIdle
-      ? 'border border-amber-700/60 bg-amber-950/60 text-amber-300'
-      : 'border border-emerald-700/60 bg-emerald-950/60 text-emerald-300';
+      ? 'Ready to start your workday'
+      : state?.isIdle
+        ? 'Inactivity detected · Resume input'
+        : 'Active work session';
 
-  const primaryBtn = 'rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50';
-  const checkoutBtn = 'rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-50';
-  const secondaryBtn = 'rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-50';
-  const field = 'mt-1.5 block w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-sm text-white placeholder-zinc-500 focus:border-indigo-500 focus:outline-none';
+  const statusTone = paused || (checkedIn && state?.isIdle)
+    ? {
+        bg: 'var(--dt-warning-bg)',
+        border: 'var(--dt-warning-border)',
+        text: 'var(--dt-warning-text)',
+        dot: '#f59e0b',
+        pulse: false,
+      }
+    : checkedIn
+      ? {
+          bg: 'var(--dt-positive-bg)',
+          border: 'var(--dt-positive-border)',
+          text: 'var(--dt-positive-text)',
+          dot: '#10b981',
+          pulse: true,
+        }
+      : {
+          bg: 'var(--dt-surface)',
+          border: 'var(--dt-border-strong)',
+          text: 'var(--dt-text-secondary)',
+          dot: '#64748b',
+          pulse: false,
+        };
 
+  const shiftProgressPct = Math.min(100, Math.round(((state?.seconds ?? 0) / SHIFT_TARGET_SECONDS) * 100));
   const isChatView = Boolean(state?.user && activeTab === 'chat');
 
   return (
-    <main
-      className={
-        isChatView
-          ? 'flex h-screen flex-col items-center justify-center overflow-hidden bg-black p-3 text-zinc-100'
-          : 'flex min-h-screen items-center justify-center bg-black p-4 text-zinc-100'
-      }
-    >
-      <div
-        className={
-          isChatView
-            ? 'flex h-full w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl transition-all'
-            : 'w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl transition-all'
-        }
+    <main className="dt-shell flex h-screen w-screen flex-col overflow-hidden select-none">
+      {/* Top App Header */}
+      <header
+        className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-3"
+        style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-elevated)' }}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <img src={skyTrackLogo} alt="Sky Track" className="h-9 w-auto shrink-0" />
-            <div>
-              <p className="text-[11px] font-bold tracking-widest text-indigo-400">SKY TRACK</p>
-              <h1 className="mt-0.5 text-lg font-bold text-white">
-                {state?.user ? `Welcome, ${state.user.name}` : 'Employee sign in'}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <img src={skyTrackLogo} alt="Sky Track" className="h-7 w-auto shrink-0" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h1 className="truncate text-[14px] font-bold tracking-tight text-[var(--dt-text)]">
+                Sky Track
               </h1>
+              {updateState?.currentVersion && (
+                <span
+                  className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                  style={{ background: 'var(--dt-accent-soft)', color: 'var(--dt-accent-text)' }}
+                >
+                  v{updateState.currentVersion}
+                </span>
+              )}
             </div>
+            <p className="truncate text-[11px] text-[var(--dt-text-muted)]">
+              {state?.user?.organization_name || (state?.user ? 'Desktop Companion' : 'Workforce Time & Chat')}
+            </p>
           </div>
-          {state?.user && (
-            <span className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-xs font-semibold ${statusBadgeClass}`}>
-              {statusLabel}
-            </span>
-          )}
         </div>
 
-        {state?.user && <EmployeeLiveScreen key={state.user.email} bridge={bridge} checkedIn={checkedIn} />}
-        {error && (
-          <p role="alert" className="mt-4 rounded-xl border border-red-900/70 bg-red-950/60 px-3.5 py-2.5 text-xs text-red-200">
-            {state?.user ? error : loginErrorMessage(error)}
-          </p>
-        )}
-        {!state && <p className="mt-5 text-sm text-zinc-400">Loading…</p>}
-
-        {state && !state.user && (
-          <form className="mt-5 grid gap-3.5" onSubmit={login}>
-            <label className="text-xs font-medium text-zinc-300">
-              Email
-              <input className={field} name="email" type="email" autoComplete="username" required />
-            </label>
-            <label className="text-xs font-medium text-zinc-300">
-              Password
-              <input className={field} name="password" type="password" autoComplete="current-password" required maxLength={128} />
-            </label>
-            <button className={`${primaryBtn} mt-1 w-full py-2.5`} disabled={busy}>
-              {busy ? 'Signing in…' : 'Sign in'}
-            </button>
-          </form>
-        )}
-
-        {state && ['denied', 'restricted', 'not-determined'].includes(state.macPermission) && (
-          <div className="mt-4 rounded-xl border border-amber-800 bg-amber-950/40 p-3.5 text-xs text-amber-200">
-            <p className="font-semibold">macOS Screen Recording permission required</p>
-            <p className="mt-1">Allow Sky Track in System Settings before checking in. macOS may ask you to reopen the app.</p>
-            <button className={`${secondaryBtn} mt-2`} onClick={() => {
-              void bridge.openScreenPermission().catch(e => setError(e instanceof Error ? e.message : 'Could not open screen permissions.'));
-            }}>
-              Enable screen recording
-            </button>
-          </div>
-        )}
-
-        {state?.user && (
-          <div className="mt-3 flex shrink-0 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-1">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {state?.user && (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold"
+              style={{
+                background: statusTone.bg,
+                borderColor: statusTone.border,
+                color: statusTone.text,
+              }}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${statusTone.pulse ? 'dt-pulse-dot' : ''}`}
+                style={{ background: statusTone.dot }}
+                aria-hidden="true"
+              />
+              <span>{statusLabel}</span>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setTheme(prev => (prev === 'dark' ? 'light' : 'dark'))}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="dt-icon-btn h-8 w-8 border"
+            style={{ borderColor: 'var(--dt-border)' }}
+          >
+            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </button>
+          {state?.user && (
             <button
               type="button"
+              disabled={busy || mustCheckOut}
+              onClick={() => void run(() => bridge.logout())}
+              aria-label="Sign out"
+              title={mustCheckOut ? SIGN_OUT_REQUIRES_CHECKOUT : 'Sign out'}
+              className="dt-icon-btn h-8 w-8 border disabled:cursor-not-allowed disabled:opacity-40"
+              style={{ borderColor: 'var(--dt-border)' }}
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Primary Segmented Navigation (Signed In) */}
+      {state?.user && (
+        <div
+          className="shrink-0 border-b px-4 py-2"
+          style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-elevated)' }}
+        >
+          <div
+            className="grid grid-cols-2 gap-1 rounded-xl p-1"
+            role="tablist"
+            aria-label="Desktop workspace views"
+            style={{ background: 'var(--dt-bg)', border: '1px solid var(--dt-border)' }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'time_tracking'}
               onClick={() => switchTab('time_tracking')}
-              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
+              style={
                 activeTab === 'time_tracking'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
+                  ? { background: 'var(--dt-accent)', color: '#ffffff' }
+                  : { color: 'var(--dt-text-secondary)' }
+              }
             >
-              Time Tracking
+              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Time Tracking</span>
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'chat'}
               onClick={() => switchTab('chat')}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
+              style={
                 activeTab === 'chat'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
+                  ? { background: 'var(--dt-accent)', color: '#ffffff' }
+                  : { color: 'var(--dt-text-secondary)' }
+              }
             >
+              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Chat</span>
-              <UnreadBadge count={chat.totalUnread} />
+              <UnreadBadge count={chat.totalUnread} inverted={activeTab === 'chat'} />
             </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {state?.user && activeTab === 'chat' && (
-          <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* In-App Chat Notification Toasts (visible on both Time Tracking & Chat tabs when focused) */}
+      {state?.user && chat.inAppNotifications.length > 0 && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed right-3 top-14 z-50 flex w-72 max-w-[calc(100vw-24px)] flex-col gap-2"
+        >
+          {chat.inAppNotifications.map((toast) => (
+            <div
+              key={toast.id}
+              className="pointer-events-auto flex items-start gap-2 rounded-xl border p-2.5 shadow-lg transition-all"
+              style={{
+                background: 'var(--dt-surface)',
+                borderColor: 'var(--dt-accent)',
+                color: 'var(--dt-text)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => chat.openFromInAppNotification(toast)}
+                className="flex min-w-0 flex-1 items-start gap-2 text-left"
+              >
+                <span
+                  className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg"
+                  style={{ background: 'var(--dt-accent-soft)', color: 'var(--dt-accent-text)' }}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-semibold">{toast.title}</span>
+                  <span className="mt-0.5 block truncate text-[11px] text-[var(--dt-text-secondary)]">
+                    {toast.body}
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => chat.dismissInAppNotification(toast.id)}
+                className="dt-icon-btn h-5 w-5 shrink-0"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Main Content Body */}
+      {isChatView && state?.user ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="shrink-0 px-3 empty:hidden">
+            <EmployeeLiveScreen key={state.user.email} bridge={bridge} checkedIn={checkedIn} />
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2.5">
             <DesktopChatPanel
               currentUserId={state.user.email.toLowerCase()}
               employees={chat.employees}
@@ -269,183 +440,582 @@ export function SupabaseEmployeePage() {
               onTyping={chat.notifyTyping}
               onManageGroupMember={chat.manageGroupMember}
               onUpdateNotificationPrefs={chat.updateNotificationPrefs}
+              onTestNotification={chat.sendTestNotification}
               onLoadOlderMessages={chat.loadOlderMessages}
             />
           </div>
-        )}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 py-3.5">
+          <div className="space-y-3">
+            {state?.user && <EmployeeLiveScreen key={state.user.email} bridge={bridge} checkedIn={checkedIn} />}
 
-        {state?.user && activeTab === 'time_tracking' && (
-          <div className="mt-5 grid gap-4">
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-                <p className="text-[11px] font-medium text-zinc-400">Status</p>
-                <p className="mt-1 text-sm font-semibold text-white">{statusLabel}</p>
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs"
+                style={{
+                  background: 'var(--dt-danger-bg)',
+                  borderColor: 'var(--dt-danger-border)',
+                  color: 'var(--dt-danger-text)',
+                }}
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1">{state?.user ? error : loginErrorMessage(error)}</span>
               </div>
-              <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-                <p className="text-[11px] font-medium text-zinc-400">Active time</p>
-                <p className="mt-1 text-sm font-semibold text-white">{formatDuration(state.seconds)}</p>
-              </div>
-              <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-                <p className="text-[11px] font-medium text-zinc-400">Idle time</p>
-                <p className="mt-1 text-sm font-semibold text-white">{formatDuration(state.idleSeconds)}</p>
-              </div>
-            </div>
-
-            {state.showCheckInReminder && (
-              <p role="status" className="rounded-xl border border-indigo-800 bg-indigo-950/60 px-3.5 py-2.5 text-sm text-indigo-200">
-                {CHECK_IN_REMINDER_MESSAGE}
-              </p>
             )}
-            <div className="flex flex-wrap items-center gap-2.5">
-              {state.status === 'idle' && (
-                <button className={primaryBtn} disabled={busy || updateRequired} onClick={() => void run(() => bridge.control('start', true))}>
-                  Check in
-                </button>
-              )}
-              {state.status.startsWith('paused') && (
-                <button className={primaryBtn} disabled={busy || updateRequired} onClick={() => void run(() => bridge.control('resume', true))}>
-                  Resume
-                </button>
-              )}
-              {checkedIn && reasonPrompt !== 'pause' && (
-                <button className={secondaryBtn} disabled={busy} onClick={() => requestActivityAction('pause')}>
-                  Pause
-                </button>
-              )}
-              {mustCheckOut && reasonPrompt !== 'stop' && (
-                <button className={checkoutBtn} disabled={busy} onClick={() => requestActivityAction('stop')}>
-                  Check out
-                </button>
-              )}
-              <button className={secondaryBtn} disabled={busy || mustCheckOut}
-                title={mustCheckOut ? SIGN_OUT_REQUIRES_CHECKOUT : undefined} onClick={() => void run(() => bridge.logout())}>
-                Logout
-              </button>
-            </div>
 
-            {reasonPrompt && (
-              <form className="grid gap-2.5 rounded-xl border border-zinc-800 p-3" onSubmit={event => {
-                event.preventDefault();
-                if (activityReason.trim()) requestActivityAction(reasonPrompt, activityReason);
-              }}>
-                <label className="text-xs font-medium text-zinc-300">
-                  {reasonPrompt === 'pause' ? 'Pause reason' : 'Early checkout reason'}
-                  <textarea autoFocus required maxLength={ACTIVITY_REASON_MAX_LENGTH} rows={3} className={field}
-                    value={activityReason} onChange={event => setActivityReason(event.target.value)} />
-                </label>
-                {reasonPrompt === 'stop' && <p className="text-xs text-zinc-400">{EARLY_CHECKOUT_REASON_REQUIRED}</p>}
-                <div className="flex flex-wrap gap-2">
-                  <button className={reasonPrompt === 'pause' ? primaryBtn : checkoutBtn} disabled={busy || !activityReason.trim()}>
-                    {reasonPrompt === 'pause' ? 'Confirm pause' : 'Confirm checkout'}
-                  </button>
-                  <button type="button" className={secondaryBtn} disabled={busy} onClick={() => {
-                    setReasonAction(null);
-                    setActivityReason('');
-                  }}>Cancel</button>
+            {!state && (
+              <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-[var(--dt-text-muted)]">
+                <Loader2 className="h-5 w-5 animate-spin text-[var(--dt-accent)]" />
+                <span>Connecting to Sky Track…</span>
+              </div>
+            )}
+
+            {/* Login View */}
+            {state && !state.user && (
+              <div className="dt-card p-5">
+                <div className="mb-4">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--dt-accent-text)]">
+                    Employee Access
+                  </p>
+                  <h2 className="mt-0.5 text-lg font-bold tracking-tight text-[var(--dt-text)]">
+                    Sign in to your workspace
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--dt-text-secondary)]">
+                    Use the email and password provided by your organisation administrator.
+                  </p>
                 </div>
-              </form>
-            )}
 
-            {state.browserPolicyWarning && (
-              <p role="alert" className="mt-2 text-xs text-amber-300">{state.browserPolicyWarning}</p>
-            )}
-            {state.browserPolicyNeedsAdmin && (
-              <button type="button" className={secondaryBtn} disabled={busy} onClick={() => void run(() => bridge.applyBrowserPolicyAsAdmin())}>
-                Apply device-wide rules as administrator
-              </button>
-            )}
-            {state.message && (
-              <p className={`text-xs ${
-                /fail|error|revoked|expired|denied|outside/i.test(state.message)
-                  ? 'text-red-300'
-                  : 'text-zinc-400'
-              }`}>
-                {state.message}
-              </p>
-            )}
-          </div>
-        )}
+                <form className="space-y-3.5" onSubmit={login}>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[11px] font-semibold text-[var(--dt-text-secondary)]">
+                      Work Email
+                    </span>
+                    <div className="relative">
+                      <Mail
+                        className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--dt-text-muted)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        className="dt-input w-full py-2.5 pl-9 pr-3 text-[13px]"
+                        name="email"
+                        type="email"
+                        autoComplete="username"
+                        placeholder="you@company.com"
+                        required
+                      />
+                    </div>
+                  </label>
 
-        {!isChatView && startup?.supported && (
-          <label className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5">
-            <span>
-              <span className="block text-xs font-semibold text-zinc-200">Start Sky Track at login</span>
-              <span className="mt-0.5 block text-[11px] text-zinc-400">Opens the app when you sign in to your computer.</span>
-            </span>
-            <input type="checkbox" className="accent-indigo-600" checked={startup.enabled} disabled={startupBusy}
-              onChange={(event) => {
-                const enabled = event.target.checked;
-                setStartupBusy(true);
-                void bridge.setStartup(enabled).then(setStartup).catch(e => {
-                  setError(e instanceof Error ? e.message : 'Could not update startup setting.');
-                }).finally(() => setStartupBusy(false));
-              }} />
-          </label>
-        )}
+                  <label className="block">
+                    <span className="mb-1.5 block text-[11px] font-semibold text-[var(--dt-text-secondary)]">
+                      Password
+                    </span>
+                    <div className="relative">
+                      <Lock
+                        className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--dt-text-muted)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        className="dt-input w-full py-2.5 pl-9 pr-10 text-[13px]"
+                        name="password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        placeholder="Enter your password"
+                        required
+                        maxLength={128}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(v => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        aria-pressed={showPassword}
+                        className="dt-icon-btn absolute right-1.5 top-1/2 h-7 w-7 -translate-y-1/2"
+                      >
+                        {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                  </label>
 
-        {!isChatView && updateState && (
-          <div className={`mt-5 rounded-xl border p-3.5 ${
-            updateState.status === 'available' || updateState.status === 'downloaded'
-              ? 'border-emerald-800/70 bg-emerald-950/40'
-              : 'border-zinc-800 bg-zinc-900/70'
-          }`}>
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div>
-                <p className="text-xs font-semibold text-zinc-200">
-                  Sky Track v{updateState.currentVersion}
-                </p>
-                <p className={`mt-0.5 text-[11px] ${
-                  updateState.status === 'error'
-                    ? 'text-red-300'
-                    : updateState.status === 'available' || updateState.status === 'downloaded'
-                      ? 'font-medium text-emerald-300'
-                      : 'text-zinc-400'
-                }`}>
-                  {updateState.message}
-                </p>
-                {updateRequired && <p className="mt-1 text-xs text-amber-300">Install this update to check in or resume.</p>}
-              </div>
-              {updateState.status === 'available' || updateState.status === 'downloaded' ? (
-                <button
-                  type="button"
-                  className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
-                  disabled={updateBusy}
-                  onClick={() => void runUpdateAction(() => bridge.applyUpdate())}
-                >
-                  {updateState.manualUpdate && updateState.status === 'available'
-                    ? 'Download Mac installer'
-                    : updateState.status === 'downloaded'
-                    ? 'Restart & Update'
-                    : updateState.availableVersion
-                      ? `Update to v${updateState.availableVersion}`
-                      : 'Update'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                  disabled={updateBusy || updateState.status === 'checking' || updateState.status === 'downloading'}
-                  onClick={() => void runUpdateAction(() => bridge.checkForUpdate())}
-                >
-                  {updateState.status === 'downloading'
-                    ? `Updating… ${updateState.progressPercent ?? 0}%`
-                    : updateState.status === 'checking'
-                      ? 'Checking…'
-                      : 'Check for updates'}
-                </button>
-              )}
-            </div>
-            {updateState.status === 'downloading' && updateState.progressPercent !== null && (
-              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                <div
-                  className="h-full bg-indigo-500 transition-all"
-                  style={{ width: `${updateState.progressPercent}%` }}
-                />
+                  <button
+                    type="submit"
+                    className="dt-btn-primary mt-1 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-[13px] font-semibold shadow-sm disabled:opacity-50"
+                    disabled={busy}
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Signing in…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Sign in</span>
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
               </div>
             )}
+
+            {/* macOS Permission Alert */}
+            {state && ['denied', 'restricted', 'not-determined'].includes(state.macPermission) && (
+              <div
+                className="rounded-xl border p-3.5 text-xs"
+                style={{
+                  background: 'var(--dt-warning-bg)',
+                  borderColor: 'var(--dt-warning-border)',
+                  color: 'var(--dt-warning-text)',
+                }}
+              >
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold">macOS Screen Recording permission required</p>
+                    <p className="mt-1 opacity-90">
+                      Allow Sky Track in System Settings before checking in. macOS may ask you to reopen the app.
+                    </p>
+                    <button
+                      type="button"
+                      className="dt-btn-secondary mt-2.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                      onClick={() => {
+                        void bridge.openScreenPermission().catch(e =>
+                          setError(e instanceof Error ? e.message : 'Could not open screen permissions.'),
+                        );
+                      }}
+                    >
+                      Enable screen recording
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Time Tracking Workspace */}
+            {state?.user && activeTab === 'time_tracking' && (
+              <>
+                {/* Employee Identity Row */}
+                <div className="flex items-center justify-between gap-2.5 px-0.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <div
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+                      style={{ background: 'var(--dt-accent-soft)', color: 'var(--dt-accent-text)' }}
+                    >
+                      {getUserInitials(state.user.name)}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-[13px] font-semibold text-[var(--dt-text)]">
+                        {state.user.name}
+                      </p>
+                      <p className="truncate text-[11px] text-[var(--dt-text-muted)]">
+                        {state.user.email}
+                      </p>
+                    </div>
+                  </div>
+                  {state.pending > 0 ? (
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                      style={{
+                        background: 'var(--dt-warning-bg)',
+                        borderColor: 'var(--dt-warning-border)',
+                        color: 'var(--dt-warning-text)',
+                      }}
+                    >
+                      <CloudUpload className="h-3 w-3" />
+                      {state.pending} queued
+                    </span>
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--dt-text-muted)]">
+                      <CheckCircle2 className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                      Synced
+                    </span>
+                  )}
+                </div>
+
+                {/* Check-in Reminder */}
+                {state.showCheckInReminder && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium"
+                    style={{
+                      background: 'var(--dt-accent-soft)',
+                      borderColor: 'var(--dt-accent)',
+                      color: 'var(--dt-accent-text)',
+                    }}
+                  >
+                    <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{CHECK_IN_REMINDER_MESSAGE}</span>
+                  </div>
+                )}
+
+                {/* Hero Session Timer Card */}
+                <section className="dt-card overflow-hidden">
+                  <div className="p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--dt-text-muted)]">
+                        Today&apos;s Active Session
+                      </span>
+                      <span className="text-[11px] font-semibold text-[var(--dt-accent-text)]">
+                        {shiftProgressPct}% of 8h
+                      </span>
+                    </div>
+
+                    <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                      <div className="text-[32px] font-bold leading-none tracking-tight text-[var(--dt-text)]">
+                        {formatClockHMS(state.seconds)}
+                      </div>
+                      <span className="text-[11px] text-[var(--dt-text-secondary)]">
+                        {statusDetail}
+                      </span>
+                    </div>
+
+                    {/* 8-hour shift progress bar */}
+                    <div
+                      className="mt-3 h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ background: 'var(--dt-border)' }}
+                      role="progressbar"
+                      aria-label="Daily shift progress"
+                      aria-valuenow={shiftProgressPct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{
+                          width: `${shiftProgressPct}%`,
+                          background: checkedIn
+                            ? state.isIdle
+                              ? '#f59e0b'
+                              : '#10b981'
+                            : 'var(--dt-accent)',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Clean 3-column Metric Strip */}
+                  <div
+                    className="grid grid-cols-3 divide-x border-t"
+                    style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-elevated)' }}
+                  >
+                    <div className="px-3 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
+                      <p className="flex items-center gap-1.5 text-[10px] font-medium text-[var(--dt-text-muted)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                        Active
+                      </p>
+                      <p className="mt-0.5 text-[13px] font-bold text-[var(--dt-text)]">
+                        {formatDuration(state.seconds)}
+                      </p>
+                    </div>
+                    <div className="px-3 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
+                      <p className="flex items-center gap-1.5 text-[10px] font-medium text-[var(--dt-text-muted)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                        Idle
+                      </p>
+                      <p className="mt-0.5 text-[13px] font-bold text-[var(--dt-text)]">
+                        {formatDuration(state.idleSeconds)}
+                      </p>
+                    </div>
+                    <div className="px-3 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
+                      <p className="flex items-center gap-1 text-[10px] font-medium text-[var(--dt-text-muted)]">
+                        <Camera className="h-3 w-3 text-[var(--dt-accent-text)]" aria-hidden="true" />
+                        Captures
+                      </p>
+                      <p className="mt-0.5 text-[13px] font-bold text-[var(--dt-text)]">
+                        {state.screenshots}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Primary Controls */}
+                {!reasonPrompt && (
+                  <div className={`grid gap-2.5 ${mustCheckOut ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                    {state.status === 'idle' && (
+                      <button
+                        type="button"
+                        className="dt-btn-primary flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold shadow-sm disabled:opacity-50"
+                        disabled={busy || updateRequired}
+                        onClick={() => void run(() => bridge.control('start', true))}
+                      >
+                        <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <span>Check in</span>
+                      </button>
+                    )}
+                    {state.status.startsWith('paused') && (
+                      <button
+                        type="button"
+                        className="dt-btn-primary flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold shadow-sm disabled:opacity-50"
+                        disabled={busy || updateRequired}
+                        onClick={() => void run(() => bridge.control('resume', true))}
+                      >
+                        <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <span>Resume</span>
+                      </button>
+                    )}
+                    {checkedIn && (
+                      <button
+                        type="button"
+                        className="dt-btn-secondary flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => requestActivityAction('pause')}
+                      >
+                        <Pause className="h-4 w-4" aria-hidden="true" />
+                        <span>Pause</span>
+                      </button>
+                    )}
+                    {mustCheckOut && (
+                      <button
+                        type="button"
+                        className="dt-btn-danger flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold shadow-sm disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => requestActivityAction('stop')}
+                      >
+                        <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        <span>Check out</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Pause / Early Checkout Reason Prompt */}
+                {reasonPrompt && (
+                  <form
+                    className="dt-card space-y-2.5 p-3.5"
+                    onSubmit={event => {
+                      event.preventDefault();
+                      if (activityReason.trim()) requestActivityAction(reasonPrompt, activityReason);
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--dt-text)]">
+                        {reasonPrompt === 'pause' ? 'Pause reason' : 'Early checkout reason'}
+                      </span>
+                      <span className="text-[10px] text-[var(--dt-text-muted)]">
+                        {activityReason.length}/{ACTIVITY_REASON_MAX_LENGTH}
+                      </span>
+                    </div>
+
+                    {reasonPrompt === 'pause' && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {PAUSE_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setActivityReason(preset)}
+                            className="rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors"
+                            style={
+                              activityReason === preset
+                                ? {
+                                    background: 'var(--dt-accent-soft)',
+                                    borderColor: 'var(--dt-accent)',
+                                    color: 'var(--dt-accent-text)',
+                                  }
+                                : {
+                                    background: 'var(--dt-elevated)',
+                                    borderColor: 'var(--dt-border)',
+                                    color: 'var(--dt-text-secondary)',
+                                  }
+                            }
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <textarea
+                      autoFocus
+                      required
+                      maxLength={ACTIVITY_REASON_MAX_LENGTH}
+                      rows={2}
+                      placeholder={
+                        reasonPrompt === 'pause'
+                          ? 'Briefly describe your break or pause…'
+                          : 'Enter reason for checking out early…'
+                      }
+                      aria-label={reasonPrompt === 'pause' ? 'Pause reason' : 'Early checkout reason'}
+                      className="dt-input w-full resize-none px-3 py-2 text-xs"
+                      value={activityReason}
+                      onChange={event => setActivityReason(event.target.value)}
+                    />
+                    {reasonPrompt === 'stop' && (
+                      <p className="text-[11px] text-[var(--dt-text-muted)]">{EARLY_CHECKOUT_REASON_REQUIRED}</p>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        className="dt-btn-secondary rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => {
+                          setReasonAction(null);
+                          setActivityReason('');
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className={`${reasonPrompt === 'pause' ? 'dt-btn-primary' : 'dt-btn-danger'} rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50`}
+                        disabled={busy || !activityReason.trim()}
+                      >
+                        {reasonPrompt === 'pause' ? 'Confirm pause' : 'Confirm checkout'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {state.browserPolicyWarning && (
+                  <p role="alert" className="text-xs text-[var(--dt-warning-text)]">
+                    {state.browserPolicyWarning}
+                  </p>
+                )}
+                {state.browserPolicyNeedsAdmin && (
+                  <button
+                    type="button"
+                    className="dt-btn-secondary w-full rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                    disabled={busy}
+                    onClick={() => void run(() => bridge.applyBrowserPolicyAsAdmin())}
+                  >
+                    Apply device-wide rules as administrator
+                  </button>
+                )}
+                {state.message && (
+                  <p
+                    className="text-center text-[11px]"
+                    style={{
+                      color: /fail|error|revoked|expired|denied|outside/i.test(state.message)
+                        ? 'var(--dt-danger-text)'
+                        : 'var(--dt-text-muted)',
+                    }}
+                  >
+                    {state.message}
+                  </p>
+                )}
+              </>
+            )}
           </div>
-        )}
-      </div>
+
+          {/* Sleek Compact Utility Footer */}
+          <footer className="mt-3 space-y-2 pt-2">
+            {startup?.supported && (
+              <div className="dt-card-subtle flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[var(--dt-text)]">Launch at login</p>
+                  <p className="truncate text-[11px] text-[var(--dt-text-muted)]">
+                    Start Sky Track automatically with Windows/macOS
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={startup.enabled}
+                  aria-label="Start Sky Track at login"
+                  data-checked={startup.enabled}
+                  disabled={startupBusy}
+                  onClick={() => {
+                    const enabled = !startup.enabled;
+                    setStartupBusy(true);
+                    void bridge.setStartup(enabled).then(setStartup).catch(e => {
+                      setError(e instanceof Error ? e.message : 'Could not update startup setting.');
+                    }).finally(() => setStartupBusy(false));
+                  }}
+                  className="dt-switch disabled:opacity-50"
+                >
+                  <span className="dt-switch-thumb" />
+                </button>
+              </div>
+            )}
+
+            {updateState && (
+              <div
+                className="rounded-xl border px-3.5 py-2.5"
+                style={
+                  updateState.status === 'available' || updateState.status === 'downloaded'
+                    ? {
+                        background: 'var(--dt-positive-bg)',
+                        borderColor: 'var(--dt-positive-border)',
+                      }
+                    : {
+                        background: 'var(--dt-elevated)',
+                        borderColor: 'var(--dt-border)',
+                      }
+                }
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p
+                      className="truncate text-[11px] font-medium"
+                      style={{
+                        color:
+                          updateState.status === 'error'
+                            ? 'var(--dt-danger-text)'
+                            : updateState.status === 'available' || updateState.status === 'downloaded'
+                              ? 'var(--dt-positive-text)'
+                              : 'var(--dt-text-secondary)',
+                      }}
+                    >
+                      {updateState.message}
+                    </p>
+                    {updateRequired && (
+                      <p className="mt-0.5 text-[10px] font-medium text-[var(--dt-warning-text)]">
+                        Install this update to check in or resume.
+                      </p>
+                    )}
+                  </div>
+
+                  {updateState.status === 'available' || updateState.status === 'downloaded' ? (
+                    <button
+                      type="button"
+                      className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      disabled={updateBusy}
+                      onClick={() => void runUpdateAction(() => bridge.applyUpdate())}
+                    >
+                      {updateState.manualUpdate && updateState.status === 'available'
+                        ? 'Download installer'
+                        : updateState.status === 'downloaded'
+                          ? 'Restart & Update'
+                          : updateState.availableVersion
+                            ? `Update v${updateState.availableVersion}`
+                            : 'Update'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dt-btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50"
+                      disabled={updateBusy || updateState.status === 'checking' || updateState.status === 'downloading'}
+                      onClick={() => void runUpdateAction(() => bridge.checkForUpdate())}
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${updateState.status === 'checking' ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {updateState.status === 'downloading'
+                          ? `${updateState.progressPercent ?? 0}%`
+                          : updateState.status === 'checking'
+                            ? 'Checking…'
+                            : 'Check updates'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {updateState.status === 'downloading' && updateState.progressPercent !== null && (
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--dt-border)' }}>
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${updateState.progressPercent}%`, background: 'var(--dt-accent)' }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </footer>
+        </div>
+      )}
     </main>
   );
 }

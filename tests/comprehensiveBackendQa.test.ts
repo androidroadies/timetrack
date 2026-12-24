@@ -1181,4 +1181,174 @@ describe('Additional Helpers & Edge Cases', () => {
     expect(summary.employee_summaries[0].scheduled_working_days).toBe(8);
     expect(summary.employee_summaries[0].absent_days).toBe(7);
   });
+
+  it('marks desktop Check-In as Present (not Absent), syncs Pause to Break, syncs Check-Out hours & reconciles pre-existing tracking data', async () => {
+    const ctx = await setupMultiOrgHarness();
+    const todayIst = getLocalDate(new Date(), 'Asia/Kolkata');
+
+    // 1. Idle desktop app opened at login (no Check-In yet) MUST remain Absent
+    await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-A1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'idle',
+      monitoredSeconds: 0,
+      manualPauseSeconds: 0,
+      systemPauseSeconds: 0,
+      screenshotsCount: 0,
+      segments: [],
+    }, { token: ctx.empAToken });
+    const beforeCheckIn = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
+    expect(beforeCheckIn.body.rows[0].status).toBe('absent');
+
+    // 2. Employee checks in on Sky Track desktop app -> Attendance Report immediately shows Present & Currently Working!
+    const checkInIso = `${todayIst}T05:00:00.000Z`; // 10:30 AM IST (Day Shift start)
+    await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-A1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'monitoring',
+      monitoredSeconds: 1080, // 18m active like Jackey's screenshot
+      manualPauseSeconds: 0,
+      systemPauseSeconds: 0,
+      screenshotsCount: 3,
+      segments: [{
+        id: 'seg-work-1',
+        type: 'monitoring',
+        start_at: checkInIso,
+        end_at: null,
+        duration_seconds: 1080,
+        reason: 'user_started',
+      }],
+    }, { token: ctx.empAToken });
+
+    const afterCheckIn = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
+    expect(afterCheckIn.body.summary.present).toBe(1);
+    expect(afterCheckIn.body.summary.absent).toBe(0);
+    expect(afterCheckIn.body.summary.currently_working).toBe(1);
+    expect(afterCheckIn.body.rows[0].status).toBe('present');
+    expect(afterCheckIn.body.rows[0].check_in_at).toBe(checkInIso);
+    expect(afterCheckIn.body.rows[0].check_out_at).toBeNull();
+
+    // 3. Employee clicks Pause ("Lunch break") -> On Break = 1 & Lunch Break logged in Break Report
+    const lunchStart = `${todayIst}T08:00:00.000Z`;
+    await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-A1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'paused_manual',
+      monitoredSeconds: 10800,
+      manualPauseSeconds: 60,
+      systemPauseSeconds: 0,
+      screenshotsCount: 10,
+      segments: [
+        { id: 'seg-work-1', type: 'monitoring', start_at: checkInIso, end_at: lunchStart, duration_seconds: 10800, reason: 'user_started' },
+        { id: 'seg-lunch-1', type: 'paused_manual', start_at: lunchStart, end_at: null, duration_seconds: 60, reason: 'user_paused', pause_reason: 'Lunch break' },
+      ],
+    }, { token: ctx.empAToken });
+
+    const duringLunch = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
+    expect(duringLunch.body.summary.present).toBe(1);
+    expect(duringLunch.body.summary.currently_on_break).toBe(1);
+    expect(duringLunch.body.summary.currently_working).toBe(0);
+    expect(duringLunch.body.rows[0].on_break).toBe(true);
+
+    // 4. Employee resumes and checks out at 19:30 IST (14:00 UTC) after 1h lunch -> 9h gross, 1h break, 8h net!
+    const lunchEnd = `${todayIst}T09:00:00.000Z`;
+    const checkOutIso = `${todayIst}T14:00:00.000Z`;
+    await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-A1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'idle',
+      monitoredSeconds: 8 * 3600,
+      manualPauseSeconds: 3600,
+      systemPauseSeconds: 0,
+      screenshotsCount: 30,
+      segments: [
+        { id: 'seg-work-1', type: 'monitoring', start_at: checkInIso, end_at: lunchStart, duration_seconds: 10800, reason: 'user_started' },
+        { id: 'seg-lunch-1', type: 'paused_manual', start_at: lunchStart, end_at: lunchEnd, duration_seconds: 3600, reason: 'user_paused', pause_reason: 'Lunch break' },
+        { id: 'seg-work-2', type: 'monitoring', start_at: lunchEnd, end_at: checkOutIso, duration_seconds: 18000, reason: 'user_resumed' },
+        { id: 'seg-co-1', type: 'idle', start_at: checkOutIso, end_at: checkOutIso, duration_seconds: 0, reason: 'user_checked_out' },
+      ],
+    }, { token: ctx.empAToken });
+
+    const afterCheckOut = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
+    expect(afterCheckOut.body.rows[0].status).toBe('present');
+    expect(afterCheckOut.body.rows[0].check_in_at).toBe(checkInIso);
+    expect(afterCheckOut.body.rows[0].check_out_at).toBe(checkOutIso);
+    expect(afterCheckOut.body.rows[0].gross_minutes).toBe(540);
+    expect(afterCheckOut.body.rows[0].total_break_minutes).toBe(60);
+    expect(afterCheckOut.body.rows[0].net_minutes).toBe(480);
+
+    // 5. Retroactive fallback: employee already checked in BEFORE fix (only time_segments + device_status exist, NO attendance_records row!)
+    ctx.mock.tables.attendance_records = ctx.mock.tables.attendance_records.filter((r) => r.user_id !== ctx.empBId);
+    const todayNy = getLocalDate(new Date(), 'America/New_York');
+    ctx.mock.tables.time_segments.push({
+      id: 'legacy-seg-b1',
+      organization_id: ctx.orgBId,
+      user_id: ctx.empBId,
+      device_id: 'DEV-B1',
+      local_date: todayNy,
+      type: 'monitoring',
+      start_at: `${todayNy}T14:00:00.000Z`,
+      end_at: null,
+      duration_seconds: 900,
+      reason: 'user_started',
+    });
+    ctx.mock.tables.device_status.push({
+      organization_id: ctx.orgBId,
+      user_id: ctx.empBId,
+      device_id: 'DEV-B1',
+      device_name: 'Bob-Laptop',
+      os: 'Windows 11',
+      status: 'monitoring',
+      local_date: todayNy,
+      monitored_seconds: 900,
+      last_seen: new Date().toISOString(),
+    });
+    const legacyDaily = await ctx.callApi('daily_attendance_report', { date: todayNy }, { token: ctx.adminBToken });
+    expect(legacyDaily.body.summary.present).toBe(1);
+    expect(legacyDaily.body.summary.absent).toBe(0);
+    expect(legacyDaily.body.summary.currently_working).toBe(1);
+    expect(legacyDaily.body.rows[0].status).toBe('present');
+    expect(legacyDaily.body.rows[0].check_in_at).toBe(`${todayNy}T14:00:00.000Z`);
+
+    const legacyMonthly = await ctx.callApi('monthly_attendance_report', {
+      year: Number(todayNy.slice(0, 4)),
+      month: Number(todayNy.slice(5, 7)),
+    }, { token: ctx.adminBToken });
+    expect(legacyMonthly.body.employee_summaries[0].present_days).toBeGreaterThanOrEqual(1);
+
+    // 6. Admin manual override MUST NOT be overwritten by subsequent desktop_sync
+    await ctx.callApi('override_attendance', {
+      user_id: ctx.empAId,
+      attendance_date: todayIst,
+      status: 'half_day',
+      reason: 'Approved half-day adjustment',
+    }, { token: ctx.adminAToken });
+    await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-A1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'monitoring',
+      monitoredSeconds: 1800,
+      manualPauseSeconds: 0,
+      systemPauseSeconds: 0,
+      screenshotsCount: 5,
+      segments: [],
+    }, { token: ctx.empAToken });
+    const afterOverrideSync = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
+    expect(afterOverrideSync.body.rows[0].status).toBe('half_day');
+  });
 });

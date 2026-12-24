@@ -262,6 +262,34 @@ export function createMockFullSupabase() {
     }
   }
 
+  function cascadeDeleteUser(userId: string) {
+    const removedAttendanceIds = new Set(
+      ensureTable('attendance_records')
+        .filter((r) => r.user_id === userId)
+        .map((r) => String(r.id)),
+    );
+    const userScoped = [
+      'user_sessions', 'attendance_sessions', 'device_status', 'daily_activities',
+      'time_segments', 'screenshots', 'employee_audit_logs', 'usb_events',
+      'application_logs', 'employee_shift_assignments', 'attendance_records',
+      'break_sessions', 'leave_balances', 'leave_requests',
+    ];
+    for (const t of userScoped) {
+      tables[t] = ensureTable(t).filter((r) => r.user_id !== userId);
+    }
+    tables.live_screen_sessions = ensureTable('live_screen_sessions').filter(
+      (r) => r.employee_id !== userId,
+    );
+    tables.admin_audit_logs = ensureTable('admin_audit_logs').filter(
+      (r) => r.actor_user_id !== userId,
+    );
+    if (removedAttendanceIds.size > 0) {
+      tables.attendance_audit_logs = ensureTable('attendance_audit_logs').filter(
+        (r) => !removedAttendanceIds.has(String(r.attendance_record_id)),
+      );
+    }
+  }
+
   function makeQuery(table: string) {
     let mode: 'select' | 'insert' | 'update' | 'upsert' | 'delete' = 'select';
     let payload: unknown = null;
@@ -459,6 +487,17 @@ export function createMockFullSupabase() {
                     half_day_threshold_minutes: 240,
                     auto_mark_missing_checkout_hours: 16,
                   } : {}),
+                  ...(table === 'chat_org_settings' ? {
+                    chat_enabled: true,
+                    allow_group_creation: true,
+                    allow_file_sharing: true,
+                    max_file_size_bytes: 26214400,
+                    allowed_file_types: ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'txt', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'zip', 'mp3', 'wav', 'mp4'],
+                    message_retention_days: 365,
+                    allow_after_hours: true,
+                    notification_policy: 'all',
+                    moderation_enabled: false,
+                  } : {}),
                   ...item,
                 };
                 if (checkUniqueViolation(table, row)) {
@@ -492,6 +531,7 @@ export function createMockFullSupabase() {
               if (filters.every((fn) => fn(r))) {
                 resultRows.push({ ...r });
                 if (table === 'organizations') cascadeDeleteOrg(String(r.id));
+                if (table === 'approved_users') cascadeDeleteUser(String(r.user_id));
               } else {
                 kept.push(r);
               }

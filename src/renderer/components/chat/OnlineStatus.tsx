@@ -6,12 +6,14 @@ export function OnlineStatus({ status = 'offline', size = 'sm' }: { status?: Cha
       ? 'bg-emerald-500'
       : status === 'away'
         ? 'bg-amber-400'
-        : 'bg-zinc-600';
-  const dim = size === 'md' ? 'h-3 w-3' : 'h-2.5 w-2.5';
+        : 'bg-slate-500';
+  const dim = size === 'md' ? 'h-2.5 w-2.5' : 'h-2 w-2';
   return (
     <span
       title={status}
-      className={`inline-block rounded-full ring-2 ring-zinc-950 ${color} ${dim}`}
+      aria-label={status}
+      className={`inline-block rounded-full ${color} ${dim}`}
+      style={{ boxShadow: '0 0 0 2px var(--dt-surface)' }}
     />
   );
 }

@@ -7,6 +7,8 @@ export function ChatHeader({
   currentUserId,
   typingUsers,
   expanded,
+  searchOpen = false,
+  activeRightPanel = 'none',
   onToggleExpand,
   onBack,
   onToggleMute,
@@ -18,6 +20,8 @@ export function ChatHeader({
   currentUserId: string;
   typingUsers: string[];
   expanded: boolean;
+  searchOpen?: boolean;
+  activeRightPanel?: 'none' | 'members' | 'files';
   onToggleExpand: () => void;
   onBack?: () => void;
   onToggleMute: () => void;
@@ -42,76 +46,102 @@ export function ChatHeader({
         ? `${conversation.members?.length ?? 0} members`
         : other?.presence === 'online'
           ? 'Online'
-          : 'Offline';
+          : other?.presence === 'away'
+            ? 'Away'
+            : 'Offline';
 
   return (
-    <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3 py-2.5">
+    <div
+      className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5"
+      style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-surface)' }}
+    >
       <div className="flex min-w-0 items-center gap-2.5">
         {onBack && (
           <button
             type="button"
             onClick={onBack}
             title="Back to conversations"
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100 md:hidden"
+            aria-label="Back to conversations"
+            className="dt-icon-btn h-7 w-7 md:hidden"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
         )}
         {conversation.type === 'group' ? (
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-sky-400">
-            <Users className="h-4 w-4" />
+          <div
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border"
+            style={{
+              background: 'var(--dt-accent-soft)',
+              borderColor: 'var(--dt-border)',
+              color: 'var(--dt-accent-text)',
+            }}
+          >
+            <Users className="h-4 w-4" aria-hidden="true" />
           </div>
         ) : (
           <EmployeeAvatar name={title} status={other?.presence ?? 'offline'} size="sm" />
         )}
         <div className="min-w-0">
-          <p className="truncate text-xs font-semibold text-zinc-100">{title}</p>
-          <p className="truncate text-[11px] text-zinc-400">{subtitle}</p>
+          <p className="truncate text-xs font-semibold text-[var(--dt-text)]">{title}</p>
+          <p className="truncate text-[11px] text-[var(--dt-text-muted)]">{subtitle}</p>
         </div>
       </div>
 
-      <div className="flex items-center gap-1">
+      <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           onClick={onToggleSearch}
           title="Search messages"
-          className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+          aria-label="Search messages"
+          data-active={searchOpen}
+          className="dt-icon-btn h-7 w-7"
         >
-          <Search className="h-4 w-4" />
+          <Search className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           onClick={onOpenSharedFiles}
           title="Shared files"
-          className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+          aria-label="Shared files"
+          data-active={activeRightPanel === 'files'}
+          className="dt-icon-btn h-7 w-7"
         >
-          <FolderOpen className="h-4 w-4" />
+          <FolderOpen className="h-3.5 w-3.5" />
         </button>
         {conversation.type === 'group' && (
           <button
             type="button"
             onClick={onOpenMembers}
             title="Group members"
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+            aria-label="Group members"
+            data-active={activeRightPanel === 'members'}
+            className="dt-icon-btn h-7 w-7"
           >
-            <Users className="h-4 w-4" />
+            <Users className="h-3.5 w-3.5" />
           </button>
         )}
         <button
           type="button"
           onClick={onToggleMute}
-          title={conversation.is_muted ? 'Unmute' : 'Mute'}
-          className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+          title={conversation.is_muted ? 'Unmute conversation' : 'Mute conversation'}
+          aria-label={conversation.is_muted ? 'Unmute conversation' : 'Mute conversation'}
+          data-active={Boolean(conversation.is_muted)}
+          className="dt-icon-btn h-7 w-7"
         >
-          {conversation.is_muted ? <BellOff className="h-4 w-4 text-amber-400" /> : <Bell className="h-4 w-4" />}
+          {conversation.is_muted ? (
+            <BellOff className="h-3.5 w-3.5 text-amber-500" />
+          ) : (
+            <Bell className="h-3.5 w-3.5" />
+          )}
         </button>
         <button
           type="button"
           onClick={onToggleExpand}
           title={expanded ? 'Compact view' : 'Expand window'}
-          className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+          aria-label={expanded ? 'Compact view' : 'Expand window'}
+          className="dt-icon-btn h-7 w-7"
         >
-          {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
         </button>
       </div>
     </div>

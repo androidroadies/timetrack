@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Monitor, ShieldCheck } from 'lucide-react';
 import { gatherScreenDescription } from '../browser/liveScreenPeer';
 import type { LiveScreenInbox, LiveScreenOperation, LiveScreenRequest } from '@shared/liveScreen';
 import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
@@ -220,38 +221,97 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
   const showRequest = pending && !reopensWithLifetime;
   const showPanel = showRequest || (!sharing && shiftApproval) || message;
   const panel = showPanel ? (
-    <section className="mt-4 rounded-xl border border-indigo-600 bg-indigo-950/50 p-3 text-sm" aria-label="Live screen sharing">
+    <section
+      className="mt-2 rounded-xl border p-3 text-xs"
+      style={{
+        background: 'var(--dt-accent-soft)',
+        borderColor: 'var(--dt-accent)',
+        color: 'var(--dt-text)',
+      }}
+      aria-label="Live screen sharing"
+    >
       {showRequest && (
         <>
-          <p className="font-semibold">Approve</p>
-          <p className="mt-1">{pending.requester_email} would like to view your screen. Everything visible on the display you choose can be seen.</p>
-          {!lifetimeOnly && checkedIn && !shiftApproval && <p className="mt-1">Shift approval lets this admin reopen the selected display until you revoke access, pause, check out, sign out, or lock your device.</p>}
-          {checkedIn && inbox.lifetimeAvailable && !shiftApproval && !lifetimeApproval && (
-            <p className="mt-1">Lifetime approval lets this admin reopen the selected display across shifts while you’re checked in. You can revoke it anytime.</p>
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--dt-accent-text)]">
+            <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Live screen view requested</span>
+          </div>
+          <p className="mt-1 leading-relaxed text-[var(--dt-text-secondary)]">
+            <strong className="text-[var(--dt-text)]">{pending.requester_email}</strong> would like to view your screen. Everything visible on the display you choose can be seen.
+          </p>
+          {!lifetimeOnly && checkedIn && !shiftApproval && (
+            <p className="mt-1 text-[11px] text-[var(--dt-text-secondary)]">
+              Shift approval lets this admin reopen the selected display until you revoke access, pause, check out, sign out, or lock your device.
+            </p>
           )}
-          {lifetimeOnly && !checkedIn && <p className="mt-1">Check in to approve live screen access.</p>}
-          {lifetimeOnly && checkedIn && !inbox.lifetimeAvailable && <p className="mt-1">Secure Windows storage is required to save approval.</p>}
-          <div className="mt-2 flex flex-wrap gap-2">
-            {!lifetimeOnly && !shiftApproval && <button className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
-              onClick={() => void approve(pending, inbox.iceServers, 'approve')}>Approve once</button>}
-            {!lifetimeOnly && checkedIn && !shiftApproval && <button className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
-              onClick={() => void approve(pending, inbox.iceServers, 'approve_shift')}>Approve for this shift</button>}
-            {checkedIn && inbox.lifetimeAvailable && !shiftApproval && !lifetimeApproval && <button
-              className="rounded-lg bg-indigo-600 px-3 py-2 font-semibold"
-              onClick={() => void approve(pending, inbox.iceServers, 'approve_lifetime')}>Approve for lifetime</button>}
-            <button className="rounded-lg border border-zinc-500 px-3 py-2" onClick={() => void decline()}>Decline</button>
+          {checkedIn && inbox.lifetimeAvailable && !shiftApproval && !lifetimeApproval && (
+            <p className="mt-1 text-[11px] text-[var(--dt-text-secondary)]">
+              Lifetime approval lets this admin reopen the selected display across shifts while you’re checked in. You can revoke it anytime.
+            </p>
+          )}
+          {lifetimeOnly && !checkedIn && (
+            <p className="mt-1 text-[11px] text-[var(--dt-warning-text)]">Check in to approve live screen access.</p>
+          )}
+          {lifetimeOnly && checkedIn && !inbox.lifetimeAvailable && (
+            <p className="mt-1 text-[11px] text-[var(--dt-warning-text)]">Secure Windows storage is required to save approval.</p>
+          )}
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {!lifetimeOnly && !shiftApproval && (
+              <button
+                type="button"
+                className="dt-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold"
+                onClick={() => void approve(pending, inbox.iceServers, 'approve')}
+              >
+                Approve once
+              </button>
+            )}
+            {!lifetimeOnly && checkedIn && !shiftApproval && (
+              <button
+                type="button"
+                className="dt-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold"
+                onClick={() => void approve(pending, inbox.iceServers, 'approve_shift')}
+              >
+                Approve for this shift
+              </button>
+            )}
+            {checkedIn && inbox.lifetimeAvailable && !shiftApproval && !lifetimeApproval && (
+              <button
+                type="button"
+                className="dt-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold"
+                onClick={() => void approve(pending, inbox.iceServers, 'approve_lifetime')}
+              >
+                Approve for lifetime
+              </button>
+            )}
+            <button
+              type="button"
+              className="dt-btn-secondary rounded-lg px-3 py-1.5 text-xs font-semibold"
+              onClick={() => void decline()}
+            >
+              Decline
+            </button>
           </div>
         </>
       )}
       {!sharing && shiftApproval && (
-        <div className="mt-2">
-          <p>{shiftApproval.adminEmail} can reopen live view during this shift. No viewer is connected.</p>
-          <button className="mt-2 rounded-lg border border-zinc-500 px-3 py-2" onClick={() => stop('Shift approval revoked.')}>
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--dt-accent-text)]">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Shift screen access active</span>
+          </div>
+          <p className="text-[var(--dt-text-secondary)]">
+            {shiftApproval.adminEmail} can reopen live view during this shift. No viewer is connected.
+          </p>
+          <button
+            type="button"
+            className="dt-btn-secondary rounded-lg px-3 py-1.5 text-xs font-semibold"
+            onClick={() => stop('Shift approval revoked.')}
+          >
             Revoke shift approval
           </button>
         </div>
       )}
-      {message && <p role="status">{message}</p>}
+      {message && <p role="status" className="text-[var(--dt-text-secondary)]">{message}</p>}
     </section>
   ) : null;
 
