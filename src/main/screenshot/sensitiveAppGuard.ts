@@ -85,7 +85,13 @@ export class SensitiveAppGuard {
     const labels: string[] = [];
     if (this.probe.getForegroundWindowLabel) {
       const fg = await this.probe.getForegroundWindowLabel().catch(() => null);
-      if (fg) labels.push(fg);
+      if (fg) {
+        labels.push(fg);
+        const fgMatch = matchExclusionRule([fg], exclusions);
+        if (fgMatch.excluded) {
+          return fgMatch;
+        }
+      }
     }
 
     const windows = await this.probe.listWindowTitles().catch(() => []);

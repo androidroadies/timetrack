@@ -53,6 +53,25 @@ let monitoringEngineRef: MonitoringEngine | null = null;
 let trayManagerRef: TrayManager | null = null;
 let supabaseMonitorRef: SupabaseDesktopMonitor | null = null;
 
+if (
+  process.platform === 'win32' &&
+  !process.argv.includes('--force-renderer-accessibility') &&
+  process.env.SKYTRACK_ENABLE_ACCESSIBILITY !== '1'
+) {
+  // Prevent external Windows UI Automation clients (e.g., Grammarly Desktop, overlay/text helpers)
+  // from deadlocking Chromium's CrBrowserMain thread via UiaProvider / AXTree serialization floods.
+  const existingDisabled = app.commandLine.getSwitchValue('disable-features');
+  const features = new Set(
+    existingDisabled
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  );
+  features.add('UiaProvider');
+  app.commandLine.appendSwitch('disable-features', Array.from(features).join(','));
+  app.commandLine.appendSwitch('disable-renderer-accessibility');
+}
+
 async function createSettingsStore(userDataDir: string): Promise<SettingsStore> {
   const windowsStartup = process.platform === 'win32' && app.isPackaged;
   const setAutoStart = (enabled: boolean) => {
@@ -278,7 +297,6 @@ async function bootstrap(): Promise<void> {
       return monitor.login(email, password);
     });
     let screenRequest: LiveScreenRequest | null = null;
-    let announcedRequest: string | undefined;
     let sharingScreen = false;
     let viewerActive = false;
     let captureRequestId: string | undefined;
@@ -356,17 +374,6 @@ async function bootstrap(): Promise<void> {
       ]);
       if (generation !== captureGeneration) return { request: null };
       screenRequest = inbox?.request ?? null;
-      if (screenRequest?.status === 'pending' && screenRequest.requester_id !== shiftRequesterId &&
-          (screenRequest.requester_id !== lifetime?.adminId || monitor.state().status !== 'monitoring') &&
-          screenRequest.id !== announcedRequest && Notification.isSupported()) {
-        announcedRequest = screenRequest.id;
-        const notification = new Notification({
-          title: 'Live screen request',
-          body: `${screenRequest.requester_email} is asking to view your screen. Open Sky Track to respond.`,
-        });
-        notification.on('click', showOrFocusWindow);
-        notification.show();
-      }
       return {
         ...inbox, request: screenRequest, unavailable: !inbox, lifetimeAvailable, lifetimeOnly: process.platform === 'win32',
         lifetimeApproval: lifetime ? { adminId: lifetime.adminId, adminEmail: lifetime.adminEmail } : undefined,

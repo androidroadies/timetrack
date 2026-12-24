@@ -224,19 +224,8 @@
   }
 }
 
-@keyframes dtPulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.85);
-  }
-}
-
 .dt-pulse-dot {
-  animation: dtPulse 1.8s ease-in-out infinite;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
 }
 
 ::-webkit-scrollbar {

@@ -116,7 +116,18 @@ export function useDesktopChat(params: {
   );
   const watermarkRef = useRef(createChatNotificationWatermark());
   const syncSeqRef = useRef(0);
+  const lastSentUnreadRef = useRef<number | null>(null);
   const typingTimerRef = useRef<number>(0);
+
+  const publishUnreadCount = useCallback(
+    (count: number) => {
+      const safe = Math.max(0, Math.floor(count));
+      if (lastSentUnreadRef.current === safe) return;
+      lastSentUnreadRef.current = safe;
+      void bridge.chatSetUnreadCount(safe).catch(() => undefined);
+    },
+    [bridge],
+  );
   const toastTimersRef = useRef<Map<string, number>>(new Map());
   const pendingRetryRef = useRef<
     Array<{ conversationId: string; clientMessageId: string; content: string; replyToId?: string | null }>
@@ -175,12 +186,12 @@ export function useDesktopChat(params: {
           return c;
         });
         setTotalUnread(nextTotal);
-        void bridge.chatSetUnreadCount(nextTotal).catch(() => undefined);
+        publishUnreadCount(nextTotal);
         return next;
       });
       setInAppNotifications((prev) => prev.filter((t) => t.conversationId !== conversationId));
     },
-    [bridge, normalizedMe],
+    [bridge, normalizedMe, publishUnreadCount],
   );
 
   const syncBootstrap = useCallback(
@@ -202,7 +213,7 @@ export function useDesktopChat(params: {
         setTypingByConv(res.typingByConv ?? {});
         const unread = res.totalUnread ?? 0;
         setTotalUnread(unread);
-        void bridge.chatSetUnreadCount(unread).catch(() => undefined);
+        publishUnreadCount(unread);
 
         // Evaluate desktop & in-app notifications respecting org policy, DND, mute, mentions, and window focus
         const prefs = res.myPermissions;
@@ -281,7 +292,7 @@ export function useDesktopChat(params: {
         if (!silent && reqSeq === syncSeqRef.current) setLoading(false);
       }
     },
-    [bridge, normalizedMe, isActivelyViewingConversation, isWindowVisibleAndFocused, pushInAppNotification],
+    [bridge, normalizedMe, isActivelyViewingConversation, isWindowVisibleAndFocused, pushInAppNotification, publishUnreadCount],
   );
 
   const fetchMessages = useCallback(
@@ -390,11 +401,11 @@ export function useDesktopChat(params: {
       setTotalUnread(0);
       setInAppNotifications([]);
       resetChatNotificationWatermark(watermarkRef.current);
-      void bridge.chatSetUnreadCount(0).catch(() => undefined);
+      publishUnreadCount(0);
       return;
     }
     void syncBootstrap(false);
-  }, [normalizedMe, syncBootstrap, bridge]);
+  }, [normalizedMe, syncBootstrap, publishUnreadCount]);
 
   // Background polling for real-time updates (works even when minimized or on Time Tracking tab)
   useEffect(() => {

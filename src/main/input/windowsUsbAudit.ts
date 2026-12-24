@@ -57,7 +57,10 @@ export class WindowsUsbAudit {
         // Ignore malformed lines from PowerShell stdout.
       }
     });
+    child.stderr.resume();
+    child.stdin.on('error', () => undefined);
     child.once('error', () => {
+      lines.close();
       if (this.child === child) this.child = null;
       this.retryAfter = Date.now() + 60_000;
     });
@@ -74,7 +77,14 @@ export class WindowsUsbAudit {
   stop() {
     const child = this.child;
     this.child = null;
-    if (child && !child.killed) child.kill();
+    if (child) {
+      try {
+        child.stdin.end();
+      } catch {
+        // Ignore broken pipe errors during shutdown.
+      }
+      if (!child.killed) child.kill();
+    }
   }
 
   snapshot(): UsbAuditEvent[] {

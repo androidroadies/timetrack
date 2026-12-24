@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import path from 'node:path';
+import { createInterface } from 'node:readline';
 
 export interface AppLogEntry {
   id: string;
@@ -16,6 +15,90 @@ export interface AppLogEntry {
 
 const POLL_MS = 5_000;
 const WINDOW_MS = 5 * 60_000;
+const RESTART_BACKOFF_MS = 60_000;
+
+const WINDOWS_APP_USAGE_SCRIPT = String.raw`
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+public static class SkyTrackWinInfo {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  public static void WatchParentPipe() {
+    var t = new Thread(() => {
+      try { while (Console.ReadLine() != null) {} } finally { Environment.Exit(0); }
+    });
+    t.IsBackground = true;
+    t.Start();
+  }
+}
+"@
+[SkyTrackWinInfo]::WatchParentPipe()
+$uiaLoaded = $false
+try {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+  $uiaLoaded = $true
+} catch {
+  $uiaLoaded = $false
+}
+$browsers = @('chrome', 'msedge', 'firefox', 'brave', 'opera', 'opera_gx', 'vivaldi', 'arc', 'zen', 'chromium', 'waterfox', 'floorp', 'iexplore')
+$sb = New-Object System.Text.StringBuilder 512
+while ($true) {
+  try {
+    $hwnd = [SkyTrackWinInfo]::GetForegroundWindow()
+    if ($hwnd -ne [IntPtr]::Zero) {
+      $sb.Length = 0
+      [void][SkyTrackWinInfo]::GetWindowText($hwnd, $sb, 512)
+      $pidOut = 0
+      [void][SkyTrackWinInfo]::GetWindowThreadProcessId($hwnd, [ref]$pidOut)
+      $proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
+      if ($proc) {
+        $address = $null
+        if ($uiaLoaded -and ($proc.ProcessName -in $browsers)) {
+          try {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+            $pending = [System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]]::new()
+            $pending.Enqueue($root)
+            for ($visited = 0; $pending.Count -gt 0 -and $visited -lt 180; $visited++) {
+              $element = $pending.Dequeue()
+              $current = $element.Current
+              if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { continue }
+              if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and -not $current.IsOffscreen -and (
+                  $current.AutomationId -in @('addressEditBox', 'address-field', 'urlbar-input', 'urlbar', 'omnibox') -or
+                  $current.Name -in @('Address and search bar', 'Address and search field', 'Address bar', 'Search or enter address'))) {
+                $pattern = $null
+                if (-not $current.HasKeyboardFocus -and $element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+                  $address = $pattern.Current.Value
+                }
+                break
+              }
+              for ($child = $walker.GetFirstChild($element); $child -and $pending.Count -lt 180; $child = $walker.GetNextSibling($child)) {
+                $pending.Enqueue($child)
+              }
+            }
+          } catch {
+            # Keep the application sample when the browser does not expose its address bar.
+          }
+        }
+        if ([SkyTrackWinInfo]::GetForegroundWindow() -eq $hwnd) {
+          $line = (@{ appName = $proc.ProcessName; windowTitle = $sb.ToString(); address = $address } | ConvertTo-Json -Compress)
+          [Console]::Out.WriteLine($line)
+          [Console]::Out.Flush()
+        }
+      }
+    }
+  } catch {
+    # Ignore transient OS polling errors.
+  }
+  Start-Sleep -Milliseconds 5000
+}
+`;
 
 export function normalizeBrowserAddress(address: string): string | null {
   const value = address.trim();
@@ -44,105 +127,73 @@ function getWindowBucket(nowMs: number): { startIso: string; endIso: string } {
 }
 
 export class AppUsageTracker {
-  private timer: NodeJS.Timeout | null = null;
-  private polling = false;
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private retryAfter = 0;
   private entries = new Map<string, AppLogEntry>();
 
   start() {
-    if (this.timer) return;
-    void this.poll();
-    this.timer = setInterval(() => void this.poll(), POLL_MS);
+    if (process.platform !== 'win32' || this.child || Date.now() < this.retryAfter) return;
+    const executable = path.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    const encoded = Buffer.from(WINDOWS_APP_USAGE_SCRIPT, 'utf16le').toString('base64');
+    const child = spawn(
+      executable,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { windowsHide: true, stdio: 'pipe' },
+    );
+    this.child = child;
+    const lines = createInterface({ input: child.stdout });
+    lines.on('line', (rawLine) => {
+      if (this.child !== child) return;
+      this.recordRawLine(rawLine, Date.now());
+    });
+    child.stderr.resume();
+    const closed = () => {
+      lines.close();
+      if (this.child === child) {
+        this.child = null;
+        this.retryAfter = Date.now() + RESTART_BACKOFF_MS;
+      }
+    };
+    child.once('error', closed);
+    child.once('exit', closed);
+    child.stdin.on('error', () => undefined);
   }
 
   stop() {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
-  }
-
-  snapshot(): AppLogEntry[] {
-    return Array.from(this.entries.values(), entry => ({ ...entry }));
-  }
-
-  acknowledge(sent: AppLogEntry[]) {
-    const nowBucket = getWindowBucket(Date.now()).startIso;
-    const sentDurations = new Map(sent.map(item => [item.id, item.durationSeconds]));
-    for (const [key, entry] of this.entries) {
-      if (entry.windowStart !== nowBucket && sentDurations.get(entry.id) === entry.durationSeconds) {
-        this.entries.delete(key);
+    const child = this.child;
+    this.child = null;
+    if (child) {
+      try {
+        child.stdin.end();
+      } catch {
+        // Ignore broken pipe errors during shutdown.
+      }
+      if (!child.killed) {
+        child.kill();
       }
     }
   }
 
-  private async poll() {
-    if (this.polling || process.platform !== 'win32') return;
-    this.polling = true;
+  recordRawLine(rawLine: string, sampledAt = Date.now()) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('{')) return;
     try {
-      const sampledAt = Date.now();
-      const script = `
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public class WinInfo {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-}
-"@
-$hwnd = [WinInfo]::GetForegroundWindow()
-if ($hwnd -eq [IntPtr]::Zero) { exit 0 }
-$sb = New-Object System.Text.StringBuilder 512
-[void][WinInfo]::GetWindowText($hwnd, $sb, 512)
-$pidOut = 0
-[void][WinInfo]::GetWindowThreadProcessId($hwnd, [ref]$pidOut)
-$proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
-if (-not $proc) { exit 0 }
-$address = $null
-if ($proc.ProcessName -in @('chrome', 'msedge', 'firefox', 'brave', 'opera', 'opera_gx', 'vivaldi', 'arc', 'zen', 'chromium', 'waterfox', 'floorp', 'iexplore')) {
-  try {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $pending = [System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]]::new()
-    $pending.Enqueue($root)
-    for ($visited = 0; $pending.Count -gt 0 -and $visited -lt 180; $visited++) {
-      $element = $pending.Dequeue()
-      $current = $element.Current
-      if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { continue }
-      if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and -not $current.IsOffscreen -and (
-          $current.AutomationId -in @('addressEditBox', 'address-field', 'urlbar-input', 'urlbar', 'omnibox') -or
-          $current.Name -in @('Address and search bar', 'Address and search field', 'Address bar', 'Search or enter address'))) {
-        $pattern = $null
-        if (-not $current.HasKeyboardFocus -and $element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-          $address = $pattern.Current.Value
-        }
-        break
-      }
-      for ($child = $walker.GetFirstChild($element); $child -and $pending.Count -lt 180; $child = $walker.GetNextSibling($child)) {
-        $pending.Enqueue($child)
-      }
-    }
-  } catch {
-    # Keep the application sample when the browser does not expose its address bar.
-  }
-}
-if ([WinInfo]::GetForegroundWindow() -ne $hwnd) { exit 0 }
-@{ appName = $proc.ProcessName; windowTitle = $sb.ToString(); address = $address } | ConvertTo-Json -Compress
-`;
-      const { stdout } = await execFileAsync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', script],
-        { timeout: 4000, windowsHide: true },
-      );
-      const line = stdout.trim();
-      if (!line || !this.timer) return;
-      const sample = JSON.parse(line) as { appName: string; windowTitle: string; address: string | null };
-      const appName = sample.appName;
-      const windowTitle = sample.windowTitle.trim().slice(0, 300) || null;
-      const url = sample.address ? normalizeBrowserAddress(sample.address) : null;
+      const sample = JSON.parse(line) as {
+        appName?: unknown;
+        windowTitle?: unknown;
+        address?: unknown;
+      };
+      if (typeof sample.appName !== 'string' || !sample.appName.trim()) return;
+      const appName = sample.appName.trim();
+      const windowTitle =
+        typeof sample.windowTitle === 'string' ? sample.windowTitle.trim().slice(0, 300) || null : null;
+      const url = typeof sample.address === 'string' ? normalizeBrowserAddress(sample.address) : null;
       const { startIso, endIso } = getWindowBucket(sampledAt);
       const key = JSON.stringify([startIso, appName, url, windowTitle]);
 
@@ -161,9 +212,21 @@ if ([WinInfo]::GetForegroundWindow() -ne $hwnd) { exit 0 }
         });
       }
     } catch {
-      // Ignore transient OS polling errors
-    } finally {
-      this.polling = false;
+      // Ignore malformed lines from PowerShell stdout.
+    }
+  }
+
+  snapshot(): AppLogEntry[] {
+    return Array.from(this.entries.values(), (entry) => ({ ...entry }));
+  }
+
+  acknowledge(sent: AppLogEntry[]) {
+    const nowBucket = getWindowBucket(Date.now()).startIso;
+    const sentDurations = new Map(sent.map((item) => [item.id, item.durationSeconds]));
+    for (const [key, entry] of this.entries) {
+      if (entry.windowStart !== nowBucket && sentDurations.get(entry.id) === entry.durationSeconds) {
+        this.entries.delete(key);
+      }
     }
   }
 }

@@ -34,7 +34,7 @@ export class ScreenshotCaptureService {
     }
     const sources = await desktopCapturer.getSources({
       types: ['window'],
-      thumbnailSize: { width: 1, height: 1 },
+      thumbnailSize: { width: 0, height: 0 },
       fetchWindowIcons: false,
     });
     return sources.map((s) => s.name).filter((name) => Boolean(name && name.trim()));

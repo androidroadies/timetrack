@@ -22,6 +22,8 @@ export interface DesktopChatNotificationOptions {
 // cannot drop click handlers or dismiss toasts prematurely on Windows/macOS.
 const activeNotifications = new Set<Notification>();
 const badgeImageCache = new Map<string, NativeImage>();
+const lastBadgeCountByWindow = new WeakMap<BrowserWindow, number>();
+let lastAppBadgeCount: number | null = null;
 let cachedAppIcon: NativeImage | null | undefined;
 
 function resolveAppIcon(iconPath?: string): NativeImage | undefined {
@@ -133,12 +135,18 @@ function getWindowsUnreadOverlayIcon(count: number): NativeImage {
 export function updateAppUnreadBadge(count: number, win?: BrowserWindow | null): void {
   const safeCount = Math.max(0, Math.floor(count));
   if (process.platform === 'darwin' || process.platform === 'linux') {
+    if (lastAppBadgeCount === safeCount) return;
+    lastAppBadgeCount = safeCount;
     app.setBadgeCount(safeCount);
     return;
   }
   if (process.platform === 'win32') {
     const targetWin = win && !win.isDestroyed() ? win : BrowserWindow.getAllWindows()[0];
     if (!targetWin || targetWin.isDestroyed()) return;
+    const prevCount = lastBadgeCountByWindow.get(targetWin);
+    if (prevCount === safeCount) return;
+    lastBadgeCountByWindow.set(targetWin, safeCount);
+    if (safeCount === 0 && prevCount === undefined) return;
     if (safeCount > 0) {
       targetWin.setOverlayIcon(
         getWindowsUnreadOverlayIcon(safeCount),

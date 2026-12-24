@@ -3,7 +3,6 @@ import {
   AlertCircle,
   ArrowRight,
   Bell,
-  Camera,
   CheckCircle2,
   Clock,
   CloudUpload,
@@ -63,6 +62,31 @@ function formatClockHMS(totalSeconds: number) {
   const m = Math.floor((safe % 3600) / 60);
   const s = safe % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function isSameDesktopState(a: SupabaseDesktopState | null, b: SupabaseDesktopState): boolean {
+  if (!a) return false;
+  return (
+    a.enabled === b.enabled &&
+    a.status === b.status &&
+    a.seconds === b.seconds &&
+    a.idleSeconds === b.idleSeconds &&
+    a.isIdle === b.isIdle &&
+    a.screenshots === b.screenshots &&
+    a.screenshotIntervalSeconds === b.screenshotIntervalSeconds &&
+    a.pending === b.pending &&
+    a.message === b.message &&
+    a.browserPolicyWarning === b.browserPolicyWarning &&
+    a.browserPolicyNeedsAdmin === b.browserPolicyNeedsAdmin &&
+    a.macPermission === b.macPermission &&
+    a.showCheckInReminder === b.showCheckInReminder &&
+    a.checkoutReasonRequired === b.checkoutReasonRequired &&
+    a.user?.user_id === b.user?.user_id &&
+    a.user?.name === b.user?.name &&
+    a.user?.email === b.user?.email &&
+    a.user?.organization_id === b.user?.organization_id &&
+    a.user?.organization_name === b.user?.organization_name
+  );
 }
 
 function getUserInitials(name: string) {
@@ -132,16 +156,70 @@ export function SupabaseEmployeePage() {
     });
   };
 
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const triggerStateRefreshRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     let live = true;
-    const refresh = () => void bridge.state().then(s => { if (live) setState(s); }).catch(() => undefined);
-    refresh();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    const schedule = () => {
+      if (!live) return;
+      if (timer !== null) clearTimeout(timer);
+      const fastTick = activeTabRef.current === 'time_tracking' && !document.hidden;
+      timer = setTimeout(() => {
+        void refresh();
+      }, fastTick ? 1000 : 5000);
+    };
+    const refresh = async () => {
+      if (!live || inFlight) return;
+      inFlight = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try {
+        const next = await bridge.state();
+        if (live) {
+          setState((prev) => (isSameDesktopState(prev, next) ? prev : next));
+        }
+      } catch {
+        // Ignore transient IPC errors during refresh
+      } finally {
+        inFlight = false;
+        schedule();
+      }
+    };
+    triggerStateRefreshRef.current = () => {
+      void refresh();
+    };
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        void refresh();
+      } else {
+        schedule();
+      }
+    };
+    void refresh();
     void bridge.getStartup().then(s => { if (live) setStartup(s); }).catch(() => undefined);
-    const timer = setInterval(refresh, 1000);
     void bridge.getUpdateState().then(u => { if (live) setUpdateState(u); }).catch(() => undefined);
     const unsubscribe = bridge.onUpdateState(u => { if (live) setUpdateState(u); });
-    return () => { live = false; clearInterval(timer); unsubscribe(); };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      live = false;
+      triggerStateRefreshRef.current = null;
+      if (timer !== null) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubscribe();
+    };
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'time_tracking') {
+      triggerStateRefreshRef.current?.();
+    }
+  }, [activeTab]);
 
   async function run(fn: () => Promise<SupabaseDesktopState>) {
     setBusy(true);
@@ -694,12 +772,12 @@ export function SupabaseEmployeePage() {
                     </div>
                   </div>
 
-                  {/* Clean 3-column Metric Strip */}
+                  {/* Clean 2-column Metric Strip */}
                   <div
-                    className="grid grid-cols-3 divide-x border-t"
+                    className="grid grid-cols-2 divide-x border-t"
                     style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-elevated)' }}
                   >
-                    <div className="px-3 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
+                    <div className="px-4 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
                       <p className="flex items-center gap-1.5 text-[10px] font-medium text-[var(--dt-text-muted)]">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                         Active
@@ -708,22 +786,13 @@ export function SupabaseEmployeePage() {
                         {formatDuration(state.seconds)}
                       </p>
                     </div>
-                    <div className="px-3 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
+                    <div className="px-4 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
                       <p className="flex items-center gap-1.5 text-[10px] font-medium text-[var(--dt-text-muted)]">
                         <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
                         Idle
                       </p>
                       <p className="mt-0.5 text-[13px] font-bold text-[var(--dt-text)]">
                         {formatDuration(state.idleSeconds)}
-                      </p>
-                    </div>
-                    <div className="px-3 py-2.5" style={{ borderColor: 'var(--dt-border)' }}>
-                      <p className="flex items-center gap-1 text-[10px] font-medium text-[var(--dt-text-muted)]">
-                        <Camera className="h-3 w-3 text-[var(--dt-accent-text)]" aria-hidden="true" />
-                        Captures
-                      </p>
-                      <p className="mt-0.5 text-[13px] font-bold text-[var(--dt-text)]">
-                        {state.screenshots}
                       </p>
                     </div>
                   </div>

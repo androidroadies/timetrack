@@ -248,15 +248,19 @@ export class SupabaseDesktopMonitor {
       if (!this.controlPending) void this.tick();
     }, 1000);
   }
+  private stopInputAudits() {
+    this.mouseAudit.stop();
+    this.usbAudit.stop();
+    this.appTracker.stop();
+  }
+
   private async tick() {
     if (this.work || !this.session) return;
     this.work = this.performTick().catch(err => {
       this.message = err instanceof Error ? err.message : 'Sync failed';
       this.nextSync = Date.now() + 15000;
       if (this.accessRevoked && this.status !== 'idle' && this.session && this.activity) {
-        this.mouseAudit.stop();
-        this.usbAudit.stop();
-        this.appTracker.stop();
+        this.stopInputAudits();
         this.status = 'paused_system';
         this.isIdle = false;
         this.idleStartedAtMs = null;
@@ -366,9 +370,7 @@ export class SupabaseDesktopMonitor {
         this.status = 'paused_system';
         this.isIdle = false;
         this.idleStartedAtMs = null;
-        this.mouseAudit.stop();
-        this.usbAudit.stop();
-        this.appTracker.stop();
+        this.stopInputAudits();
         await activity.openSegment(session.user.user_id, zone, 'paused_system', 'outside_working_hours');
         this.message = 'Paused outside configured working hours.';
       }
@@ -551,7 +553,7 @@ export class SupabaseDesktopMonitor {
       if (!reason) throw new Error(PAUSE_REASON_REQUIRED);
       this.status = 'paused_manual';
     }
-    if (this.status !== 'monitoring') this.mouseAudit.stop();
+    if (this.status !== 'monitoring') this.stopInputAudits();
     if (this.work) await this.work;
     if (action === 'stop' && this.status !== 'idle' &&
         this.activity.getSnapshot()?.date !== getLocalDateParts(new Date(), this.settings.timezone).dateKey) {
@@ -591,7 +593,7 @@ export class SupabaseDesktopMonitor {
         this.status = status;
         throw error;
       }
-      this.mouseAudit.stop();
+      this.stopInputAudits();
       this.isIdle = false;
       this.idleStartedAtMs = null;
     }
@@ -604,7 +606,7 @@ export class SupabaseDesktopMonitor {
     if (this.status !== 'monitoring' || !this.session || !this.activity) return;
     this.isIdle = false;
     this.idleStartedAtMs = null;
-    this.mouseAudit.stop();
+    this.stopInputAudits();
     this.lastInputSampleAt = 0;
     this.status = 'paused_system';
     await this.activity.openSegment(this.session.user.user_id, this.settings.timezone, 'paused_system', 'system_lock_or_sleep');
@@ -617,7 +619,7 @@ export class SupabaseDesktopMonitor {
 
   private async performLogout() {
     if (this.status !== 'idle') throw new Error(SIGN_OUT_REQUIRES_CHECKOUT);
-    this.mouseAudit.stop();
+    this.stopInputAudits();
     await this.deps.crypto.deleteSecretFile(sessionFile);
     this.isIdle = false;
     this.idleStartedAtMs = null;
@@ -640,7 +642,7 @@ export class SupabaseDesktopMonitor {
     return this.state();
   }
   async shutdown() {
-    this.mouseAudit.stop();
+    this.stopInputAudits();
     this.isIdle = false;
     this.idleStartedAtMs = null;
     this.lastInputSampleAt = 0;
