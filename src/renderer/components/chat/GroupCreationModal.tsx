@@ -19,6 +19,7 @@ export function GroupCreationModal({
   const [memberFilter, setMemberFilter] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -49,6 +50,7 @@ export function GroupCreationModal({
     e.preventDefault();
     if (!name.trim()) return;
     setBusy(true);
+    setSubmitError('');
     try {
       await onCreate({ name: name.trim(), description: description.trim(), memberIds: selected });
       setName('');
@@ -56,6 +58,8 @@ export function GroupCreationModal({
       setMemberFilter('');
       setSelected([]);
       onClose();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Could not create group');
     } finally {
       setBusy(false);
     }
@@ -215,6 +219,20 @@ export function GroupCreationModal({
             </div>
           </div>
         </div>
+
+        {submitError && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border px-2.5 py-1.5 text-xs"
+            style={{
+              background: 'var(--dt-danger-bg)',
+              borderColor: 'var(--dt-danger-border)',
+              color: 'var(--dt-danger-text)',
+            }}
+          >
+            {submitError}
+          </div>
+        )}
 
         <div className="mt-4 flex justify-end gap-2">
           <button

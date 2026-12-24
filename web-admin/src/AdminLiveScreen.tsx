@@ -52,6 +52,7 @@ export function AdminLiveScreen({ employeeId, devices, call }: Props) {
     let polling = false;
     let connectionDeadline = 0;
     const timer = window.setInterval(async () => {
+      if (document.hidden) return;
       const view = current.current;
       if (!view?.id || !view.peer || polling) return;
       if (connectionDeadline && Date.now() > connectionDeadline && !view.connected) {
@@ -146,7 +147,7 @@ export function AdminLiveScreen({ employeeId, devices, call }: Props) {
                   className="btn btn-secondary"
                   aria-label="Full screen"
                   title="Full screen"
-                  onClick={() => void video.current?.requestFullscreen()}
+                  onClick={() => void video.current?.requestFullscreen().catch(() => undefined)}
                 >
                   <Maximize2 size={16} />
                 </button>

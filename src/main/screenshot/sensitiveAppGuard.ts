@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -58,8 +59,15 @@ try { $procName = (Get-Process -Id $pidOut -ErrorAction SilentlyContinue).Proces
 Write-Output "$procName|$($sb.ToString())"
 `;
   try {
-    const { stdout } = await execFileAsync(
+    const powershellExe = path.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
       'powershell.exe',
+    );
+    const { stdout } = await execFileAsync(
+      powershellExe,
       ['-NoProfile', '-NonInteractive', '-Command', script],
       { timeout: 2500, windowsHide: true },
     );

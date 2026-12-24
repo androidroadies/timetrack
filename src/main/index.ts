@@ -14,6 +14,10 @@ import {
 } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
 import {
   sendOpenConversationToWindow,
@@ -34,7 +38,7 @@ import { MonitoringEngine } from './scheduler/monitoringEngine';
 import { ScreenshotCaptureService } from './screenshot/captureService';
 import { SensitiveAppGuard, queryWindowsForegroundTitle } from './screenshot/sensitiveAppGuard';
 import { CryptoService } from './security/cryptoService';
-import { isAllowedAppNavigationUrl } from './security/urlValidator';
+import { isAllowedAppNavigationUrl, isAllowedSupabaseStorageUrl } from './security/urlValidator';
 import { ActivityStore } from './storage/activityStore';
 import { atomicWriteJson, readJsonFile } from './storage/atomicFs';
 import { getOrCreateDeviceIdentity } from './storage/deviceIdentity';
@@ -178,10 +182,11 @@ function createMainWindow(
   }
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  const rendererFileUrl = pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!isAllowedAppNavigationUrl(targetUrl, devServerUrl)) {
+    if (!isAllowedAppNavigationUrl(targetUrl, devServerUrl, rendererFileUrl)) {
       event.preventDefault();
     }
   });
@@ -247,16 +252,68 @@ async function bootstrap(): Promise<void> {
     callback(false);
   });
 
+  // Enforce dynamic Content-Security-Policy (dev origins only in dev; exact Supabase origin for chat image previews)
+  const devServerOrigin = process.env.VITE_DEV_SERVER_URL ? (() => {
+    try {
+      const u = new URL(process.env.VITE_DEV_SERVER_URL);
+      return `${u.origin} ws://${u.host}`;
+    } catch {
+      return '';
+    }
+  })() : '';
+  const supabaseOrigin = (() => {
+    try {
+      const cfg = supabaseDesktopConfig();
+      return cfg.enabled && cfg.url ? new URL(cfg.url).origin : '';
+    } catch {
+      return '';
+    }
+  })();
+  const cspHeader = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    `img-src 'self' data: blob:${supabaseOrigin ? ` ${supabaseOrigin}` : ''}`,
+    "font-src 'self' data:",
+    `connect-src 'self'${devServerOrigin ? ` ${devServerOrigin}` : ''}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.resourceType === 'mainFrame') {
+      const headers = { ...(details.responseHeaders ?? {}) };
+      delete headers['content-security-policy'];
+      delete headers['Content-Security-Policy'];
+      headers['Content-Security-Policy'] = [cspHeader];
+      callback({ responseHeaders: headers });
+      return;
+    }
+    callback({ responseHeaders: details.responseHeaders });
+  });
+
+  const requireMainFrame = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean =>
+    Boolean(event.senderFrame && event.senderFrame === mainWindow?.webContents.mainFrame);
+  const assertMainFrame = (event: Electron.IpcMainInvokeEvent): void => {
+    if (!requireMainFrame(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+  };
+
   if (supabaseDesktopConfig().enabled) {
     const userDataDir = app.getPath('userData');
     const assetsDir = resolveAssetsDir();
     const cryptoService = new CryptoService(userDataDir, safeStorage);
     const settingsStore = await createSettingsStore(userDataDir);
-    ipcMain.handle('supabase:startup-get', () => ({
-      enabled: settingsStore.getLocalPreferences().auto_start,
-      supported: app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin'),
-    }));
-    ipcMain.handle('supabase:startup-set', async (_event, enabled: unknown) => {
+    ipcMain.handle('supabase:startup-get', (event) => {
+      assertMainFrame(event);
+      return {
+        enabled: settingsStore.getLocalPreferences().auto_start,
+        supported: app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin'),
+      };
+    });
+    ipcMain.handle('supabase:startup-set', async (event, enabled: unknown) => {
+      assertMainFrame(event);
       if (typeof enabled !== 'boolean' || !app.isPackaged ||
           (process.platform !== 'win32' && process.platform !== 'darwin')) {
         throw new Error('Startup setting unavailable.');
@@ -287,8 +344,12 @@ async function bootstrap(): Promise<void> {
     supabaseMonitorRef = monitor;
     // Offline or invalid credentials should still allow a fresh login.
     await monitor.restoreSession().catch(() => undefined);
-    ipcMain.handle('supabase:state', () => monitor.state());
-    ipcMain.handle('supabase:login', (_event, email: unknown, password: unknown) => {
+    ipcMain.handle('supabase:state', (event) => {
+      assertMainFrame(event);
+      return monitor.state();
+    });
+    ipcMain.handle('supabase:login', (event, email: unknown, password: unknown) => {
+      assertMainFrame(event);
       if (typeof email !== 'string' || email.length > 254 || typeof password !== 'string' || password.length > 128)
         throw new Error('Invalid credentials.');
       return monitor.login(email, password);
@@ -304,6 +365,7 @@ async function bootstrap(): Promise<void> {
     let choosingScreen = false;
     let chatCallActive = false;
     let activeChatCallId: string | null = null;
+    const verifiedChatCallIds = new Set<string>();
     let choosingChatCallScreen = false;
     let screenLocked = false;
     let sleeping = false;
@@ -482,7 +544,40 @@ async function bootstrap(): Promise<void> {
         callback({});
         return;
       }
-      // Branch 1: Admin Live Screen Monitoring approval
+      // Prioritize Active Chat Call screen share so a pending live-screen request cannot hijack an active call share
+      if (chatCallActive && !choosingChatCallScreen) {
+        const expectedCallId = activeChatCallId;
+        choosingChatCallScreen = true;
+        void (async () => {
+          try {
+            const displays = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+            if (!displays.length || win.isDestroyed() || !chatCallActive || activeChatCallId !== expectedCallId) {
+              return callback({});
+            }
+            const cancel = displays.length;
+            const { response } = await dialog.showMessageBox(win, {
+              title: 'Share screen in call',
+              message: 'Choose a display to share in your team call.',
+              detail: 'Participants in this call will see everything on the selected display until you stop sharing.',
+              buttons: [...displays.map(source => `Share ${source.name}`), 'Cancel'],
+              defaultId: cancel,
+              cancelId: cancel,
+            });
+            const display = displays[response];
+            if (!display || win.isDestroyed() || !chatCallActive || activeChatCallId !== expectedCallId) {
+              return callback({});
+            }
+            win.webContents.setBackgroundThrottling(false);
+            callback({ video: display });
+          } catch {
+            callback({});
+          } finally {
+            choosingChatCallScreen = false;
+          }
+        })();
+        return;
+      }
+      // Admin Live Screen Monitoring approval
       if (!request.audioRequested && canSelectScreen() && !choosingScreen && !sharingScreen) {
         const generation = captureGeneration;
         const pending = screenRequest;
@@ -518,75 +613,69 @@ async function bootstrap(): Promise<void> {
         })();
         return;
       }
-      // Branch 2: Active Chat Call screen share
-      if (chatCallActive && !choosingChatCallScreen) {
-        const expectedCallId = activeChatCallId;
-        choosingChatCallScreen = true;
-        void (async () => {
-          try {
-            const displays = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-            if (!displays.length || win.isDestroyed() || !chatCallActive || activeChatCallId !== expectedCallId) {
-              return callback({});
-            }
-            const cancel = displays.length;
-            const { response } = await dialog.showMessageBox(win, {
-              title: 'Share screen in call',
-              message: 'Choose a display to share in your team call.',
-              detail: 'Participants in this call will see everything on the selected display until you stop sharing.',
-              buttons: [...displays.map(source => `Share ${source.name}`), 'Cancel'],
-              defaultId: cancel,
-              cancelId: cancel,
-            });
-            const display = displays[response];
-            if (!display || win.isDestroyed() || !chatCallActive || activeChatCallId !== expectedCallId) {
-              return callback({});
-            }
-            win.webContents.setBackgroundThrottling(false);
-            callback({ video: display });
-          } catch {
-            callback({});
-          } finally {
-            choosingChatCallScreen = false;
-          }
-        })();
-        return;
-      }
       callback({});
     });
-    ipcMain.handle('supabase:logout', async () => {
+    ipcMain.handle('supabase:logout', async (event) => {
+      assertMainFrame(event);
+      const next = await monitor.logout();
       stopLiveScreen();
       chatCallActive = false;
       activeChatCallId = null;
-      const next = await monitor.logout();
+      verifiedChatCallIds.clear();
       idleNotifier.dismiss();
       return next;
     });
-    ipcMain.handle('supabase:browser-policy-apply', () => monitor.applyBrowserPolicyAsAdmin());
-    ipcMain.handle('supabase:screen-permission', async () => {
+    ipcMain.handle('supabase:browser-policy-apply', (event) => {
+      assertMainFrame(event);
+      return monitor.applyBrowserPolicyAsAdmin();
+    });
+    ipcMain.handle('supabase:screen-permission', async (event) => {
+      assertMainFrame(event);
       if (process.platform !== 'darwin') return;
       await capture.requestMacScreenPermission();
       if (capture.getMacScreenPermissionStatus() !== 'granted') {
         await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
       }
     });
-    ipcMain.handle('supabase:control', async (_event, action: unknown, consent: unknown, reason: unknown) => {
+    ipcMain.handle('supabase:control', async (event, action: unknown, consent: unknown, reason: unknown) => {
+      assertMainFrame(event);
       if (action !== 'start' && action !== 'pause' && action !== 'resume' && action !== 'stop')
         throw new Error('Invalid action.');
-      if (action === 'stop' || action === 'pause') stopLiveScreen();
+      // Only tear down active live screen / idle notice AFTER monitor.control succeeds (never on validation error)
       const next = await monitor.control(action, consent === true, reason);
-      if (action === 'stop' || action === 'pause') idleNotifier.dismiss();
+      if (action === 'stop' || action === 'pause') {
+        stopLiveScreen();
+        idleNotifier.dismiss();
+      }
       return next;
     });
-    ipcMain.handle('supabase:chat', (_event, operation: unknown, payload: unknown) => {
+    ipcMain.handle('supabase:chat', async (event, operation: unknown, payload: unknown) => {
+      assertMainFrame(event);
       if (typeof operation !== 'string' || !operation.trim()) {
         throw new Error('Invalid chat operation.');
       }
+      const op = operation.trim();
       const data = payload && typeof payload === 'object' && !Array.isArray(payload)
         ? (payload as Record<string, unknown>)
         : {};
-      return monitor.chat(operation.trim(), data);
+      const res = await monitor.chat(op, data);
+      if (op === 'call_start' || op === 'call_join') {
+        const callObj = (res as { call?: { id?: unknown; status?: unknown } })?.call;
+        if (callObj && typeof callObj.id === 'string' && (callObj.status === 'ringing' || callObj.status === 'active')) {
+          verifiedChatCallIds.add(callObj.id);
+        }
+      } else if (op === 'call_leave' || op === 'call_end') {
+        const cid = typeof data.callId === 'string' ? data.callId.trim() : '';
+        if (cid) verifiedChatCallIds.delete(cid);
+        if (cid && activeChatCallId === cid) {
+          chatCallActive = false;
+          activeChatCallId = null;
+        }
+      }
+      return res;
     });
-    ipcMain.handle('supabase:chat-notify', (_event, payload: unknown) => {
+    ipcMain.handle('supabase:chat-notify', (event, payload: unknown) => {
+      assertMainFrame(event);
       if (!payload || typeof payload !== 'object') return false;
       const p = payload as {
         title?: string;
@@ -622,12 +711,14 @@ async function bootstrap(): Promise<void> {
         },
       );
     });
-    ipcMain.handle('supabase:chat-unread', (_event, count: unknown) => {
+    ipcMain.handle('supabase:chat-unread', (event, count: unknown) => {
+      assertMainFrame(event);
       const n = typeof count === 'number' && Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
       updateAppUnreadBadge(n, mainWindow);
       trayManagerRef?.setUnreadChatCount(n);
     });
-    ipcMain.handle('supabase:chat-resize', (_event, mode: unknown) => {
+    ipcMain.handle('supabase:chat-resize', (event, mode: unknown) => {
+      assertMainFrame(event);
       if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
       const display = screen.getDisplayMatching(mainWindow.getBounds());
       const work = display.workArea;
@@ -641,11 +732,17 @@ async function bootstrap(): Promise<void> {
     });
     ipcMain.handle('supabase:chat-call-state', (event, active: unknown, callId: unknown) => {
       if (!isMainFrame(event)) return;
-      chatCallActive = active === true;
-      activeChatCallId = chatCallActive && typeof callId === 'string' && callId.trim() ? callId.trim() : null;
-      if (chatCallActive) {
-        mainWindow?.webContents.setBackgroundThrottling(false);
+      if (active !== true) {
+        chatCallActive = false;
+        activeChatCallId = null;
+        return;
       }
+      const id = typeof callId === 'string' && callId.trim() ? callId.trim() : null;
+      // Only unlock media/display permissions for a server-verified active call ID
+      if (!id || !verifiedChatCallIds.has(id)) return;
+      chatCallActive = true;
+      activeChatCallId = id;
+      mainWindow?.webContents.setBackgroundThrottling(false);
     });
     ipcMain.handle('supabase:chat-media-permission', async (event, kind: unknown) => {
       if (!isMainFrame(event) || (kind !== 'microphone' && kind !== 'camera')) {
@@ -662,7 +759,8 @@ async function bootstrap(): Promise<void> {
       }
       return { granted: false, status };
     });
-    ipcMain.handle('supabase:chat-download', async (_event, attachmentId: unknown, suggestedFileName: unknown) => {
+    ipcMain.handle('supabase:chat-download', async (event, attachmentId: unknown, suggestedFileName: unknown) => {
+      assertMainFrame(event);
       if (typeof attachmentId !== 'string' || !attachmentId.trim()) {
         throw new Error('Invalid attachment ID.');
       }
@@ -670,17 +768,42 @@ async function bootstrap(): Promise<void> {
         attachmentId: attachmentId.trim(),
       });
       if (!res?.signedUrl) throw new Error('Download link unavailable.');
+      const cfg = supabaseDesktopConfig();
+      if (!isAllowedSupabaseStorageUrl(res.signedUrl, cfg.url)) {
+        throw new Error('Blocked download URL outside configured storage origin.');
+      }
       const defaultName = typeof suggestedFileName === 'string' && suggestedFileName.trim()
         ? path.basename(suggestedFileName.trim())
         : path.basename(res.fileName || 'attachment');
-      const saveTarget = await dialog.showSaveDialog(mainWindow ?? undefined as unknown as BrowserWindow, {
-        defaultPath: path.join(app.getPath('downloads'), defaultName),
-      });
+      const saveOptions = { defaultPath: path.join(app.getPath('downloads'), defaultName) };
+      const saveTarget = mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showSaveDialog(mainWindow, saveOptions)
+        : await dialog.showSaveDialog(saveOptions);
       if (saveTarget.canceled || !saveTarget.filePath) return { saved: false };
-      const fileRes = await fetch(res.signedUrl, { signal: AbortSignal.timeout(60000) });
-      if (!fileRes.ok) throw new Error('Failed to download attachment.');
-      const buf = Buffer.from(await fileRes.arrayBuffer());
-      await fs.writeFile(saveTarget.filePath, buf);
+      const fileRes = await fetch(res.signedUrl, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!fileRes.ok || !fileRes.body) throw new Error('Failed to download attachment.');
+      const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+      const declaredLength = Number(fileRes.headers.get('content-length') || 0);
+      if (declaredLength > MAX_DOWNLOAD_BYTES) {
+        throw new Error('Attachment exceeds maximum allowed download size.');
+      }
+      let written = 0;
+      const nodeStream = Readable.fromWeb(fileRes.body as unknown as import('node:stream/web').ReadableStream);
+      nodeStream.on('data', (chunk: Buffer) => {
+        written += chunk.length;
+        if (written > MAX_DOWNLOAD_BYTES) {
+          nodeStream.destroy(new Error('Attachment exceeds maximum allowed download size.'));
+        }
+      });
+      try {
+        await pipeline(nodeStream, createWriteStream(saveTarget.filePath));
+      } catch (err) {
+        await fs.unlink(saveTarget.filePath).catch(() => undefined);
+        throw err;
+      }
       return { saved: true, path: saveTarget.filePath };
     });
     try {
@@ -718,9 +841,18 @@ async function bootstrap(): Promise<void> {
       message: 'Updater unavailable in this session.',
       canCheck: false,
     };
-    ipcMain.handle('supabase:update-state', () => appUpdater?.getState() ?? fallbackUpdateState);
-    ipcMain.handle('supabase:update-check', () => appUpdater?.checkForUpdates() ?? fallbackUpdateState);
-    ipcMain.handle('supabase:update-apply', () => appUpdater?.applyUpdate() ?? fallbackUpdateState);
+    ipcMain.handle('supabase:update-state', (event) => {
+      assertMainFrame(event);
+      return appUpdater?.getState() ?? fallbackUpdateState;
+    });
+    ipcMain.handle('supabase:update-check', (event) => {
+      assertMainFrame(event);
+      return appUpdater?.checkForUpdates() ?? fallbackUpdateState;
+    });
+    ipcMain.handle('supabase:update-apply', (event) => {
+      assertMainFrame(event);
+      return appUpdater?.applyUpdate() ?? fallbackUpdateState;
+    });
     createWindow = () => {
       const win = createMainWindow(assetsDir, settingsStore, true);
       win.webContents.on('render-process-gone', clearLiveScreen);
@@ -867,7 +999,7 @@ async function bootstrap(): Promise<void> {
   });
   monitoringEngineRef = monitoringEngine;
 
-  // Wire IPC handlers cleanly
+  // Wire IPC handlers cleanly with main-frame sender guard
   registerIpcHandlers({
     appConfig,
     auth: authService,
@@ -876,6 +1008,7 @@ async function bootstrap(): Promise<void> {
     captureService,
     adminService,
     driveClient,
+    getMainWindow: () => mainWindow,
   });
 
   createWindow = () => createMainWindow(assetsDir, settingsStore);

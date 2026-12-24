@@ -5,6 +5,7 @@ import {
   type ChatCall,
   type ChatCallIceServer,
   type ChatCallPollResponse,
+  type ChatCallSignal,
   type ChatCallStartResponse,
   type ChatCallType,
 } from '@shared/chatCalls';
@@ -19,6 +20,20 @@ import {
 function startRingtoneLoop(kind: 'incoming' | 'outgoing'): () => void {
   let stopped = false;
   let timer: number | null = null;
+  let activeCtx: AudioContext | null = null;
+  let closeTimer: number | null = null;
+
+  const closeCurrentCtx = () => {
+    if (closeTimer !== null) {
+      window.clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    if (activeCtx) {
+      const ctx = activeCtx;
+      activeCtx = null;
+      void ctx.close().catch(() => undefined);
+    }
+  };
 
   const playBurst = () => {
     if (stopped || typeof window === 'undefined') return;
@@ -27,7 +42,9 @@ function startRingtoneLoop(kind: 'incoming' | 'outgoing'): () => void {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
+      closeCurrentCtx();
       const ctx = new AudioCtx();
+      activeCtx = ctx;
       const now = ctx.currentTime;
 
       const tones =
@@ -54,7 +71,9 @@ function startRingtoneLoop(kind: 'incoming' | 'outgoing'): () => void {
         osc.stop(now + t.start + t.dur + 0.02);
       }
 
-      window.setTimeout(() => {
+      closeTimer = window.setTimeout(() => {
+        closeTimer = null;
+        if (activeCtx === ctx) activeCtx = null;
         void ctx.close().catch(() => undefined);
       }, 1200);
     } catch {
@@ -71,6 +90,7 @@ function startRingtoneLoop(kind: 'incoming' | 'outgoing'): () => void {
       window.clearInterval(timer);
       timer = null;
     }
+    closeCurrentCtx();
   };
 }
 
@@ -117,12 +137,19 @@ export function useChatCalls(params: {
   const transportRef = useRef<CallMediaTransport | null>(null);
   const activeCallRef = useRef<ChatCall | null>(null);
   activeCallRef.current = activeCall;
+  const remotePeersRef = useRef<Record<string, RemotePeerMedia>>({});
+  remotePeersRef.current = remotePeers;
+  const onCallEndedRefreshChatRef = useRef(onCallEndedRefreshChat);
+  onCallEndedRefreshChatRef.current = onCallEndedRefreshChat;
+  const pendingSignalsRef = useRef<{ callId: string; signals: ChatCallSignal[] }>({
+    callId: '',
+    signals: [],
+  });
   const audioStreamRef = useRef<MediaStream | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const notifiedCallIdsRef = useRef<Set<string>>(new Set());
   const dismissedIncomingRef = useRef<Set<string>>(new Set());
-  const pollingRef = useRef(false);
   const callStartTsRef = useRef<number>(0);
 
   // Sync bootstrap call discovery into local state
@@ -166,6 +193,9 @@ export function useChatCalls(params: {
 
   const cleanupMediaAndTransport = useCallback(
     async (refreshConvId?: string) => {
+      activeCallRef.current = null;
+      pendingSignalsRef.current = { callId: '', signals: [] };
+      remotePeersRef.current = {};
       transportRef.current?.destroy();
       transportRef.current = null;
 
@@ -188,11 +218,13 @@ export function useChatCalls(params: {
 
       await bridge.chatSetCallState(false, null).catch(() => undefined);
       if (refreshConvId) {
-        onCallEndedRefreshChat?.(refreshConvId);
+        onCallEndedRefreshChatRef.current?.(refreshConvId);
       }
     },
-    [bridge, onCallEndedRefreshChat],
+    [bridge],
   );
+  const cleanupMediaAndTransportRef = useRef(cleanupMediaAndTransport);
+  cleanupMediaAndTransportRef.current = cleanupMediaAndTransport;
 
   const pushLocalMediaToTransport = useCallback(async () => {
     const transport = transportRef.current;
@@ -265,7 +297,7 @@ export function useChatCalls(params: {
 
   const initTransportForCall = useCallback(
     async (call: ChatCall, iceServers: ChatCallIceServer[]) => {
-      if (!normalizedMe) return;
+      if (!normalizedMe || activeCallRef.current?.id !== call.id) return;
       transportRef.current?.destroy();
       const callId = call.id;
       const transport = new WebRtcMeshTransport({
@@ -280,15 +312,31 @@ export function useChatCalls(params: {
           });
         },
         onPeersChanged: (peers) => {
+          remotePeersRef.current = peers;
           setRemotePeers(peers);
         },
       });
       transportRef.current = transport;
       await pushLocalMediaToTransport();
-      const joinedEmails = call.participants
+      if (activeCallRef.current?.id !== callId || transportRef.current !== transport) {
+        transport.destroy();
+        return;
+      }
+
+      const latestCall = activeCallRef.current?.id === callId ? activeCallRef.current : call;
+      const joinedEmails = latestCall.participants
         .filter((p) => p.status === 'joined')
         .map((p) => p.employee_email);
       transport.syncPeers(joinedEmails);
+
+      // Flush any WebRTC signals polled before media acquisition & transport init finished
+      if (pendingSignalsRef.current.callId === callId && pendingSignalsRef.current.signals.length > 0) {
+        const queued = pendingSignalsRef.current.signals.splice(0, pendingSignalsRef.current.signals.length);
+        for (const sig of queued) {
+          if (activeCallRef.current?.id !== callId || transportRef.current !== transport) break;
+          await transport.handleSignal(sig);
+        }
+      }
     },
     [bridge, normalizedMe, pushLocalMediaToTransport],
   );
@@ -300,12 +348,14 @@ export function useChatCalls(params: {
     ) => {
       const { call, iceServers, videoCapReached } = res;
       callStartTsRef.current = Date.now();
+      pendingSignalsRef.current = { callId: call.id, signals: [] };
       setCallError('');
       setCallNotice('');
       setMinimized(false);
 
       // Enable Electron media permission strictly for this active call
       await bridge.chatSetCallState(true, call.id);
+      activeCallRef.current = call;
       setActiveCall(call);
 
       const peerCount = Math.max(2, call.participants.filter((p) => p.status === 'joined').length);
@@ -316,6 +366,16 @@ export function useChatCalls(params: {
         audioDeviceId: selectedAudioDeviceId || undefined,
         videoDeviceId: selectedVideoDeviceId || undefined,
       });
+
+      // If the user hung up or the call ended while waiting on media devices/permissions, release tracks cleanly
+      if (activeCallRef.current?.id !== call.id) {
+        stopStream(audioStreamRef.current);
+        stopStream(cameraStreamRef.current);
+        audioStreamRef.current = null;
+        cameraStreamRef.current = null;
+        setLocalCameraStream(null);
+        return;
+      }
 
       if (videoCapReached) {
         setCallNotice(
@@ -335,6 +395,7 @@ export function useChatCalls(params: {
       }
 
       await initTransportForCall(call, iceServers);
+      if (activeCallRef.current?.id !== call.id) return;
       if (acquired.hasVideo || call.call_type === 'video' || call.mode === 'group') {
         onExpandForCall?.();
       }
@@ -412,7 +473,7 @@ export function useChatCalls(params: {
     const current = activeCallRef.current;
     if (!current) return;
     const convId = current.conversation_id;
-    await cleanupMediaAndTransport(convId);
+    await cleanupMediaAndTransport(undefined);
     try {
       await bridge.chat('call_leave', { callId: current.id });
     } catch {
@@ -425,7 +486,7 @@ export function useChatCalls(params: {
     const current = activeCallRef.current;
     if (!current) return;
     const convId = current.conversation_id;
-    await cleanupMediaAndTransport(convId);
+    await cleanupMediaAndTransport(undefined);
     try {
       await bridge.chat('call_end', { callId: current.id });
     } catch {
@@ -443,8 +504,8 @@ export function useChatCalls(params: {
     if (!nextMuted && !audioStreamRef.current) {
       // Try acquiring microphone now if user joined listen-only
       const perm = await bridge.chatRequestMediaAccess('microphone').catch(() => ({ granted: true, status: 'granted' }));
-      if (!perm.granted) {
-        setCallNotice('Microphone permission is required to unmute.');
+      if (!perm.granted || activeCallRef.current?.id !== current.id) {
+        if (!perm.granted) setCallNotice('Microphone permission is required to unmute.');
         return;
       }
       try {
@@ -454,6 +515,10 @@ export function useChatCalls(params: {
             : { echoCancellation: true, noiseSuppression: true },
           video: false,
         });
+        if (activeCallRef.current?.id !== current.id) {
+          stopStream(stream);
+          return;
+        }
         audioStreamRef.current = stream;
         await pushLocalMediaToTransport();
       } catch {
@@ -515,6 +580,10 @@ export function useChatCalls(params: {
         audio: false,
         video: getAdaptiveVideoConstraints(peerCount, selectedVideoDeviceId || undefined),
       });
+      if (activeCallRef.current?.id !== current.id) {
+        stopStream(stream);
+        return;
+      }
       cameraStreamRef.current = stream;
       setLocalCameraStream(stream);
       setVideoEnabled(true);
@@ -557,6 +626,10 @@ export function useChatCalls(params: {
         },
         audio: false,
       });
+      if (activeCallRef.current?.id !== current.id) {
+        stopStream(stream);
+        return;
+      }
       const track = stream.getVideoTracks()[0];
       if (!track) {
         stopStream(stream);
@@ -633,11 +706,12 @@ export function useChatCalls(params: {
     if (!activeCall?.id || !normalizedMe) return;
     const callId = activeCall.id;
     let disposed = false;
+    let inFlight = false;
     let timer: number | null = null;
 
     const pollOnce = async () => {
-      if (disposed || pollingRef.current) return;
-      pollingRef.current = true;
+      if (disposed || inFlight) return;
+      inFlight = true;
       try {
         const res = await bridge.chat<ChatCallPollResponse>('call_poll', { callId });
         if (disposed || activeCallRef.current?.id !== callId) return;
@@ -651,40 +725,52 @@ export function useChatCalls(params: {
                 ? 'No answer.'
                 : 'Call ended.';
           setCallNotice(reasonMsg);
-          await cleanupMediaAndTransport(activeCallRef.current?.conversation_id);
+          await cleanupMediaAndTransportRef.current(activeCallRef.current?.conversation_id);
           return;
         }
 
+        activeCallRef.current = res.call;
         setActiveCall(res.call);
         const joinedEmails = res.call.participants
           .filter((p) => p.status === 'joined')
           .map((p) => p.employee_email);
         transportRef.current?.syncPeers(joinedEmails);
 
-        if (Array.isArray(res.signals) && res.signals.length > 0 && transportRef.current) {
-          for (const sig of res.signals) {
-            await transportRef.current.handleSignal(sig);
+        if (Array.isArray(res.signals) && res.signals.length > 0) {
+          if (transportRef.current) {
+            for (const sig of res.signals) {
+              if (disposed || activeCallRef.current?.id !== callId || !transportRef.current) break;
+              await transportRef.current.handleSignal(sig);
+            }
+          } else {
+            if (pendingSignalsRef.current.callId !== callId) {
+              pendingSignalsRef.current = { callId, signals: [] };
+            }
+            pendingSignalsRef.current.signals.push(...res.signals);
           }
         }
       } catch {
         // Transient network hiccup; next poll retries
       } finally {
-        pollingRef.current = false;
+        inFlight = false;
         if (!disposed && activeCallRef.current?.id === callId) {
+          const peers = Object.values(remotePeersRef.current);
+          const hasUnconnectedPeer = peers.some((p) => p.connectionState !== 'connected');
           const fastPhase =
             activeCallRef.current?.status === 'ringing' ||
-            Date.now() - callStartTsRef.current < 20_000;
-          timer = window.setTimeout(() => void pollOnce(), fastPhase ? 1200 : 2500);
+            hasUnconnectedPeer ||
+            Date.now() - callStartTsRef.current < 25_000;
+          timer = window.setTimeout(() => void pollOnce(), fastPhase ? 1000 : 2500);
         }
       }
     };
 
-    timer = window.setTimeout(() => void pollOnce(), 800);
+    timer = window.setTimeout(() => void pollOnce(), 300);
     return () => {
       disposed = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [activeCall?.id, bridge, cleanupMediaAndTransport, normalizedMe]);
+  }, [activeCall?.id, bridge, normalizedMe]);
 
   // Call duration timer
   useEffect(() => {
@@ -702,23 +788,33 @@ export function useChatCalls(params: {
   }, [activeCall?.id, activeCall?.status, activeCall?.connected_at]);
 
   // Incoming & outgoing ringtone + native desktop notification
+  const incomingCallId = incomingCall?.id ?? null;
+  const incomingCallMode = incomingCall?.mode ?? null;
+  const incomingCallType = incomingCall?.call_type ?? null;
+  const incomingCaller = incomingCall ? incomingCall.initiated_by_name || incomingCall.initiated_by : null;
+  const incomingConvId = incomingCall?.conversation_id ?? null;
+  const incomingConvName = incomingCall?.conversation_name ?? null;
+  const activeCallId = activeCall?.id ?? null;
+  const activeCallStatus = activeCall?.status ?? null;
+  const activeCallMode = activeCall?.mode ?? null;
+  const activeCallInitiator = activeCall?.initiated_by ?? null;
+
   useEffect(() => {
-    if (incomingCall) {
+    if (incomingCallId && incomingConvId) {
       const canChime = !notificationPrefs.dnd_enabled && notificationPrefs.sound_enabled;
       const stopTone = canChime ? startRingtoneLoop('incoming') : undefined;
 
-      if (!notifiedCallIdsRef.current.has(incomingCall.id)) {
-        notifiedCallIdsRef.current.add(incomingCall.id);
-        const caller = incomingCall.initiated_by_name || incomingCall.initiated_by;
+      if (!notifiedCallIdsRef.current.has(incomingCallId)) {
+        notifiedCallIdsRef.current.add(incomingCallId);
         const label =
-          incomingCall.mode === 'group'
-            ? `Incoming group ${incomingCall.call_type} call`
-            : `Incoming ${incomingCall.call_type} call`;
+          incomingCallMode === 'group'
+            ? `Incoming group ${incomingCallType} call`
+            : `Incoming ${incomingCallType} call`;
         void bridge
           .chatNotify({
             title: label,
-            body: `${caller}${incomingCall.conversation_name ? ` in ${incomingCall.conversation_name}` : ''}`,
-            conversationId: incomingCall.conversation_id,
+            body: `${incomingCaller ?? ''}${incomingConvName ? ` in ${incomingConvName}` : ''}`,
+            conversationId: incomingConvId,
             silent: !canChime,
             showPreviews: notificationPrefs.show_previews,
             flashTaskbar: true,
@@ -733,11 +829,11 @@ export function useChatCalls(params: {
 
     // Subtle ringback tone while waiting for direct callee to pick up
     if (
-      activeCall &&
-      activeCall.status === 'ringing' &&
-      activeCall.mode === 'direct' &&
+      activeCallId &&
+      activeCallStatus === 'ringing' &&
+      activeCallMode === 'direct' &&
       normalizedMe &&
-      activeCall.initiated_by === normalizedMe &&
+      activeCallInitiator === normalizedMe &&
       notificationPrefs.sound_enabled
     ) {
       return startRingtoneLoop('outgoing');
@@ -745,9 +841,17 @@ export function useChatCalls(params: {
 
     return undefined;
   }, [
-    activeCall,
+    activeCallId,
+    activeCallInitiator,
+    activeCallMode,
+    activeCallStatus,
     bridge,
-    incomingCall,
+    incomingCallId,
+    incomingCallMode,
+    incomingCallType,
+    incomingCaller,
+    incomingConvId,
+    incomingConvName,
     normalizedMe,
     notificationPrefs.dnd_enabled,
     notificationPrefs.show_previews,

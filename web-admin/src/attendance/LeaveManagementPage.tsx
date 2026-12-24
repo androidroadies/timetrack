@@ -68,8 +68,8 @@ export function LeaveManagementPage({ token, organizationId, employees, initialT
       ]);
       setLeaveTypes(ltRes.leaveTypes);
       setRequests(lrRes.requests);
-      if (!ltId && ltRes.leaveTypes[0]) setLtId(ltRes.leaveTypes[0].id);
-      if (!empId && employeeUsers[0]) setEmpId(employeeUsers[0].user_id);
+      setLtId((cur) => (ltRes.leaveTypes.some((lt) => lt.id === cur) ? cur : (ltRes.leaveTypes[0]?.id ?? '')));
+      setEmpId((cur) => (employeeUsers.some((u) => u.user_id === cur) ? cur : (employeeUsers[0]?.user_id ?? '')));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load leave data');
     } finally {

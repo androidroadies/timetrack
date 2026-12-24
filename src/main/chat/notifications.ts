@@ -92,9 +92,22 @@ export function showDesktopChatNotification(
     });
 
     activeNotifications.add(notification);
+    if (activeNotifications.size > 25) {
+      const oldest = activeNotifications.values().next().value;
+      if (oldest) activeNotifications.delete(oldest);
+    }
+    const safetyTimer = setTimeout(() => {
+      activeNotifications.delete(notification);
+    }, 5 * 60_000);
+    safetyTimer.unref?.();
+
+    const release = () => {
+      clearTimeout(safetyTimer);
+      activeNotifications.delete(notification);
+    };
 
     notification.on('click', () => {
-      activeNotifications.delete(notification);
+      release();
       const focusedWin = options?.onClick?.(payload.conversationId) ?? BrowserWindow.getAllWindows()[0];
       if (focusedWin && !focusedWin.isDestroyed()) {
         if (focusedWin.isMinimized()) focusedWin.restore();
@@ -105,11 +118,11 @@ export function showDesktopChatNotification(
     });
 
     notification.on('close', () => {
-      activeNotifications.delete(notification);
+      release();
     });
 
     notification.on('failed', (_event, error) => {
-      activeNotifications.delete(notification);
+      release();
       console.warn('Desktop chat notification failed:', error);
       options?.onFailed?.(title, displayBody, payload.conversationId);
     });

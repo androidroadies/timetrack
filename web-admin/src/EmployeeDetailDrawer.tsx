@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { Activity as ActivityIcon, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
 import type { Activity, ApplicationLog, Device, GalleryResponse, TeamSummary, User } from './api';
 import { AdminLiveScreen } from './AdminLiveScreen';
-import { Badge, EmptyState, LoadingState } from './components';
+import { Badge, EmptyState, LoadingState, Modal } from './components';
 import { formatDurationSeconds, formatTime12h, getInitials, getZonedHourAndMinutes } from './formatters';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
 
@@ -14,6 +14,8 @@ type Props = {
   devices: Device[];
   activities: Activity[];
   teams?: TeamSummary[];
+  canLiveScreen?: boolean;
+  canUnassignTeam?: boolean;
   onAssignTeam?: (userId: string, nextTeamId: string) => Promise<void>;
   loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
   liveScreenCall: <T>(action: string, payload?: Record<string, unknown>) => Promise<T>;
@@ -212,6 +214,8 @@ export function EmployeeDetailDrawer({
   devices,
   activities,
   teams = [],
+  canLiveScreen = true,
+  canUnassignTeam = true,
   onAssignTeam,
   loadGallery,
   liveScreenCall,
@@ -361,7 +365,17 @@ export function EmployeeDetailDrawer({
       ) {
         blocks.push({ hour: h, level: 'break', shotCount, firstShotIdx });
       } else {
-        const pct = stats.activityPct;
+        // Compute per-hour active vs idle ratio from segments overlapping hour h
+        let activeWeight = 0;
+        let idleWeight = 0;
+        for (const seg of matchingSegs) {
+          const weight = Math.max(60, seg.duration_seconds ?? 60);
+          const t = seg.type.toLowerCase();
+          if (t === 'monitoring' || t === 'active' || t === 'monitored') activeWeight += weight;
+          else if (t === 'idle') idleWeight += weight;
+        }
+        const hourTotal = activeWeight + idleWeight;
+        const pct = hourTotal > 0 ? (activeWeight / hourTotal) * 100 : stats.activityPct;
         const level =
           pct >= 75 ? 'high' : pct >= 50 ? 'mid' : pct >= 25 ? 'low' : 'minimal';
         blocks.push({ hour: h, level, shotCount, firstShotIdx });
@@ -443,7 +457,7 @@ export function EmployeeDetailDrawer({
                       void onAssignTeam(user.user_id, e.target.value).finally(() => setUpdatingTeam(false));
                     }}
                   >
-                    <option value="unassigned">Unassigned</option>
+                    {(canUnassignTeam || !user.team_id) && <option value="unassigned">Unassigned</option>}
                     {teams.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.parent_team_name ? `${t.parent_team_name} / ${t.name}` : t.name}
@@ -471,7 +485,7 @@ export function EmployeeDetailDrawer({
 
         {/* Scrollable body */}
         <div className="emp-drawer-body">
-          {user.role === 'employee' && user.status === 'active' && (
+          {canLiveScreen && user.role === 'employee' && user.status === 'active' && (
             <AdminLiveScreen employeeId={userId} devices={userDevices} call={liveScreenCall} />
           )}
           {/* Hourly Break Down */}
@@ -670,50 +684,31 @@ export function EmployeeDetailDrawer({
         </div>
       </aside>
 
-      {/* Screenshot & Activity Detail Modal */}
+      {/* Screenshot & Activity Detail Modal (uses shared Modal for focus trap & Escape handling) */}
       {shotIndex !== null && selectedShot && (
-        <div
-          className="emp-shot-modal-backdrop"
-          onClick={(event) => {
-            event.stopPropagation();
-            setShotIndex(null);
-          }}
-        >
-          <div className="emp-shot-modal" role="dialog" aria-modal="true" aria-label="Screenshot details" onClick={(e) => e.stopPropagation()}>
-            <div className="emp-shot-modal-head">
-              <div className="emp-shot-modal-title">
-                <strong>{user.name}</strong>
-                <span>
-                  {date} {formatTime12h(selectedShot.captured_at, timezone)}
-                </span>
-              </div>
-              <div className="emp-shot-actions">
-                <span className="emp-shot-count" aria-live="polite">{shotIndex + 1} / {shots.length}</span>
-                {selectedShot.url && (
-                  <a
-                    href={selectedShot.url}
-                    download
-                    target="_blank"
-                    rel="noreferrer"
-                    className="emp-shot-dl"
-                    aria-label="Download screenshot"
-                    title="Download screenshot"
-                  >
-                    <Download size={15} />
-                  </a>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon btn-sm"
-                  onClick={() => setShotIndex(null)}
-                  aria-label="Close screenshot detail"
+        <Modal
+          open
+          size="lg"
+          title={user.name}
+          subtitle={`${date} ${formatTime12h(selectedShot.captured_at, timezone)} · ${shotIndex + 1} / ${shots.length}`}
+          onClose={() => setShotIndex(null)}
+          footer={
+            selectedShot.url ? (
+              <div className="flex items-center justify-end gap-[8px]">
+                <a
+                  href={selectedShot.url}
+                  download
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-secondary btn-sm"
                 >
-                  <X size={18} />
-                </button>
+                  <Download size={14} aria-hidden="true" /> Download screenshot
+                </a>
               </div>
-            </div>
-
-            <div className="emp-shot-modal-body">
+            ) : undefined
+          }
+        >
+          <div className="emp-shot-modal-body">
               <div className="emp-shot-modal-left">
                 <div className="emp-shot-stage">
                   <button
@@ -786,8 +781,7 @@ export function EmployeeDetailDrawer({
                 )}
               </section>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

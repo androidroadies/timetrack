@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FolderOpen, MessageSquare, MessagesSquare, PhoneCall, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
 import type { ChatOrgSettings } from '../../../src/shared/chat';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
@@ -129,7 +129,10 @@ export function AdminCommunicationPage({
     setError('');
   }, [section]);
 
+  const loadReqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -137,13 +140,15 @@ export function AdminCommunicationPage({
         operation: 'overview',
         ...(organizationId ? { organizationId } : {}),
       });
+      if (reqId !== loadReqRef.current) return;
       setData(res);
       setDraftSettings(res.settings);
       setAllowedTypesText((res.settings?.allowed_file_types ?? []).join(', '));
     } catch (err) {
+      if (reqId !== loadReqRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load communication data');
     } finally {
-      setLoading(false);
+      if (reqId === loadReqRef.current) setLoading(false);
     }
   }, [token, organizationId]);
 

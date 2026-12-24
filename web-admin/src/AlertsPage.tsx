@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Briefcase,
@@ -34,9 +34,12 @@ import {
   StatCard,
 } from './components';
 import { formatDurationSeconds, formatTimestampWithSeconds } from './formatters';
+import { useDebounce } from './hooks/useDebounce';
 
 interface AlertsPageProps {
   users: User[];
+  initialTeams?: TeamSummary[];
+  userRole?: string;
   today: string;
   timezone?: string;
   initialSubTab?: 'logs' | 'rules';
@@ -60,6 +63,8 @@ function AlertTypeIcon({ type }: { type: AlertRuleType }) {
 
 export function AlertsPage({
   users,
+  initialTeams,
+  userRole,
   today,
   timezone = 'Asia/Kolkata',
   initialSubTab = 'logs',
@@ -70,8 +75,14 @@ export function AlertsPage({
   const [subTab, setSubTab] = useState<'logs' | 'rules'>(initialSubTab);
 
   // Shared context data (teams + rules list for filters & rule editor)
-  const [teams, setTeams] = useState<TeamSummary[]>([]);
+  const [teams, setTeams] = useState<TeamSummary[]>(initialTeams ?? []);
   const [rulesList, setRulesList] = useState<AlertRule[]>([]);
+  const [updatingAlertId, setUpdatingAlertId] = useState<string | null>(null);
+  const alertsReqRef = useRef(0);
+
+  useEffect(() => {
+    if (initialTeams) setTeams(initialTeams);
+  }, [initialTeams]);
 
   // Alert Logs state
   const [alerts, setAlerts] = useState<AlertLogItem[]>([]);
@@ -95,6 +106,7 @@ export function AlertsPage({
   const [ruleFilter, setRuleFilter] = useState<string>('all');
   const [reviewFilter, setReviewFilter] = useState<'all' | 'open' | 'reviewed' | 'resolved'>('all');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [selectedAlert, setSelectedAlert] = useState<AlertLogItem | null>(null);
 
@@ -105,17 +117,20 @@ export function AlertsPage({
   const loadMetadata = useCallback(async () => {
     try {
       const [teamRes, ruleRes] = await Promise.all([
-        call<{ teams: TeamSummary[] }>('list_teams'),
-        call<{ rules: AlertRule[] }>('list_alert_rules', { paginate: false }),
+        initialTeams ? Promise.resolve({ teams: initialTeams }) : call<{ teams: TeamSummary[] }>('list_teams'),
+        subTab === 'logs'
+          ? call<{ rules: AlertRule[] }>('list_alert_rules', { paginate: false })
+          : Promise.resolve(null),
       ]);
-      setTeams(teamRes.teams ?? []);
-      setRulesList(ruleRes.rules ?? []);
+      if (!initialTeams) setTeams(teamRes.teams ?? []);
+      if (ruleRes) setRulesList(ruleRes.rules ?? []);
     } catch {
       // Non-fatal metadata load
     }
-  }, [call]);
+  }, [call, initialTeams, subTab]);
 
   const loadAlerts = useCallback(async () => {
+    const reqId = ++alertsReqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -127,8 +142,9 @@ export function AlertsPage({
         ruleType: typeFilter !== 'all' ? typeFilter : undefined,
         ruleId: ruleFilter !== 'all' ? ruleFilter : undefined,
         reviewStatus: reviewFilter !== 'all' ? reviewFilter : undefined,
-        search: search.trim() || undefined,
+        search: debouncedSearch.trim() || undefined,
       });
+      if (reqId !== alertsReqRef.current) return;
       setAlerts(res.alerts ?? []);
       setSummary(
         res.summary ?? {
@@ -140,11 +156,12 @@ export function AlertsPage({
         },
       );
     } catch (err) {
+      if (reqId !== alertsReqRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load alert logs');
     } finally {
-      setLoading(false);
+      if (reqId === alertsReqRef.current) setLoading(false);
     }
-  }, [call, startDate, endDate, userFilter, teamFilter, typeFilter, ruleFilter, reviewFilter, search]);
+  }, [call, startDate, endDate, userFilter, teamFilter, typeFilter, ruleFilter, reviewFilter, debouncedSearch]);
 
   useEffect(() => {
     void loadMetadata();
@@ -158,10 +175,15 @@ export function AlertsPage({
 
   useEffect(() => {
     if (subTab !== 'logs' || !autoRefresh) return;
-    const id = window.setInterval(() => {
-      void loadAlerts();
-    }, 30_000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      if (!document.hidden) void loadAlerts();
+    };
+    const id = window.setInterval(tick, 30_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [subTab, autoRefresh, loadAlerts]);
 
   const pagination = useTablePage(
@@ -173,10 +195,12 @@ export function AlertsPage({
     typeFilter,
     ruleFilter,
     reviewFilter,
-    search,
+    debouncedSearch,
   );
 
   async function quickUpdateReview(item: AlertLogItem, nextStatus: 'reviewed' | 'resolved') {
+    if (updatingAlertId === item.id) return;
+    setUpdatingAlertId(item.id);
     setError(null);
     setNotice(null);
     try {
@@ -190,6 +214,8 @@ export function AlertsPage({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update alert status');
+    } finally {
+      setUpdatingAlertId(null);
     }
   }
 
@@ -346,7 +372,7 @@ export function AlertsPage({
                     aria-label="Filter by team"
                   >
                     <option value="all">All Teams</option>
-                    <option value="unassigned">Unassigned</option>
+                    {userRole !== 'manager' && <option value="unassigned">Unassigned</option>}
                     {teams.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.parent_team_name ? `${t.parent_team_name} / ${t.name}` : t.name}
@@ -633,6 +659,7 @@ export function AlertsPage({
                                   type="button"
                                   className="btn btn-ghost btn-sm"
                                   title="Mark as reviewed"
+                                  disabled={updatingAlertId === item.id}
                                   onClick={() => void quickUpdateReview(item, 'reviewed')}
                                 >
                                   Review
@@ -643,9 +670,11 @@ export function AlertsPage({
                                   type="button"
                                   className="btn btn-ghost btn-sm"
                                   title="Resolve alert"
+                                  aria-label={`Resolve alert for ${item.employee_name_snapshot}`}
+                                  disabled={updatingAlertId === item.id}
                                   onClick={() => void quickUpdateReview(item, 'resolved')}
                                 >
-                                  <CheckCircle2 size={13} />
+                                  <CheckCircle2 size={13} aria-hidden="true" />
                                 </button>
                               )}
                             </div>

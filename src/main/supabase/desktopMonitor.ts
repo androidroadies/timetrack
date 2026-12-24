@@ -96,7 +96,7 @@ export class SupabaseDesktopMonitor {
       body: JSON.stringify({ ...payload, action }), signal: AbortSignal.timeout(
         action === 'desktop_live_screen' ? 8000 : action === 'desktop_settings' ? 10000 : 60000),
     });
-    const result = await response.json() as T & { error?: string };
+    const result = await response.json().catch(() => ({})) as T & { error?: string };
     if (!response.ok) {
       if (token && (response.status === 401 || response.status === 403)) {
         this.accessRevoked = true;
@@ -596,7 +596,6 @@ export class SupabaseDesktopMonitor {
     const reason = typeof inputReason === 'string' ? inputReason.trim() : '';
     if (action === 'pause' && previous === 'monitoring') {
       if (!reason) throw new Error(PAUSE_REASON_REQUIRED);
-      this.status = 'paused_manual';
     }
     if (this.status !== 'monitoring') this.stopInputAudits();
     if (this.work) await this.work;
@@ -624,9 +623,16 @@ export class SupabaseDesktopMonitor {
       this.lastActiveTransitionMs = resumedAt.getTime();
       await this.activity.openSegment(id, zone, 'monitoring', 'user_resumed', resumedAt);
     } else if (action === 'pause' && previous === 'monitoring') {
+      this.status = 'paused_manual';
+      try {
+        await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused', new Date(), reason);
+      } catch (error) {
+        this.status = previous;
+        throw error;
+      }
+      this.stopInputAudits();
       this.isIdle = false;
       this.idleStartedAtMs = null;
-      await this.activity.openSegment(id, zone, 'paused_manual', 'user_paused', new Date(), reason);
     } else if (action === 'stop' && this.status !== 'idle') {
       const now = new Date();
       if (this.checkoutReasonRequired(now) && !reason) throw new Error(EARLY_CHECKOUT_REASON_REQUIRED);
@@ -648,6 +654,8 @@ export class SupabaseDesktopMonitor {
     return this.state();
   }
   async systemPause() {
+    if (this.status !== 'monitoring' || !this.session || !this.activity) return;
+    if (this.work) await this.work;
     if (this.status !== 'monitoring' || !this.session || !this.activity) return;
     this.isIdle = false;
     this.idleStartedAtMs = null;

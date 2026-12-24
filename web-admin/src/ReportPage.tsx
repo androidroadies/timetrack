@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { CalendarDays, Download, FileText, Printer } from 'lucide-react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { AlertBanner, EmptyState, LoadingState, PanelHeader, StatCard } from './components';
@@ -19,13 +19,24 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
   const [result, setResult] = useState<{ start: string; end: string; rows: Activity[] } | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const rows = result ? (byDevice ? result.rows : employeeDailyActivity(result.rows)) : [];
+  const rows = useMemo(
+    () => (result ? (byDevice ? result.rows : employeeDailyActivity(result.rows)) : []),
+    [result, byDevice],
+  );
   const page = useTablePage(rows, result?.start ?? '', result?.end ?? '', userId, String(byDevice));
-  const names = new Map(users.map(user => [user.user_id, user]));
-  const totals = rows.reduce((sum, row) => ({
-    active: sum.active + row.monitored_seconds, idle: sum.idle + (row.idle_seconds ?? 0),
-    shots: sum.shots + row.screenshots_count,
-  }), { active: 0, idle: 0, shots: 0 });
+  const names = useMemo(() => new Map(users.map(user => [user.user_id, user])), [users]);
+  const totals = useMemo(
+    () =>
+      rows.reduce(
+        (sum, row) => ({
+          active: sum.active + row.monitored_seconds,
+          idle: sum.idle + (row.idle_seconds ?? 0),
+          shots: sum.shots + row.screenshots_count,
+        }),
+        { active: 0, idle: 0, shots: 0 },
+      ),
+    [rows],
+  );
   const hours = (seconds: number) => formatDurationSeconds(seconds, true);
 
   async function runReport(s: string, e: string) {

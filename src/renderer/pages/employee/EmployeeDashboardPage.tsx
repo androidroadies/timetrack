@@ -156,7 +156,7 @@ export function EmployeeDashboardPage({
               </button>
             )}
 
-            {status === 'paused_manual' && (
+            {(status === 'paused_manual' || status === 'paused_system') && (
               <button
                 type="button"
                 disabled={busy}

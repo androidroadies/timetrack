@@ -290,15 +290,20 @@ export async function loadHydratedAlertRules(
   let rulesQuery = db.from('alert_rules').select('*').eq('organization_id', orgId)
   if (activeOnly) rulesQuery = rulesQuery.eq('is_active', true)
 
-  const [rulesRes, teamsRes, websitesRes, recipientsRes, exceptionsRes] = await Promise.all([
-    rulesQuery.order('updated_at', { ascending: false }),
-    db.from('alert_rule_teams').select('rule_id,team_id').eq('organization_id', orgId),
-    db.from('alert_rule_websites').select('*').eq('organization_id', orgId),
-    db.from('alert_rule_recipients').select('*').eq('organization_id', orgId),
-    db.from('alert_rule_exceptions').select('*').eq('organization_id', orgId),
+  const rules = (checked(await rulesQuery.order('updated_at', { ascending: false })) ?? []) as AlertRuleRow[]
+  if (rules.length === 0) return []
+
+  const ruleIds = rules.map((r) => r.id)
+  const scoped = <Q extends { in: (col: string, vals: string[]) => Q }>(q: Q) =>
+    activeOnly ? q.in('rule_id', ruleIds) : q
+
+  const [teamsRes, websitesRes, recipientsRes, exceptionsRes] = await Promise.all([
+    scoped(db.from('alert_rule_teams').select('rule_id,team_id').eq('organization_id', orgId)),
+    scoped(db.from('alert_rule_websites').select('*').eq('organization_id', orgId)),
+    scoped(db.from('alert_rule_recipients').select('*').eq('organization_id', orgId)),
+    scoped(db.from('alert_rule_exceptions').select('*').eq('organization_id', orgId)),
   ])
 
-  const rules = (checked(rulesRes) ?? []) as AlertRuleRow[]
   const ruleTeams = (checked(teamsRes) ?? []) as Array<{ rule_id: string; team_id: string }>
   const ruleWebsites = (checked(websitesRes) ?? []) as AlertRuleWebsiteRow[]
   const ruleRecipients = (checked(recipientsRes) ?? []) as AlertRuleRecipientRow[]
@@ -526,13 +531,25 @@ export async function dispatchAlertNotifications(
     return { status: nextStatus, sentCount: 0 }
   }
 
-  // Load organization users and also check cross-org user emails to guarantee org isolation
-  const [orgUsersRes, allUsersEmailsRes] = await Promise.all([
+  // Load organization users and check ONLY custom email candidates against other organizations
+  const customEmailCandidates = [
+    ...new Set(
+      rule.recipients
+        .filter((r) => r.recipient_type === 'custom_email' && r.email)
+        .map((r) => String(r.email).trim().toLowerCase())
+        .filter((e) => EMAIL_RE.test(e)),
+    ),
+  ]
+  const [orgUsersRes, crossOrgMatchesRes] = await Promise.all([
     db.from('approved_users')
       .select('user_id,name,email,role,status,is_hr,organization_id')
       .eq('organization_id', orgId),
-    db.from('approved_users')
-      .select('email,organization_id'),
+    customEmailCandidates.length > 0
+      ? db.from('approved_users')
+        .select('email')
+        .in('email', customEmailCandidates)
+        .neq('organization_id', orgId)
+      : Promise.resolve({ data: [], error: null }),
   ])
 
   const orgUsers = (checked(orgUsersRes) ?? []) as Array<{
@@ -544,16 +561,11 @@ export async function dispatchAlertNotifications(
     is_hr?: boolean
     organization_id: string
   }>
-  const allUsersEmails = (checked(allUsersEmailsRes) ?? []) as Array<{
-    email: string
-    organization_id: string | null
-  }>
+  const crossOrgMatches = (checked(crossOrgMatchesRes) ?? []) as Array<{ email: string }>
 
   const orgUserById = new Map(orgUsers.map((u) => [u.user_id, u]))
   const otherOrgEmails = new Set(
-    allUsersEmails
-      .filter((u) => u.organization_id && u.organization_id !== orgId)
-      .map((u) => String(u.email).trim().toLowerCase()),
+    crossOrgMatches.map((u) => String(u.email).trim().toLowerCase()),
   )
 
   const resolvedMap = new Map<string, { email: string; recipientType: RecipientType }>()
@@ -594,7 +606,7 @@ export async function dispatchAlertNotifications(
     } else if (rec.recipient_type === 'hr_user') {
       if (rec.user_id) {
         const u = orgUserById.get(rec.user_id)
-        if (u && u.status === 'active') addRecipient(u.email, 'hr_user')
+        if (u && u.status === 'active' && u.is_hr === true) addRecipient(u.email, 'hr_user')
       } else {
         for (const u of orgUsers) {
           if (u.status === 'active' && u.is_hr === true) addRecipient(u.email, 'hr_user')
@@ -618,26 +630,31 @@ export async function dispatchAlertNotifications(
     ? new Date(Date.now() - cooldownMinutes * 60_000).toISOString()
     : null
 
+  // Check both 'queued' and 'sent' inside the cooldown window to prevent concurrent bypass
   const recentSentRes = cooldownCutoffIso
     ? await db.from('alert_notification_logs')
-      .select('recipient_email,sent_at')
+      .select('recipient_email,sent_at,created_at,status')
       .eq('organization_id', orgId)
       .eq('rule_id', rule.id)
       .eq('user_id', employee.user_id)
-      .eq('status', 'sent')
-      .gte('sent_at', cooldownCutoffIso)
+      .in('status', ['queued', 'sent'])
+      .gte('created_at', cooldownCutoffIso)
     : { data: [], error: null }
   const recentSentEmails = new Set(
-    ((checked(recentSentRes) ?? []) as Array<{ recipient_email: string }>).map((r) =>
-      String(r.recipient_email).trim().toLowerCase(),
-    ),
+    ((checked(recentSentRes) ?? []) as Array<{ recipient_email: string; sent_at?: string | null; created_at?: string | null; status: string }>)
+      .filter((r) => {
+        if (!cooldownCutoffIso) return false
+        const refTs = r.status === 'sent' ? (r.sent_at ?? r.created_at) : r.created_at
+        return Boolean(refTs && refTs >= cooldownCutoffIso)
+      })
+      .map((r) => String(r.recipient_email).trim().toLowerCase()),
   )
 
   let sentCount = 0
   let failedCount = 0
   let skippedCount = 0
 
-  for (const target of recipients) {
+  const processRecipient = async (target: { email: string; recipientType: RecipientType }) => {
     const emailPayload = buildAlertEmailContent({
       to: target.email,
       organizationName: orgName,
@@ -652,23 +669,9 @@ export async function dispatchAlertNotifications(
       durationLabel,
     })
 
-    // Duplicate email prevention per alert_log_id
-    const existingLog = checked(
-      await db.from('alert_notification_logs')
-        .select('id,status')
-        .eq('alert_log_id', alertLogId)
-        .eq('channel', 'email')
-        .eq('recipient_email', target.email)
-        .maybeSingle(),
-    )
-    if (existingLog) {
-      skippedCount++
-      continue
-    }
-
     const nowIso = new Date().toISOString()
     if (recentSentEmails.has(target.email)) {
-      await db.from('alert_notification_logs').insert({
+      const skipRes = await db.from('alert_notification_logs').insert({
         organization_id: orgId,
         alert_log_id: alertLogId,
         rule_id: rule.id,
@@ -682,10 +685,14 @@ export async function dispatchAlertNotifications(
         last_error: `Suppressed by ${cooldownMinutes}-minute notification cooldown`,
         updated_at: nowIso,
       })
+      if (skipRes.error && skipRes.error.code !== '23505') {
+        console.error('Failed to insert skipped_cooldown log')
+      }
       skippedCount++
-      continue
+      return
     }
 
+    // Reserve recipient row first (unique index on alert_log_id + channel + lower(recipient_email) deduplicates atomically)
     const logInsert = await db.from('alert_notification_logs').insert({
       organization_id: orgId,
       alert_log_id: alertLogId,
@@ -702,9 +709,10 @@ export async function dispatchAlertNotifications(
 
     if (logInsert.error?.code === '23505') {
       skippedCount++
-      continue
+      return
     }
     const notifRow = checked(logInsert)
+    recentSentEmails.add(target.email)
     const sendResult = await sendAlertEmailWithRetry(emailPayload, emailTransport)
     const finishedAt = new Date().toISOString()
 
@@ -721,11 +729,20 @@ export async function dispatchAlertNotifications(
 
     if (sendResult.status === 'sent') {
       sentCount++
-      recentSentEmails.add(target.email)
     } else if (sendResult.status === 'failed') {
       failedCount++
     } else {
       skippedCount++
+    }
+  }
+
+  // Send notifications in bounded concurrent batches of 5 instead of serial N+1 loops
+  const BATCH_SIZE = 5
+  for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
+    const batch = recipients.slice(i, i + BATCH_SIZE)
+    const results = await Promise.allSettled(batch.map((target) => processRecipient(target)))
+    for (const r of results) {
+      if (r.status === 'rejected') failedCount++
     }
   }
 
@@ -890,35 +907,57 @@ export async function evaluateOvertimeBreakAlerts(
     userId: string
     localDate: string
     nowIso?: string
+    preloaded?: {
+      ctx: TeamHierarchyContext
+      activeRules: HydratedAlertRule[]
+      employee: { user_id: string; name: string; email: string; employee_code?: string | null; status: string }
+      orgName: string
+      ws: Record<string, unknown> | null
+      attendanceRecord: { id: string } | null
+    }
   },
 ): Promise<void> {
   const { db, checked } = h
   const { orgId, userId, localDate } = params
   const nowIso = params.nowIso ?? new Date().toISOString()
 
-  const [ctx, activeRules, empRes, orgRes, wsRes, attRes] = await Promise.all([
-    loadTeamHierarchy(db, checked, orgId),
-    loadHydratedAlertRules(db, checked, orgId, true),
-    db.from('approved_users')
-      .select('user_id,name,email,employee_code,status,role,organization_id')
-      .eq('user_id', userId)
-      .eq('organization_id', orgId)
-      .maybeSingle(),
-    db.from('organizations').select('id,name').eq('id', orgId).maybeSingle(),
-    db.from('workspace_settings').select('*').eq('organization_id', orgId).maybeSingle(),
-    db.from('attendance_records')
-      .select('*')
-      .eq('organization_id', orgId)
-      .eq('user_id', userId)
-      .eq('attendance_date', localDate)
-      .maybeSingle(),
-  ])
+  let ctx: TeamHierarchyContext
+  let activeRules: HydratedAlertRule[]
+  let employee: { user_id: string; name: string; email: string; employee_code?: string | null; status: string } | null
+  let orgName: string
+  let ws: Record<string, unknown> | null
+  let attendanceRecord: { id: string } | null
 
-  const employee = checked(empRes)
+  if (params.preloaded) {
+    ({ ctx, activeRules, employee, orgName, ws, attendanceRecord } = params.preloaded)
+  } else {
+    const [loadedCtx, loadedRules, empRes, orgRes, wsRes, attRes] = await Promise.all([
+      loadTeamHierarchy(db, checked, orgId),
+      loadHydratedAlertRules(db, checked, orgId, true),
+      db.from('approved_users')
+        .select('user_id,name,email,employee_code,status,role,organization_id')
+        .eq('user_id', userId)
+        .eq('organization_id', orgId)
+        .maybeSingle(),
+      db.from('organizations').select('id,name').eq('id', orgId).maybeSingle(),
+      db.from('workspace_settings').select('*').eq('organization_id', orgId).maybeSingle(),
+      db.from('attendance_records')
+        .select('*')
+        .eq('organization_id', orgId)
+        .eq('user_id', userId)
+        .eq('attendance_date', localDate)
+        .maybeSingle(),
+    ])
+    ctx = loadedCtx
+    activeRules = loadedRules
+    employee = checked(empRes)
+    orgName = checked(orgRes)?.name || 'Organization'
+    ws = checked(wsRes)
+    attendanceRecord = checked(attRes)
+  }
+
   if (!employee || employee.status !== 'active') return
-  const orgName = checked(orgRes)?.name || 'Organization'
-  const ws = checked(wsRes)
-  const timeZone = ws?.timezone || 'Asia/Kolkata'
+  const timeZone = (typeof ws?.timezone === 'string' && ws.timezone) || 'Asia/Kolkata'
 
   const teamId = ctx.memberTeamByUserId.get(userId) ?? null
   const teamName = teamId ? ctx.teamById.get(teamId)?.name ?? 'Unassigned' : 'Unassigned'
@@ -929,7 +968,6 @@ export async function evaluateOvertimeBreakAlerts(
   if (!winning) return
   const rule = winning.rule
 
-  const attendanceRecord = checked(attRes)
   if (!attendanceRecord) return
 
   const breaks = (checked(
@@ -951,7 +989,7 @@ export async function evaluateOvertimeBreakAlerts(
 
   let shiftBreakMinutes: number | null = null
   if (rule.use_shift_break_policy) {
-    const shift = await resolveEmployeeShift({ db, checked }, orgId, userId, localDate)
+    const shift = await resolveEmployeeShift({ db, checked }, orgId, userId, localDate, ctx)
     if (shift && Number(shift.break_duration_minutes) > 0) {
       shiftBreakMinutes = Number(shift.break_duration_minutes)
     }
@@ -1100,9 +1138,15 @@ export async function evaluateDesktopSyncAlerts(
   const approvedLeave = checked(leaveRes)
   const isFullDayLeave = Boolean(approvedLeave && !approvedLeave.is_half_day)
 
-  // Always check Overtime Break alerts (even if employee just resumed or ended break)
+  // Always check Overtime Break alerts reusing preloaded hierarchy/rules/org context
   if (effectiveTracking.break_tracking) {
-    await evaluateOvertimeBreakAlerts(h, { orgId, userId, localDate, nowIso })
+    await evaluateOvertimeBreakAlerts(h, {
+      orgId,
+      userId,
+      localDate,
+      nowIso,
+      preloaded: { ctx, activeRules, employee, orgName, ws, attendanceRecord },
+    })
   }
 
   // Step 2: Verify employee has an authorized active working session (not on full-day leave)
@@ -1123,7 +1167,7 @@ export async function evaluateDesktopSyncAlerts(
       const rule = inactivityWin.rule
       const thresholdSeconds = durationToSeconds(rule.max_duration_value, rule.duration_unit)
       if (thresholdSeconds > 0) {
-        const shift = await resolveEmployeeShift({ db, checked }, orgId, userId, localDate)
+        const shift = await resolveEmployeeShift({ db, checked }, orgId, userId, localDate, ctx)
         const workingDays: string[] = (shift?.working_days ?? ws?.working_days ?? ['mon', 'tue', 'wed', 'thu', 'fri'])
           .map((d: string) => d.toLowerCase())
         const weekdayIdx = new Date(`${localDate}T00:00:00Z`).getUTCDay()
@@ -1390,12 +1434,24 @@ export async function handleAlertAction(
     const sortDir = body.sortDir === 'asc' ? 1 : -1
 
     let list = rules.filter(ruleVisibleToActor).map((rule) => {
-      const assignedTeams = rule.team_ids
+      const canEdit = isFullAdmin || (rule.scope_type === 'selected_teams' && rule.team_ids.length > 0 && rule.team_ids.every((tid) => authorizedTeamIds!.has(tid)))
+      const visibleTeamIds = isFullAdmin
+        ? rule.team_ids
+        : rule.team_ids.filter((tid) => authorizedTeamIds!.has(tid))
+      const assignedTeams = visibleTeamIds
         .map((tid) => ctx.teamById.get(tid))
         .filter((t): t is NonNullable<typeof t> => Boolean(t))
         .map((t) => ({ id: t.id, name: t.name }))
 
-      const recipientSummary = rule.recipients.map((rec) => {
+      const visibleRecipients = isFullAdmin || canEdit
+        ? rule.recipients
+        : rule.recipients.map((rec) =>
+          rec.recipient_type === 'custom_email'
+            ? { ...rec, email: null }
+            : rec,
+        )
+
+      const recipientSummary = visibleRecipients.map((rec) => {
         if (rec.recipient_type === 'org_admin') return 'Organization Admin'
         if (rec.recipient_type === 'team_manager') return 'Team Manager'
         if (rec.recipient_type === 'hr_user') {
@@ -1405,17 +1461,24 @@ export async function handleAlertAction(
         return rec.email || 'Custom Email'
       })
 
-      const exceptionEmployees = rule.exception_user_ids
+      const visibleExceptionIds = isFullAdmin
+        ? rule.exception_user_ids
+        : rule.exception_user_ids.filter((uid) => authorizedUserIds?.has(uid))
+
+      const exceptionEmployees = visibleExceptionIds
         .map((uid) => userMap.get(uid))
         .filter((u): u is NonNullable<typeof u> => Boolean(u))
         .map((u) => ({ user_id: u.user_id, name: u.name, email: u.email }))
 
       return {
         ...rule,
+        team_ids: visibleTeamIds,
+        recipients: visibleRecipients,
+        exception_user_ids: visibleExceptionIds,
         assigned_teams: assignedTeams,
         recipient_summary: [...new Set(recipientSummary)],
         exception_employees: exceptionEmployees,
-        can_edit: isFullAdmin || (rule.scope_type === 'selected_teams' && rule.team_ids.length > 0 && rule.team_ids.every((tid) => authorizedTeamIds!.has(tid))),
+        can_edit: canEdit,
       }
     })
 
@@ -1486,6 +1549,19 @@ export async function handleAlertAction(
     const rules = await loadHydratedAlertRules(db, checked, orgId, false)
     const rule = rules.find((r) => r.id === ruleId)
     if (!rule || !ruleVisibleToActor(rule)) fail(404, 'Alert rule not found')
+    if (!isFullAdmin) {
+      const canEdit = rule.scope_type === 'selected_teams' && rule.team_ids.length > 0 && rule.team_ids.every((tid) => authorizedTeamIds!.has(tid))
+      return {
+        rule: {
+          ...rule,
+          team_ids: rule.team_ids.filter((tid) => authorizedTeamIds!.has(tid)),
+          exception_user_ids: rule.exception_user_ids.filter((uid) => authorizedUserIds?.has(uid)),
+          recipients: canEdit
+            ? rule.recipients
+            : rule.recipients.map((rec) => (rec.recipient_type === 'custom_email' ? { ...rec, email: null } : rec)),
+        },
+      }
+    }
     return { rule }
   }
 
@@ -1532,6 +1608,7 @@ export async function handleAlertAction(
       : [...new Set(rawTeamIds.map((v) => String(v ?? '').trim()).filter(Boolean))]
     if (scopeType === 'selected_teams') {
       if (teamIds.length === 0) fail(400, 'Select at least one team or choose All Teams')
+      if (teamIds.length > 200) fail(400, 'A single rule supports at most 200 teams')
       for (const tid of teamIds) {
         if (!isValidUuid(tid) || !ctx.teamById.has(tid)) {
           fail(404, 'One or more selected teams do not exist in this organization')
@@ -1624,10 +1701,18 @@ export async function handleAlertAction(
       if (websites.length > 500) fail(400, 'A single rule supports at most 500 websites')
     }
 
-    // Validate employee exceptions belong strictly to this organization
+    // Validate employee exceptions belong strictly to this organization (and manager's scope)
     const rawExceptions = Array.isArray(body.exceptionUserIds) ? body.exceptionUserIds : []
     const exceptionUserIds = [...new Set(rawExceptions.map((v) => String(v ?? '').trim()).filter(Boolean))]
+    if (exceptionUserIds.length > 500) fail(400, 'A single rule supports at most 500 employee exceptions')
     if (exceptionUserIds.length > 0) {
+      if (!isFullAdmin) {
+        for (const uid of exceptionUserIds) {
+          if (!authorizedUserIds?.has(uid)) {
+            fail(403, 'Team managers can only exempt employees within their authorized teams')
+          }
+        }
+      }
       const excUsers = (checked(
         await db.from('approved_users')
           .select('user_id')
@@ -1639,17 +1724,30 @@ export async function handleAlertAction(
       }
     }
 
-    // Validate recipients & reject cross-organization custom emails
+    // Validate recipients & reject cross-organization custom emails via targeted lookup (no full-table scan)
     const rawRecipients = Array.isArray(body.recipients) ? body.recipients : []
-    const [orgUsersRes, allUsersEmailsRes] = await Promise.all([
-      db.from('approved_users').select('user_id,email,role,status').eq('organization_id', orgId),
-      db.from('approved_users').select('email,organization_id'),
+    if (rawRecipients.length > 100) fail(400, 'A single rule supports at most 100 recipients')
+
+    const customEmailsToCheck = [
+      ...new Set(
+        rawRecipients
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .filter((obj) => String(obj.recipient_type ?? obj.recipientType ?? '').trim() === 'custom_email')
+          .map((obj) => String(obj.email ?? '').trim().toLowerCase())
+          .filter((e) => EMAIL_RE.test(e) && e.length <= 254),
+      ),
+    ]
+
+    const [orgUsersRes, crossOrgMatchesRes] = await Promise.all([
+      db.from('approved_users').select('user_id,email,role,status,is_hr').eq('organization_id', orgId),
+      customEmailsToCheck.length > 0
+        ? db.from('approved_users').select('email').in('email', customEmailsToCheck).neq('organization_id', orgId)
+        : Promise.resolve({ data: [], error: null }),
     ])
-    const orgUsers = (checked(orgUsersRes) ?? []) as Array<{ user_id: string; email: string; role: string; status: string }>
+    const orgUsers = (checked(orgUsersRes) ?? []) as Array<{ user_id: string; email: string; role: string; status: string; is_hr?: boolean }>
     const orgUserMap = new Map(orgUsers.map((u) => [u.user_id, u]))
     const otherOrgEmails = new Set(
-      ((checked(allUsersEmailsRes) ?? []) as Array<{ email: string; organization_id: string | null }>)
-        .filter((u) => u.organization_id && u.organization_id !== orgId)
+      ((checked(crossOrgMatchesRes) ?? []) as Array<{ email: string }>)
         .map((u) => String(u.email).trim().toLowerCase()),
     )
 
@@ -1664,7 +1762,16 @@ export async function handleAlertAction(
 
       if (rType === 'org_admin' || rType === 'team_manager') {
         const uid = obj.user_id || obj.userId ? String(obj.user_id ?? obj.userId).trim() : null
-        if (uid && !orgUserMap.has(uid)) fail(404, 'Selected recipient user does not belong to this organization')
+        if (uid) {
+          const target = orgUserMap.get(uid)
+          if (!target) fail(404, 'Selected recipient user does not belong to this organization')
+          if (rType === 'org_admin' && target.role !== 'admin') {
+            fail(400, 'Selected org_admin recipient must have the administrator role')
+          }
+          if (!isFullAdmin && rType === 'team_manager' && uid !== actor.user_id && !authorizedUserIds?.has(uid)) {
+            fail(403, 'Selected recipient user is outside your management scope')
+          }
+        }
         const key = `${rType}:${uid ?? 'all'}`
         if (!seenRecKeys.has(key)) {
           seenRecKeys.add(key)
@@ -1672,7 +1779,13 @@ export async function handleAlertAction(
         }
       } else if (rType === 'hr_user') {
         const uid = obj.user_id || obj.userId ? String(obj.user_id ?? obj.userId).trim() : null
-        if (uid && !orgUserMap.has(uid)) fail(404, 'Selected HR user does not belong to this organization')
+        if (uid) {
+          const target = orgUserMap.get(uid)
+          if (!target) fail(404, 'Selected HR user does not belong to this organization')
+          if (target.is_hr !== true) {
+            fail(400, 'Selected user is not designated as an authorized HR user')
+          }
+        }
         const key = `hr_user:${uid ?? 'all'}`
         if (!seenRecKeys.has(key)) {
           seenRecKeys.add(key)
@@ -1682,7 +1795,7 @@ export async function handleAlertAction(
         const email = String(obj.email ?? '').trim().toLowerCase()
         if (!EMAIL_RE.test(email) || email.length > 254) fail(400, `Invalid recipient email address: ${email}`)
         if (otherOrgEmails.has(email)) {
-          fail(403, `Recipient ${email} belongs to another organization and cannot receive alerts`)
+          fail(403, 'Recipient email is not permitted for this organization')
         }
         const key = `custom_email:${email}`
         if (!seenRecKeys.has(key)) {
@@ -1737,13 +1850,17 @@ export async function handleAlertAction(
           .eq('organization_id', orgId),
       )
 
-      // Replace child junction tables cleanly
-      await Promise.all([
+      // Replace child junction tables cleanly and verify every delete succeeded
+      const [delTeams, delWebs, delRecs, delExcs] = await Promise.all([
         db.from('alert_rule_teams').delete().eq('rule_id', savedRuleId).eq('organization_id', orgId),
         db.from('alert_rule_websites').delete().eq('rule_id', savedRuleId).eq('organization_id', orgId),
         db.from('alert_rule_recipients').delete().eq('rule_id', savedRuleId).eq('organization_id', orgId),
         db.from('alert_rule_exceptions').delete().eq('rule_id', savedRuleId).eq('organization_id', orgId),
       ])
+      checked(delTeams)
+      checked(delWebs)
+      checked(delRecs)
+      checked(delExcs)
     } else {
       const inserted = checked(
         await db.from('alert_rules')
@@ -1774,9 +1891,10 @@ export async function handleAlertAction(
       savedRuleId = inserted.id as string
     }
 
+    const childInsertOps: Array<Promise<{ data: unknown; error: unknown }>> = []
     if (teamIds.length > 0) {
-      checked(
-        await db.from('alert_rule_teams').insert(
+      childInsertOps.push(
+        db.from('alert_rule_teams').insert(
           teamIds.map((tid) => ({
             organization_id: orgId,
             rule_id: savedRuleId,
@@ -1786,8 +1904,8 @@ export async function handleAlertAction(
       )
     }
     if (websites.length > 0) {
-      checked(
-        await db.from('alert_rule_websites').insert(
+      childInsertOps.push(
+        db.from('alert_rule_websites').insert(
           websites.map((w) => ({
             organization_id: orgId,
             rule_id: savedRuleId,
@@ -1799,8 +1917,8 @@ export async function handleAlertAction(
       )
     }
     if (recipientsToSave.length > 0) {
-      checked(
-        await db.from('alert_rule_recipients').insert(
+      childInsertOps.push(
+        db.from('alert_rule_recipients').insert(
           recipientsToSave.map((r) => ({
             organization_id: orgId,
             rule_id: savedRuleId,
@@ -1812,8 +1930,8 @@ export async function handleAlertAction(
       )
     }
     if (exceptionUserIds.length > 0) {
-      checked(
-        await db.from('alert_rule_exceptions').insert(
+      childInsertOps.push(
+        db.from('alert_rule_exceptions').insert(
           exceptionUserIds.map((uid) => ({
             organization_id: orgId,
             rule_id: savedRuleId,
@@ -1821,6 +1939,10 @@ export async function handleAlertAction(
           })),
         ),
       )
+    }
+    if (childInsertOps.length > 0) {
+      const insertResults = await Promise.all(childInsertOps)
+      for (const r of insertResults) checked(r)
     }
 
     await adminAudit({
@@ -2047,28 +2169,64 @@ export async function handleAlertAction(
       if (authorizedTeamIds !== null && !authorizedTeamIds.has(teamIdFilter)) fail(403, 'Access denied')
     }
 
-    let query = db.from('alert_logs')
-      .select('*')
-      .eq('organization_id', orgId)
-      .order('triggered_at', { ascending: false })
+    const buildBaseAlertQuery = () => {
+      let query = db.from('alert_logs')
+        .select('*')
+        .eq('organization_id', orgId)
+        .order('triggered_at', { ascending: false })
 
-    if (startDate && endDate) {
-      const startIso = localDayRangeIso(startDate, tz).startIso
-      const endNextIso = localDayRangeIso(endDate, tz).nextDayStartIso
-      query = query.gte('triggered_at', startIso).lt('triggered_at', endNextIso)
-    } else if (startDate) {
-      query = query.gte('triggered_at', localDayRangeIso(startDate, tz).startIso)
-    } else if (endDate) {
-      query = query.lt('triggered_at', localDayRangeIso(endDate, tz).nextDayStartIso)
+      if (startDate && endDate) {
+        const startIso = localDayRangeIso(startDate, tz).startIso
+        const endNextIso = localDayRangeIso(endDate, tz).nextDayStartIso
+        query = query.gte('triggered_at', startIso).lt('triggered_at', endNextIso)
+      } else if (startDate) {
+        query = query.gte('triggered_at', localDayRangeIso(startDate, tz).startIso)
+      } else if (endDate) {
+        query = query.lt('triggered_at', localDayRangeIso(endDate, tz).nextDayStartIso)
+      }
+
+      if (userIdFilter) query = query.eq('user_id', userIdFilter)
+      if (ruleIdFilter && isValidUuid(ruleIdFilter)) query = query.eq('rule_id', ruleIdFilter)
+      if (reviewStatusFilter && ['open', 'reviewed', 'resolved'].includes(reviewStatusFilter)) {
+        query = query.eq('review_status', reviewStatusFilter)
+      }
+      if (teamIdFilter === 'unassigned') {
+        query = query.is('team_id', null)
+      } else if (teamIdFilter) {
+        const includeSubtree = body.includeChildTeams !== false
+        const targetTeams = includeSubtree ? [...getDescendantIds(ctx, teamIdFilter, true)] : [teamIdFilter]
+        query = query.in('team_id', targetTeams)
+      }
+      return query
     }
 
-    if (userIdFilter) query = query.eq('user_id', userIdFilter)
-    if (ruleIdFilter && isValidUuid(ruleIdFilter)) query = query.eq('rule_id', ruleIdFilter)
-    if (reviewStatusFilter && ['open', 'reviewed', 'resolved'].includes(reviewStatusFilter)) {
-      query = query.eq('review_status', reviewStatusFilter)
+    const rowLimit = action === 'export_alert_logs' ? 2000 : 1000
+    let rawRows: Array<Record<string, unknown>>
+    if (authorizedTeamIds !== null && !userIdFilter && !teamIdFilter) {
+      // Push manager scope to SQL before limit so other teams' alerts cannot truncate manager results
+      const teamIdsArr = [...authorizedTeamIds]
+      const userIdsArr = [...(authorizedUserIds ?? [])]
+      const [byTeamRes, byUserRes] = await Promise.all([
+        teamIdsArr.length > 0
+          ? buildBaseAlertQuery().in('team_id', teamIdsArr).limit(rowLimit)
+          : Promise.resolve({ data: [], error: null }),
+        userIdsArr.length > 0
+          ? buildBaseAlertQuery().in('user_id', userIdsArr).limit(rowLimit)
+          : Promise.resolve({ data: [], error: null }),
+      ])
+      const merged = new Map<string, Record<string, unknown>>()
+      for (const r of ((checked(byTeamRes) ?? []) as Array<Record<string, unknown>>)) {
+        merged.set(String(r.id), r)
+      }
+      for (const r of ((checked(byUserRes) ?? []) as Array<Record<string, unknown>>)) {
+        merged.set(String(r.id), r)
+      }
+      rawRows = [...merged.values()]
+        .sort((a, b) => String(b.triggered_at ?? '').localeCompare(String(a.triggered_at ?? '')))
+        .slice(0, rowLimit)
+    } else {
+      rawRows = (checked(await buildBaseAlertQuery().limit(rowLimit)) ?? []) as Array<Record<string, unknown>>
     }
-
-    const rawRows = (checked(await query.limit(action === 'export_alert_logs' ? 2000 : 1000)) ?? []) as Array<Record<string, unknown>>
 
     // Apply manager RBAC + team subtree filter + search
     let scoped = rawRows.filter((row) => {

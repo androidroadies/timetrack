@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Calendar, Check, Clock, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { api, type User } from '../api';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
-import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, PanelHeader, SearchInput, SegmentedControl } from '../components';
+import { AlertBanner, Badge, ConfirmDialog, EmployeeMultiPicker, EmptyState, LoadingState, Modal, PanelHeader, SearchInput, SegmentedControl } from '../components';
 import { formatMinutes, formatTime12h, getLocalDateString } from '../formatters';
 
 interface WorkShift {
@@ -89,7 +89,6 @@ export function WorkSchedulePage({
 
   // Assignment form
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
-  const [empSearch, setEmpSearch] = useState('');
   const [assignmentSearch, setAssignmentSearch] = useState('');
   const [assignmentShiftFilter, setAssignmentShiftFilter] = useState('all');
   const [editingAssignmentId, setEditingAssignmentId] = useState<string | null>(null);
@@ -98,8 +97,8 @@ export function WorkSchedulePage({
   const [editAssignmentTo, setEditAssignmentTo] = useState('');
   const [savingAssignment, setSavingAssignment] = useState(false);
   const [assignShiftId, setAssignShiftId] = useState('');
-  const [effectiveFrom] = useState(() => getLocalDateString(new Date(), timezone));
-  const [effectiveTo] = useState('');
+  const effectiveFrom = useMemo(() => getLocalDateString(new Date(), timezone), [timezone]);
+  const effectiveTo = '';
 
   // Holiday form
   const [holidayDate, setHolidayDate] = useState('');
@@ -133,7 +132,7 @@ export function WorkSchedulePage({
       setShifts(sRes.shifts);
       setAssignments(aRes.assignments);
       setHolidays(hRes.holidays);
-      if (!assignShiftId && sRes.shifts[0]) setAssignShiftId(sRes.shifts[0].id);
+      setAssignShiftId((cur) => (sRes.shifts.some((s) => s.id === cur) ? cur : (sRes.shifts[0]?.id ?? '')));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load work schedule');
     } finally {
@@ -353,78 +352,18 @@ export function WorkSchedulePage({
             </h4>
             <div className="grid gap-3 md:grid-cols-4">
               <div className="field md:col-span-2">
-                <div className="flex items-center justify-between gap-2 mb-1 h-7">
-                  <span className="field-label mb-0">
-                    Employees {selectedUserIds.length > 0 ? `(${selectedUserIds.length} selected)` : ''}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => {
-                        const q = empSearch.trim().toLowerCase();
-                        const visible = employees
-                          .filter(u => u.role === 'employee')
-                          .filter(u => !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q))
-                          .map(u => u.user_id);
-                        setSelectedUserIds(prev => Array.from(new Set([...prev, ...visible])));
-                      }}
-                    >
-                      Select all
-                    </button>
-                    {selectedUserIds.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => setSelectedUserIds([])}
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <input
-                  type="search"
-                  className="input input-sm mb-1.5"
+                <span className="field-label mb-1">
+                  Employees {selectedUserIds.length > 0 ? `(${selectedUserIds.length} selected)` : ''}
+                </span>
+                <EmployeeMultiPicker
+                  employees={employees.filter(u => u.role === 'employee')}
+                  selectedIds={selectedUserIds}
+                  onChange={setSelectedUserIds}
                   placeholder="Search employees by name or email…"
-                  aria-label="Search employees to assign shift"
-                  value={empSearch}
-                  onChange={e => setEmpSearch(e.target.value)}
+                  emptyMessage="No employees available to assign."
+                  disabled={saving}
+                  maxHeight={180}
                 />
-                <div
-                  className="shift-employee-list"
-                  role="group"
-                  aria-label="Employees"
-                >
-                  {employees
-                    .filter(u => u.role === 'employee')
-                    .filter(u => {
-                      const q = empSearch.trim().toLowerCase();
-                      return !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
-                    })
-                    .map(emp => {
-                      const checked = selectedUserIds.includes(emp.user_id);
-                      return (
-                        <label
-                          key={emp.user_id}
-                          className="shift-employee-option"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {
-                              setSelectedUserIds(prev =>
-                                checked ? prev.filter(id => id !== emp.user_id) : [...prev, emp.user_id],
-                              );
-                            }}
-                          />
-                          <span className="truncate">
-                            {emp.name} <span className="muted text-xs">({emp.email})</span>
-                          </span>
-                        </label>
-                      );
-                    })}
-                </div>
               </div>
               <div className="md:col-span-2 space-y-3">
                 <div className="field">
@@ -541,9 +480,10 @@ export function WorkSchedulePage({
                                   setError('');
                                   setSuccess('');
                                   try {
-                                    await api('delete_shift_assignment', token, { id: a.id, organization_id: organizationId });
+                                    // Atomic in-place shift update (never deletes the existing assignment first)
                                     await api('assign_shift', token, {
                                       organization_id: organizationId,
+                                      replace_assignment_id: a.id,
                                       user_ids: [a.user_id],
                                       shift_id: editAssignmentShiftId,
                                       effective_from: editAssignmentFrom,

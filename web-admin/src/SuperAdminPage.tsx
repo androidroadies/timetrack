@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { AdminAuditLog, ApiError, Organization, Session, SuperDashboard, api } from './api';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
-import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, Pagination, SearchInput, StatCard } from './components';
+import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, Pagination, SearchInput, SegmentedControl, StatCard } from './components';
 import { formatBytes } from './formatters';
 import skyTrackLogo from './logo.svg';
 
@@ -141,8 +141,6 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
         organizationId: editingOrg.id,
         name: eName.trim(),
         slug: eSlug.trim(),
-        storageProvider: 'supabase',
-        storageConfig: {},
       });
       setEditingOrg(null);
       setNotice(`Organization "${eName}" updated.`);
@@ -278,24 +276,15 @@ export function SuperAdminPage({ session, theme = 'dark', onToggleTheme, onSelec
         </div>
 
         <div className="sa-toolbar">
-          <div className="sa-tabs">
-            <button
-              type="button"
-              aria-pressed={tab === 'orgs'}
-              onClick={() => setTab('orgs')}
-              className={`btn btn-sm ${tab === 'orgs' ? 'btn-primary' : 'btn-ghost'}`}
-            >
-              <Building2 size={14} /> Organizations
-            </button>
-            <button
-              type="button"
-              aria-pressed={tab === 'audit'}
-              onClick={() => setTab('audit')}
-              className={`btn btn-sm ${tab === 'audit' ? 'btn-primary' : 'btn-ghost'}`}
-            >
-              <History size={14} /> Audit Log ({auditLogs.length})
-            </button>
-          </div>
+          <SegmentedControl
+            ariaLabel="Super Admin views"
+            options={[
+              { value: 'orgs', label: 'Organizations' },
+              { value: 'audit', label: `Audit Log (${auditLogs.length})` },
+            ]}
+            value={tab}
+            onChange={setTab}
+          />
           <button type="button" onClick={() => { setError(null); setShowCreate(true); }} className="btn btn-primary btn-sm">
             <Plus size={15} /> Create Organization
           </button>

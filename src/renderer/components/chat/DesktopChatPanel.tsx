@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { AlertCircle, Forward, MessageSquarePlus, UploadCloud, WifiOff, X } from 'lucide-react';
 import type {
   ChatAttachment,
@@ -10,20 +10,27 @@ import type {
   ChatUploadProgressItem,
 } from '@shared/chat';
 import type { ChatCall, ChatCallType } from '@shared/chatCalls';
-import {
-  ChatEmptyState,
-  ChatHeader,
-  ChatLayout,
-  ConversationList,
-  FileUploadProgress,
-  GroupCreationModal,
-  GroupMemberList,
-  MessageBubble,
-  MessageComposer,
-  MessageSearch,
-  NotificationSettings,
-  SharedFilesPanel,
-} from './index';
+import { ChatEmptyState } from './ChatEmptyState';
+import { ChatHeader } from './ChatHeader';
+import { ChatLayout } from './ChatLayout';
+import { ConversationList } from './ConversationList';
+import { FileUploadProgress } from './FileUploadProgress';
+import { MessageBubble } from './MessageBubble';
+import { MessageComposer } from './MessageComposer';
+import { MessageSearch } from './MessageSearch';
+
+const GroupCreationModal = lazy(() =>
+  import('./GroupCreationModal').then((m) => ({ default: m.GroupCreationModal })),
+);
+const GroupMemberList = lazy(() =>
+  import('./GroupMemberList').then((m) => ({ default: m.GroupMemberList })),
+);
+const NotificationSettings = lazy(() =>
+  import('./NotificationSettings').then((m) => ({ default: m.NotificationSettings })),
+);
+const SharedFilesPanel = lazy(() =>
+  import('./SharedFilesPanel').then((m) => ({ default: m.SharedFilesPanel })),
+);
 
 export function DesktopChatPanel({
   currentUserId,
@@ -165,9 +172,10 @@ export function DesktopChatPanel({
     setReplyTo(null);
   }, [selectedId]);
 
+  const lastMsgId = messages.length > 0 ? messages[messages.length - 1]?.id ?? null : null;
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [selectedId, messages.length]);
+  }, [selectedId, lastMsgId]);
 
   function handleDragEnter(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
@@ -260,13 +268,15 @@ export function DesktopChatPanel({
       )}
 
       {notifOpen && (
-        <NotificationSettings
-          prefs={notificationPrefs}
-          orgPolicy={orgSettings?.notification_policy}
-          onChange={(next) => void onUpdateNotificationPrefs(next)}
-          onTestNotification={onTestNotification}
-          onClose={() => setNotifOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <NotificationSettings
+            prefs={notificationPrefs}
+            orgPolicy={orgSettings?.notification_policy}
+            onChange={(next) => void onUpdateNotificationPrefs(next)}
+            onTestNotification={onTestNotification}
+            onClose={() => setNotifOpen(false)}
+          />
+        </Suspense>
       )}
 
       {newDmOpen && (
@@ -488,32 +498,40 @@ export function DesktopChatPanel({
         }
         rightPanel={
           rightPanel === 'members' && selectedConv ? (
-            <GroupMemberList
-              members={selectedConv.members ?? []}
-              availableEmployees={employees}
-              canManage={canManageGroup}
-              onClose={() => setRightPanel('none')}
-              onAddMember={(email) => void onManageGroupMember(selectedConv.id, 'add', email)}
-              onRemoveMember={(email) => void onManageGroupMember(selectedConv.id, 'remove', email)}
-              onToggleAdmin={(email, role) => void onManageGroupMember(selectedConv.id, 'set_role', email, role)}
-              onLeaveGroup={() => void onManageGroupMember(selectedConv.id, 'leave')}
-            />
+            <Suspense fallback={null}>
+              <GroupMemberList
+                members={selectedConv.members ?? []}
+                availableEmployees={employees}
+                canManage={canManageGroup}
+                onClose={() => setRightPanel('none')}
+                onAddMember={(email) => void onManageGroupMember(selectedConv.id, 'add', email)}
+                onRemoveMember={(email) => void onManageGroupMember(selectedConv.id, 'remove', email)}
+                onToggleAdmin={(email, role) => void onManageGroupMember(selectedConv.id, 'set_role', email, role)}
+                onLeaveGroup={() => void onManageGroupMember(selectedConv.id, 'leave')}
+              />
+            </Suspense>
           ) : rightPanel === 'files' ? (
-            <SharedFilesPanel
-              attachments={sharedAttachments}
-              onClose={() => setRightPanel('none')}
-              onDownload={(att) => void onDownloadAttachment(att)}
-            />
+            <Suspense fallback={null}>
+              <SharedFilesPanel
+                attachments={sharedAttachments}
+                onClose={() => setRightPanel('none')}
+                onDownload={(att) => void onDownloadAttachment(att)}
+              />
+            </Suspense>
           ) : undefined
         }
       />
 
-      <GroupCreationModal
-        open={groupModalOpen}
-        employees={employees}
-        onClose={() => setGroupModalOpen(false)}
-        onCreate={onCreateGroup}
-      />
+      {groupModalOpen && (
+        <Suspense fallback={null}>
+          <GroupCreationModal
+            open={groupModalOpen}
+            employees={employees}
+            onClose={() => setGroupModalOpen(false)}
+            onCreate={onCreateGroup}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

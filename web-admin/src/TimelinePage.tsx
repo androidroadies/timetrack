@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
-import { Modal, SearchInput, SegmentedControl } from './components';
+import { AlertBanner, Modal, SearchInput, SegmentedControl } from './components';
 import { formatTimeOnly, getZonedHourAndMinutes } from './formatters';
 import {
   Camera,
@@ -126,6 +127,7 @@ export function TimelinePage({
   const [shotFilter, setShotFilter] = useState<'all' | 'flagged' | 'flagged_by_me'>('all');
   const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
   const [flaggingId, setFlaggingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
   const [previewShot, setPreviewShot] = useState<Shot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const batchCounter = useRef(0);
@@ -138,6 +140,11 @@ export function TimelinePage({
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [users, search]);
 
+  const timelinePage = useTablePage(activeUsers, search, date);
+  const visibleUserIdsKey = timelinePage.items.map(u => u.user_id).join(',');
+  const visibleUsersRef = useRef<User[]>(timelinePage.items);
+  visibleUsersRef.current = timelinePage.items;
+
   const fetchAllForDate = useCallback(async (targetDate: string, targetUsers: User[]) => {
     const requestId = ++batchCounter.current;
     if (targetUsers.length === 0) {
@@ -146,11 +153,13 @@ export function TimelinePage({
       return;
     }
     setRefreshing(true);
-    const initial: Record<string, EmployeeDayData> = {};
-    for (const u of targetUsers) {
-      initial[u.user_id] = { userId: u.user_id, shots: [], segments: [], applicationLogs: [], loading: true };
-    }
-    setDayData(initial);
+    setDayData(prev => {
+      const next = { ...prev };
+      for (const u of targetUsers) {
+        next[u.user_id] = { userId: u.user_id, shots: [], segments: [], applicationLogs: [], loading: true };
+      }
+      return next;
+    });
 
     let cursor = 0;
     async function worker() {
@@ -194,9 +203,12 @@ export function TimelinePage({
   }, [loadGallery]);
 
   useEffect(() => {
-    const list = users.filter(u => u.status === 'active');
-    void fetchAllForDate(date, list);
-  }, [date, users, fetchAllForDate]);
+    setDayData({});
+  }, [date]);
+
+  useEffect(() => {
+    void fetchAllForDate(date, visibleUsersRef.current);
+  }, [date, visibleUserIdsKey, fetchAllForDate]);
 
   // Precompute hourly buckets per employee once per data update for snappy rendering
   const hourlySummaries = useMemo(() => {
@@ -293,7 +305,7 @@ export function TimelinePage({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => void fetchAllForDate(date, users.filter(u => u.status === 'active'))}
+            onClick={() => void fetchAllForDate(date, timelinePage.items)}
             disabled={refreshing}
           >
             <RefreshCw size={14} className={refreshing ? 'spin' : ''} />
@@ -302,6 +314,12 @@ export function TimelinePage({
         </div>
       </div>
 
+      {actionError && (
+        <AlertBanner tone="error" onDismiss={() => setActionError('')} className="mb-3">
+          {actionError}
+        </AlertBanner>
+      )}
+
       <div className="timeline-legend-bar">
         <span className="legend-item"><span className="legend-dot active" /> Active</span>
         <span className="legend-item"><span className="legend-dot idle" /> Idle</span>
@@ -309,41 +327,47 @@ export function TimelinePage({
         <span className="legend-hint">Click any hour block to view screenshots &amp; activity details</span>
       </div>
 
-      <div className="timeline-matrix-wrap" tabIndex={0} role="region" aria-label="Employee hourly timeline">
-        <table className="timeline-matrix">
-          <thead>
-            <tr>
-              <th className="timeline-emp-col">Employee</th>
-              {HOURS.map(h => (
-                <th key={h} className="timeline-hour-col" title={formatHourRange(h)}>
-                  {formatHourShort(h)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {activeUsers.length === 0 ? (
+      <TableFrame label="Employee timeline" pagination={timelinePage}>
+        <div className="timeline-matrix-wrap" tabIndex={0} role="region" aria-label="Employee hourly timeline">
+          <table className="timeline-matrix">
+            <thead>
               <tr>
-                <td colSpan={25} className="timeline-empty-row">
-                  No active employees match your filter.
-                </td>
+                <th className="timeline-emp-col">Employee</th>
+                {HOURS.map(h => (
+                  <th key={h} className="timeline-hour-col" title={formatHourRange(h)}>
+                    {formatHourShort(h)}
+                  </th>
+                ))}
               </tr>
-            ) : (
-              activeUsers.map(user => {
-                const emp = dayData[user.user_id];
-                const buckets = hourlySummaries.get(user.user_id);
-                return (
-                  <tr key={user.user_id}>
-                    <td className="timeline-emp-cell">
-                      <button
-                        type="button"
-                        className="emp-link-btn timeline-emp-name"
-                        onClick={() => onSelectEmployee?.(user, date)}
-                      >
-                        {user.name}
-                      </button>
-                      <div className="timeline-emp-email">{user.email}</div>
-                    </td>
+            </thead>
+            <tbody>
+              {timelinePage.items.length === 0 ? (
+                <tr>
+                  <td colSpan={25} className="timeline-empty-row">
+                    No active employees match your filter.
+                  </td>
+                </tr>
+              ) : (
+                timelinePage.items.map(user => {
+                  const emp = dayData[user.user_id];
+                  const buckets = hourlySummaries.get(user.user_id);
+                  return (
+                    <tr key={user.user_id}>
+                      <td className="timeline-emp-cell">
+                        <button
+                          type="button"
+                          className="emp-link-btn timeline-emp-name"
+                          onClick={() => onSelectEmployee?.(user, date)}
+                        >
+                          {user.name}
+                        </button>
+                        <div className="timeline-emp-email">{user.email}</div>
+                        {emp?.error && (
+                          <div className="text-[11px] text-[var(--danger-text)]" title={emp.error}>
+                            Load failed — click Refresh
+                          </div>
+                        )}
+                      </td>
                     {HOURS.map(hour => {
                       const b = buckets?.[hour];
                       const activeSec = b?.activeSec ?? 0;
@@ -381,6 +405,7 @@ export function TimelinePage({
           </tbody>
         </table>
       </div>
+      </TableFrame>
 
       {selectedCell && modalDetails && (
         <Modal
@@ -459,6 +484,7 @@ export function TimelinePage({
                                   onClick={async () => {
                                     if (!selectedCell) return;
                                     setFlaggingId(shot.id);
+                                    setActionError('');
                                     try {
                                       const res = await onFlagShot(shot.id, !shot.is_flagged);
                                       setDayData(prev => {
@@ -481,6 +507,8 @@ export function TimelinePage({
                                           ? { ...prev, is_flagged: res.is_flagged, flagged_by: res.flagged_by }
                                           : prev
                                       );
+                                    } catch (err) {
+                                      setActionError(err instanceof Error ? err.message : 'Failed to flag screenshot.');
                                     } finally {
                                       setFlaggingId(null);
                                     }

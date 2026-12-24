@@ -59,11 +59,15 @@ describe('Multi-Organization & Super Admin Implementation', () => {
       path.join(root, 'web-admin/src/main.tsx'),
       'utf8',
     );
+    const webLanding = fs.readFileSync(
+      path.join(root, 'web-admin/src/LandingPage.tsx'),
+      'utf8',
+    );
     expect(apiCode).toContain("if (action === 'signup_organization')");
     expect(apiCode).toContain('async function provisionOrganization(');
     expect(apiCode).toContain("consume_admin_login_attempt', { p_key: await digest('signup-ip:' + clientIp)");
     expect(apiCode).toContain("consume_admin_login_attempt', { p_key: await digest('signup-email:' + adminEmail)");
     expect(webMain).toContain("api<Session>('signup_organization'");
-    expect(webMain).toContain('Create organization');
+    expect(webLanding).toContain('Create organization');
   });
 });

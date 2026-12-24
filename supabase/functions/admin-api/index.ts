@@ -139,6 +139,19 @@ function sanitizeStorageConfig(raw: unknown): Record<string, unknown> {
   return cfg
 }
 
+function resolveClientIp(req: Request): string {
+  const cfIp = req.headers.get('cf-connecting-ip')?.trim()
+  if (cfIp) return cfIp
+  const realIp = req.headers.get('x-real-ip')?.trim()
+  if (realIp) return realIp
+  const xff = req.headers.get('x-forwarded-for')
+  if (xff) {
+    const hops = xff.split(',').map((s) => s.trim()).filter(Boolean)
+    if (hops.length > 0) return hops[hops.length - 1]
+  }
+  return ''
+}
+
 function mapSegmentAudit(segment: { id: string; type: string; start_at: string; reason: string | null }, pauseReason: string | null) {
   if (segment.reason === 'day_rollover') return null
   if (segment.type === 'idle') return { action: 'idle_started', details: 'No mouse/keyboard activity' }
@@ -533,14 +546,14 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
       const password = typeof body.password === 'string' ? body.password : ''
       if (!password || password.length > 128) fail(401, 'Invalid email or password')
 
-      const clientIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || ''
+      const clientIp = resolveClientIp(req)
       if (clientIp) {
-        const ipRateRes = await db.rpc('consume_rate_limit', {
+        const ipAllowed = checked(await db.rpc('consume_rate_limit', {
           p_key: await digest('login-ip:' + clientIp),
           p_max_attempts: 30,
           p_window_minutes: 15,
-        })
-        if (!ipRateRes.error && ipRateRes.data === false) {
+        }))
+        if (!ipAllowed) {
           fail(429, 'Too many attempts. Try again in 15 minutes.')
         }
       }
@@ -602,9 +615,11 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         ? body.timezone.trim().slice(0, 100) : 'Asia/Kolkata'
       if (!isValidTimeZone(timezone)) fail(400, 'Invalid timezone')
 
-      const clientIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
-      const ipAllowed = checked(await db.rpc('consume_admin_login_attempt', { p_key: await digest('signup-ip:' + clientIp) }))
-      if (!ipAllowed) fail(429, 'Too many signup attempts. Try again in 15 minutes.')
+      const clientIp = resolveClientIp(req)
+      if (clientIp) {
+        const ipAllowed = checked(await db.rpc('consume_admin_login_attempt', { p_key: await digest('signup-ip:' + clientIp) }))
+        if (!ipAllowed) fail(429, 'Too many signup attempts. Try again in 15 minutes.')
+      }
       const emailAllowed = checked(await db.rpc('consume_admin_login_attempt', { p_key: await digest('signup-email:' + adminEmail) }))
       if (!emailAllowed) fail(429, 'Too many signup attempts. Try again in 15 minutes.')
 
@@ -657,12 +672,13 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         return { ok: true }
       }
       if (action === 'desktop_settings') {
-        const settings = checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single())
-        const today = getLocalDate(new Date(), settings.timezone)
-        const [shift, teamCtx] = await Promise.all([
-          resolveEmployeeShift({ db, checked }, orgId, user.user_id, today),
+        const [settingsRes, teamCtx] = await Promise.all([
+          db.from('workspace_settings').select('*').eq('organization_id', orgId).single(),
           loadTeamHierarchy(db, checked, orgId),
         ])
+        const settings = checked(settingsRes)
+        const today = getLocalDate(new Date(), settings.timezone)
+        const shift = await resolveEmployeeShift({ db, checked }, orgId, user.user_id, today, teamCtx)
         if (shift) {
           settings.working_hours_start = shift.start_time.slice(0, 5)
           settings.working_hours_end = shift.end_time.slice(0, 5)
@@ -1203,9 +1219,10 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
           deletedImages += paths.length
         }
         const driveIds = shots.filter((s: { storage_bucket: string; storage_path: string }) => s.storage_bucket === 'google_drive' && s.storage_path).map((s: { storage_path: string }) => s.storage_path)
-        for (const fileId of driveIds) {
-          await driveApi.deleteFile(fileId)
-          deletedImages += 1
+        for (let i = 0; i < driveIds.length; i += 10) {
+          const chunk = driveIds.slice(i, i + 10)
+          await Promise.all(chunk.map((fileId: string) => driveApi.deleteFile(fileId)))
+          deletedImages += chunk.length
         }
         if (shots.length < 100) break
         offset += 100
@@ -1225,6 +1242,9 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         offset += 100
       }
 
+      // Clear child tables with ON DELETE RESTRICT FKs (shift_id / leave_type_id) before cascading org deletion
+      checked(await db.from('employee_shift_assignments').delete().eq('organization_id', orgId))
+      checked(await db.from('leave_requests').delete().eq('organization_id', orgId))
       checked(await db.from('organizations').delete().eq('id', orgId))
       await adminAudit({
         actor_user_id: admin.user_id, actor_email: admin.email, actor_role: admin.role,
@@ -1261,9 +1281,13 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
     if (action === 'live_screen') return adminLiveScreen(admin, orgId, body)
     if (action === 'admin_chat') return handleAdminChat({ db, fail, checked, adminAudit }, admin, orgId, body)
 
-    async function enrichUsersWithTeamAndShift(rawUsers: Array<Record<string, unknown>>, targetDate: string) {
+    async function enrichUsersWithTeamAndShift(
+      rawUsers: Array<Record<string, unknown>>,
+      targetDate: string,
+      preloadedTeamCtx?: Awaited<ReturnType<typeof loadTeamHierarchy>>,
+    ) {
       const [teamCtx, shiftsRes, assignRes] = await Promise.all([
-        loadTeamHierarchy(db, checked, orgId),
+        preloadedTeamCtx ? Promise.resolve(preloadedTeamCtx) : loadTeamHierarchy(db, checked, orgId),
         db.from('work_shifts').select('id,name,is_default,is_active').eq('organization_id', orgId).eq('is_active', true),
         db.from('employee_shift_assignments').select('user_id,shift_id,effective_from,effective_to').eq('organization_id', orgId).order('effective_from', { ascending: false }),
       ])
@@ -1307,16 +1331,38 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
     }
 
     if (action === 'dashboard') {
-      const settings = checked(await db.from('workspace_settings').select('*').eq('organization_id', orgId).single())
+      const [settingsRes, teamCtx] = await Promise.all([
+        db.from('workspace_settings').select('*').eq('organization_id', orgId).single(),
+        loadTeamHierarchy(db, checked, orgId),
+      ])
+      const settings = checked(settingsRes)
       const today = body.date == null ? getLocalDate(new Date(), settings.timezone) : dateField(body.date)
+      const allowedUsers = getAuthorizedUserIdsForManager(admin, teamCtx)
+      const allowedUserList = allowedUsers === null ? null : [...allowedUsers]
+      const visibleUserList = allowedUsers === null ? null : [...new Set([...allowedUsers, admin.user_id])]
+
       let usersQuery = db.from('approved_users').select(userFields).eq('organization_id', orgId)
       if (admin.role !== 'super_admin') usersQuery = usersQuery.neq('role', 'super_admin')
+      if (visibleUserList !== null) usersQuery = usersQuery.in('user_id', visibleUserList)
+
+      const hasScopedUsers = allowedUserList === null || allowedUserList.length > 0
+      let devicesQuery = db.from('device_status').select('*').eq('organization_id', orgId)
+      let activitiesQuery = db.from('daily_activities').select('*').eq('organization_id', orgId).eq('local_date', today)
+      let segmentsQuery = db.from('time_segments').select('*').eq('organization_id', orgId).eq('local_date', today)
+      if (allowedUserList !== null && allowedUserList.length > 0) {
+        devicesQuery = devicesQuery.in('user_id', allowedUserList)
+        activitiesQuery = activitiesQuery.in('user_id', allowedUserList)
+        segmentsQuery = segmentsQuery.in('user_id', allowedUserList)
+      }
+
+      // admin_daily_usage is organization-wide; never expose cross-team app/site usage to team-scoped managers
+      const shouldIncludeUsage = body.includeUsage === true && admin.role !== 'manager'
       const [users, devices, activities, segments, usage] = await Promise.all([
         usersQuery.order('name').limit(1000),
-        db.from('device_status').select('*').eq('organization_id', orgId).order('last_seen', { ascending: false }).limit(2000),
-        db.from('daily_activities').select('*').eq('organization_id', orgId).eq('local_date', today).limit(2000),
-        db.from('time_segments').select('*').eq('organization_id', orgId).eq('local_date', today).order('start_at', { ascending: false }).limit(500),
-        body.includeUsage === true
+        hasScopedUsers ? devicesQuery.order('last_seen', { ascending: false }).limit(2000) : Promise.resolve({ data: [], error: null }),
+        hasScopedUsers ? activitiesQuery.limit(2000) : Promise.resolve({ data: [], error: null }),
+        hasScopedUsers ? segmentsQuery.order('start_at', { ascending: false }).limit(500) : Promise.resolve({ data: [], error: null }),
+        shouldIncludeUsage
           ? db.rpc('admin_daily_usage', { p_organization_id: orgId, p_date: today })
           : null,
       ])
@@ -1327,9 +1373,10 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
           details: `Accessed organization dashboard (${orgId})`,
         })
       }
-      const { enriched: enrichedUsers, allowedUsers } = await enrichUsersWithTeamAndShift(
+      const { enriched: enrichedUsers } = await enrichUsersWithTeamAndShift(
         (checked(users) ?? []) as Array<Record<string, unknown>>,
         today,
+        teamCtx,
       )
       const rawDevices = (checked(devices) ?? []) as Array<{ user_id: string; device_id: string; status: string }>
       const deviceRows = allowedUsers === null
@@ -1340,13 +1387,19 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
           .filter((d: { status: string }) => d.status === 'paused_manual')
           .map((d: { user_id: string; device_id: string }) => `${d.user_id}:${d.device_id}`),
       )
+      const pausedUserIds = [...new Set(
+        deviceRows
+          .filter((d: { status: string }) => d.status === 'paused_manual')
+          .map((d: { user_id: string }) => d.user_id),
+      )]
       const pauseReasonMap = new Map<string, string>()
-      if (pausedDeviceKeys.size > 0) {
+      if (pausedDeviceKeys.size > 0 && pausedUserIds.length > 0) {
         const pauseLogs = checked(
           await db.from('employee_audit_logs')
             .select('user_id,device_id,details')
             .eq('organization_id', orgId)
             .eq('action', 'manual_pause')
+            .in('user_id', pausedUserIds)
             .order('timestamp', { ascending: false })
             .limit(200),
         ) ?? []
@@ -1382,6 +1435,10 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         if (!target || target.organization_id !== orgId) fail(403, 'Access denied')
         if (allowedUsers !== null && !allowedUsers.has(userId)) fail(403, 'Access denied')
       }
+      if (allowedUsers !== null && allowedUsers.size === 0) {
+        return { rows: [], startDate: start, endDate: end }
+      }
+      const allowedUserList = allowedUsers === null ? null : [...allowedUsers]
       const rows = []
       let total = 0
       for (let offset = 0; ;) {
@@ -1390,6 +1447,7 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
           .eq('organization_id', orgId)
           .gte('local_date', start).lte('local_date', end)
         if (userId) query = query.eq('user_id', userId)
+        else if (allowedUserList !== null) query = query.in('user_id', allowedUserList)
         const result = await query
           .order('local_date').order('user_id').order('device_id').range(offset, offset + 999)
         const page = checked(result) ?? []
@@ -1456,12 +1514,18 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
       return { ok: true, id: screenshotId, is_flagged: flagged, flagged_by: nextFlaggedBy }
     }
     if (action === 'users') {
-      const settings = checked(await db.from('workspace_settings').select('timezone').eq('organization_id', orgId).maybeSingle())
+      const [settingsRes, teamCtx] = await Promise.all([
+        db.from('workspace_settings').select('timezone').eq('organization_id', orgId).maybeSingle(),
+        loadTeamHierarchy(db, checked, orgId),
+      ])
+      const settings = checked(settingsRes)
       const today = getLocalDate(new Date(), settings?.timezone || 'Asia/Kolkata')
+      const allowedUsers = getAuthorizedUserIdsForManager(admin, teamCtx)
       let query = db.from('approved_users').select(userFields).eq('organization_id', orgId)
       if (admin.role !== 'super_admin') query = query.neq('role', 'super_admin')
+      if (allowedUsers !== null) query = query.in('user_id', [...new Set([...allowedUsers, admin.user_id])])
       const rawUsers = (checked(await query.order('name').limit(1000)) ?? []) as Array<Record<string, unknown>>
-      const { enriched } = await enrichUsersWithTeamAndShift(rawUsers, today)
+      const { enriched } = await enrichUsersWithTeamAndShift(rawUsers, today, teamCtx)
       return { users: enriched }
     }
     if (action === 'save_user') {
@@ -1513,22 +1577,35 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
 
         const oldEmail = String(existing.email).trim().toLowerCase()
         if (oldEmail !== email) {
-          // Migrate email-keyed chat rows so renamed users keep their chats and the old email cannot be hijacked later
-          await db.from('chat_conversation_members').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail)
-          await db.from('chat_messages').update({ sender_email: email }).eq('organization_id', orgId).eq('sender_email', oldEmail)
-          await db.from('chat_user_presence').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail)
-          await db.from('chat_employee_permissions').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail)
+          // Migrate all email-keyed chat rows so renamed users keep their chats and the old email cannot be hijacked later
+          const migrationResults = await Promise.all([
+            db.from('chat_conversation_members').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail),
+            db.from('chat_messages').update({ sender_email: email }).eq('organization_id', orgId).eq('sender_email', oldEmail),
+            db.from('chat_message_reactions').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail),
+            db.from('chat_message_receipts').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail),
+            db.from('chat_message_attachments').update({ uploader_email: email }).eq('organization_id', orgId).eq('uploader_email', oldEmail),
+            db.from('chat_user_presence').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail),
+            db.from('chat_employee_permissions').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail),
+          ])
+          for (const mr of migrationResults) checked(mr)
           const dmConvs = (checked(
             await db.from('chat_conversations').select('id,direct_pair_key').eq('organization_id', orgId).eq('type', 'direct'),
           ) ?? []) as Array<{ id: string; direct_pair_key: string | null }>
+          const dmUpdates: Array<Promise<{ data: unknown; error: unknown }>> = []
           for (const c of dmConvs) {
             if (!c.direct_pair_key) continue
             const parts = c.direct_pair_key.split('|')
             if (parts.length === 2 && parts.includes(oldEmail)) {
               const other = parts[0] === oldEmail ? parts[1] : parts[0]
               const nextKey = email < other ? `${email}|${other}` : `${other}|${email}`
-              await db.from('chat_conversations').update({ direct_pair_key: nextKey }).eq('id', c.id).eq('organization_id', orgId)
+              dmUpdates.push(
+                db.from('chat_conversations').update({ direct_pair_key: nextKey }).eq('id', c.id).eq('organization_id', orgId),
+              )
             }
+          }
+          if (dmUpdates.length > 0) {
+            const dmRes = await Promise.all(dmUpdates)
+            for (const r of dmRes) checked(r)
           }
           await cleanupUserCalls({ db, checked }, orgId, oldEmail)
         }
@@ -1644,9 +1721,10 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         const driveIds = shots
           .filter((s: { storage_bucket: string; storage_path: string }) => s.storage_bucket === 'google_drive' && s.storage_path)
           .map((s: { storage_path: string }) => s.storage_path)
-        for (const fileId of driveIds) {
-          await driveApi.deleteFile(fileId)
-          deletedImages += 1
+        for (let i = 0; i < driveIds.length; i += 10) {
+          const chunk = driveIds.slice(i, i + 10)
+          await Promise.all(chunk.map((fileId: string) => driveApi.deleteFile(fileId)))
+          deletedImages += chunk.length
         }
         checked(await db.from('screenshots')
           .delete()
@@ -1656,6 +1734,8 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
       }
 
       // Clean up email-keyed chat & active call state (not linked by FK to approved_users)
+      // Mark group memberships removed, keep DM peer membership for the remaining employee's history,
+      // and tombstone direct_pair_key ('deleted:<email>:<id>') + archive the DM so a recycled email can never read old DMs
       const normalizedEmail = String(existing.email).trim().toLowerCase()
       await cleanupUserCalls({ db, checked }, orgId, normalizedEmail)
       const activeMemberships = checked(await db.from('chat_conversation_members')
@@ -1665,12 +1745,11 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         .is('removed_at', null)) ?? []
       if (activeMemberships.length) {
         const convIds = [...new Set(activeMemberships.map((m: { conversation_id: string }) => m.conversation_id))]
-        const groupConvs = checked(await db.from('chat_conversations')
-          .select('id')
+        const convs = (checked(await db.from('chat_conversations')
+          .select('id,type,direct_pair_key')
           .eq('organization_id', orgId)
-          .eq('type', 'group')
-          .in('id', convIds)) ?? []
-        const groupIds = groupConvs.map((c: { id: string }) => c.id)
+          .in('id', convIds)) ?? []) as Array<{ id: string; type: string; direct_pair_key: string | null }>
+        const groupIds = convs.filter((c) => c.type === 'group').map((c) => c.id)
         if (groupIds.length) {
           checked(await db.from('chat_conversation_members')
             .update({ removed_at: now })
@@ -1678,6 +1757,22 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
             .eq('employee_email', normalizedEmail)
             .in('conversation_id', groupIds)
             .is('removed_at', null))
+        }
+        const directConvs = convs.filter((c) => c.type === 'direct')
+        if (directConvs.length > 0) {
+          const tombstoneRes = await Promise.all(
+            directConvs.map((dc) =>
+              db.from('chat_conversations')
+                .update({
+                  direct_pair_key: `deleted:${normalizedEmail}:${dc.id}`,
+                  archived_at: now,
+                  updated_at: now,
+                })
+                .eq('id', dc.id)
+                .eq('organization_id', orgId),
+            ),
+          )
+          for (const r of tombstoneRes) checked(r)
         }
       }
       checked(await db.from('chat_user_presence')
@@ -1766,7 +1861,11 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
     if (action === 'logs') {
       const teamCtx = admin.role === 'manager' ? await loadTeamHierarchy(db, checked, orgId) : null
       const allowedUsers = teamCtx ? getAuthorizedUserIdsForManager(admin, teamCtx) : null
+      if (allowedUsers !== null && allowedUsers.size === 0) {
+        return { logs: [] }
+      }
       let query = db.from('employee_audit_logs').select('*').eq('organization_id', orgId)
+      if (allowedUsers !== null) query = query.in('user_id', [...allowedUsers])
       if (body.eventAction != null && body.eventAction !== 'all') {
         query = query.eq('action', stringField(body.eventAction, 'event action', 64))
       }

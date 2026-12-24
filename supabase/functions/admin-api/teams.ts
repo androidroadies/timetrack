@@ -438,13 +438,27 @@ export async function handleTeamAction(
       ? employeeUsers.filter((u) => !ctx.memberTeamByUserId.has(u.user_id))
       : []
 
+    const authorizedUserIds = getAuthorizedUserIdsForManager(actor, ctx)
+    const visibleManagerIds = new Set<string>()
+    if (!isFullAdmin) {
+      visibleManagerIds.add(actor.user_id)
+      if (authorizedUserIds) {
+        for (const uid of authorizedUserIds) visibleManagerIds.add(uid)
+      }
+      for (const team of visibleTeams) {
+        if (team.manager_user_id) visibleManagerIds.add(team.manager_user_id)
+      }
+    }
+
     return {
       teams: enrichedTeams,
       totalTeams: enrichedTeams.length,
       unassignedCount: unassignedEmployees.length,
       canManageAllTeams: isFullAdmin,
       shifts,
-      managers: allUsers.filter((u) => u.status === 'active'),
+      managers: allUsers.filter(
+        (u) => u.status === 'active' && (isFullAdmin || visibleManagerIds.has(u.user_id)),
+      ),
     }
   }
 
@@ -854,6 +868,16 @@ export async function handleTeamAction(
     const nowIso = new Date().toISOString()
     const existingMemberIds = ctx.memberUserIdsByTeamId.get(teamId) ?? []
 
+    // Managers cannot unassign employees or promote child teams to root (outside their hierarchy)
+    if (!isFullAdmin) {
+      if (existingMemberIds.length > 0 && !reassignEmployeesTo) {
+        fail(403, 'Team managers must reassign existing team members to an authorized team before deleting this team')
+      }
+      if (directChildren.length > 0 && reassignChildrenTo === null && !team.parent_team_id) {
+        fail(403, 'Team managers must reassign sub-teams to an authorized parent team before deleting this team')
+      }
+    }
+
     // 1. Reassign or unassign members (never delete employee accounts!)
     if (existingMemberIds.length > 0) {
       if (reassignEmployeesTo) {
@@ -873,19 +897,19 @@ export async function handleTeamAction(
       }
     }
 
-    // 2. Reassign child teams (or promote to team's parent / root)
+    // 2. Reassign child teams in a single batched update (managers never promote to root)
     if (directChildren.length > 0) {
       const targetParent = reassignChildrenTo !== null
         ? reassignChildrenTo
-        : (body.promoteChildrenToParent === true ? team.parent_team_id : null)
-      for (const child of directChildren) {
-        checked(
-          await db.from('teams')
-            .update({ parent_team_id: targetParent, updated_at: nowIso })
-            .eq('id', child.id)
-            .eq('organization_id', orgId),
-        )
-      }
+        : (!isFullAdmin
+          ? team.parent_team_id
+          : (body.promoteChildrenToParent === true ? team.parent_team_id : null))
+      checked(
+        await db.from('teams')
+          .update({ parent_team_id: targetParent, updated_at: nowIso })
+          .eq('organization_id', orgId)
+          .eq('parent_team_id', teamId),
+      )
     }
 
     // 3. Delete the team (historical alert_logs retain team_name_snapshot with team_id set to null)
@@ -944,12 +968,15 @@ export async function handleTeamAction(
       fail(404, 'One or more selected employees do not belong to this organization')
     }
 
-    // If manager is moving members, ensure source teams are also within authorized scope
+    // If manager is adding/moving members, strictly require users to already be inside authorized scope (never unassigned or admins)
     if (!isFullAdmin) {
+      if (orgUsers.some((u) => u.role === 'admin')) {
+        fail(403, 'Team managers cannot reassign organization administrators')
+      }
       for (const uid of userIds) {
         const currentTeamId = ctx.memberTeamByUserId.get(uid)
-        if (currentTeamId && !authorizedTeamIds!.has(currentTeamId)) {
-          fail(403, 'Cannot move employees belonging to a team outside your management scope')
+        if (!currentTeamId || !authorizedTeamIds!.has(currentTeamId)) {
+          fail(403, 'Cannot assign or move employees outside your management scope')
         }
       }
     }
@@ -990,6 +1017,9 @@ export async function handleTeamAction(
   }
 
   if (action === 'remove_team_members') {
+    if (!isFullAdmin) {
+      fail(403, 'Only organization administrators can unassign employees from teams')
+    }
     const teamId = String(body.teamId ?? '').trim()
     if (!isValidUuid(teamId)) fail(400, 'Invalid team ID')
     assertTeamAccess(teamId)

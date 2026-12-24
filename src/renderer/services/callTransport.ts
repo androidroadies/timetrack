@@ -36,10 +36,13 @@ interface PeerSlot {
   polite: boolean;
   makingOffer: boolean;
   ignoreOffer: boolean;
-  iceRestarted: boolean;
+  isSettingRemoteAnswerPending: boolean;
+  iceRestartCount: number;
+  signalingChain: Promise<void>;
+  outboundSignalChain: Promise<void>;
   pendingIce: RTCIceCandidateInit[];
   outboundIceBuffer: RTCIceCandidateInit[];
-  outboundIceTimer: number | null;
+  outboundIceTimer: ReturnType<typeof setTimeout> | null;
   audioSender: RTCRtpSender | null;
   cameraSender: RTCRtpSender | null;
   screenSender: RTCRtpSender | null;
@@ -161,7 +164,10 @@ export class WebRtcMeshTransport implements CallMediaTransport {
       polite: isPolitePeer(this.myEmail, remoteEmail),
       makingOffer: false,
       ignoreOffer: false,
-      iceRestarted: false,
+      isSettingRemoteAnswerPending: false,
+      iceRestartCount: 0,
+      signalingChain: Promise.resolve(),
+      outboundSignalChain: Promise.resolve(),
       pendingIce: [],
       outboundIceBuffer: [],
       outboundIceTimer: null,
@@ -176,14 +182,16 @@ export class WebRtcMeshTransport implements CallMediaTransport {
     };
 
     pc.onicecandidate = (event) => {
-      if (this.disposed || !event.candidate) return;
+      if (this.disposed) return;
+      if (!event.candidate) {
+        this.flushOutboundIce(slot);
+        return;
+      }
       slot.outboundIceBuffer.push(event.candidate.toJSON());
       if (slot.outboundIceTimer === null) {
-        slot.outboundIceTimer = window.setTimeout(() => {
+        slot.outboundIceTimer = globalThis.setTimeout(() => {
           slot.outboundIceTimer = null;
-          if (this.disposed || slot.outboundIceBuffer.length === 0) return;
-          const batch = slot.outboundIceBuffer.splice(0, slot.outboundIceBuffer.length);
-          void this.sendSignal(remoteEmail, 'ice', { candidates: batch }).catch(() => undefined);
+          this.flushOutboundIce(slot);
         }, 120);
       }
     };
@@ -229,22 +237,80 @@ export class WebRtcMeshTransport implements CallMediaTransport {
       }
     };
 
-    pc.onconnectionstatechange = () => {
-      if (this.disposed) return;
-      if (pc.connectionState === 'connected') {
-        slot.iceRestarted = false;
-      } else if (pc.connectionState === 'failed' && !slot.iceRestarted && !slot.polite) {
-        slot.iceRestarted = true;
+    const handleConnectionState = () => {
+      if (this.disposed || this.peers.get(remoteEmail) !== slot) return;
+      if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        slot.iceRestartCount = 0;
+      } else if (
+        (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') &&
+        slot.iceRestartCount < 2 &&
+        !slot.polite
+      ) {
+        slot.iceRestartCount += 1;
         void this.negotiateOffer(slot, true);
       }
       this.emitPeersChanged();
     };
+
+    pc.onconnectionstatechange = handleConnectionState;
+    pc.oniceconnectionstatechange = handleConnectionState;
 
     this.peers.set(remoteEmail, slot);
 
     // Attach current local tracks (or recvonly audio transceiver for listen-only participants)
     void this.attachInitialMedia(slot);
     return slot;
+  }
+
+  private isSlotOpen(slot: PeerSlot): boolean {
+    return !this.disposed && this.peers.get(slot.email) === slot && slot.pc.signalingState !== 'closed';
+  }
+
+  private flushOutboundIce(slot: PeerSlot): void {
+    if (slot.outboundIceTimer !== null) {
+      globalThis.clearTimeout(slot.outboundIceTimer);
+      slot.outboundIceTimer = null;
+    }
+    if (!this.isSlotOpen(slot) || slot.outboundIceBuffer.length === 0) return;
+    const batch = slot.outboundIceBuffer.splice(0, slot.outboundIceBuffer.length);
+    void this.sendSignal(slot.email, 'ice', { candidates: batch }).catch(() => undefined);
+  }
+
+  private enqueueSignaling(slot: PeerSlot, task: () => Promise<void>): Promise<void> {
+    const run = slot.signalingChain.then(async () => {
+      if (!this.isSlotOpen(slot)) return;
+      await task();
+    });
+    slot.signalingChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private enqueueOutboundSdp(
+    slot: PeerSlot,
+    signalType: ChatCallSignalType,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const run = slot.outboundSignalChain.then(async () => {
+      const delays = [0, 350, 700];
+      for (let attempt = 0; attempt < delays.length; attempt++) {
+        if (!this.isSlotOpen(slot)) return;
+        const delayMs = delays[attempt] ?? 0;
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => {
+            globalThis.setTimeout(resolve, delayMs);
+          });
+          if (!this.isSlotOpen(slot)) return;
+        }
+        try {
+          await this.sendSignal(slot.email, signalType, payload);
+          return;
+        } catch {
+          // Retry transient signaling failures before giving up
+        }
+      }
+    });
+    slot.outboundSignalChain = run.catch(() => undefined);
+    return run;
   }
 
   private async attachInitialMedia(slot: PeerSlot): Promise<void> {
@@ -332,22 +398,31 @@ export class WebRtcMeshTransport implements CallMediaTransport {
   }
 
   private async negotiateOffer(slot: PeerSlot, iceRestart = false): Promise<void> {
-    if (this.disposed || slot.pc.signalingState === 'closed' || slot.makingOffer) return;
-    try {
-      slot.makingOffer = true;
-      const offer = await slot.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
-      if (this.disposed || slot.pc.signalingState !== 'stable') return;
-      await slot.pc.setLocalDescription(offer);
-      const localDesc = slot.pc.localDescription;
-      if (!localDesc) return;
-      await this.sendSignal(slot.email, 'offer', {
-        sdp: { type: localDesc.type, sdp: localDesc.sdp },
+    if (!this.isSlotOpen(slot)) return;
+    let descToSend: { type: RTCSdpType; sdp: string } | null = null;
+    await this.enqueueSignaling(slot, async () => {
+      if (slot.makingOffer) return;
+      try {
+        slot.makingOffer = true;
+        if (slot.pc.signalingState !== 'stable') return;
+        const offer = await slot.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+        if (this.disposed || slot.pc.signalingState !== 'stable') return;
+        await slot.pc.setLocalDescription(offer);
+        const localDesc = slot.pc.localDescription;
+        if (localDesc?.sdp) {
+          descToSend = { type: localDesc.type, sdp: localDesc.sdp };
+        }
+      } catch {
+        // Glare or closed peer; handled cleanly by perfect negotiation
+      } finally {
+        slot.makingOffer = false;
+      }
+    });
+    if (descToSend && this.isSlotOpen(slot)) {
+      await this.enqueueOutboundSdp(slot, 'offer', {
+        sdp: descToSend,
         screenStreamId: this.localMedia.screenStream?.id ?? null,
       });
-    } catch {
-      // Glare or closed peer; handled cleanly by perfect negotiation
-    } finally {
-      slot.makingOffer = false;
     }
   }
 
@@ -372,11 +447,12 @@ export class WebRtcMeshTransport implements CallMediaTransport {
     if (!slot) {
       slot = this.createSlot(fromEmail);
     }
+    const activeSlot = slot;
 
     const payload = signal.payload ?? {};
     if (typeof payload.screenStreamId === 'string' || payload.screenStreamId === null) {
-      slot.remoteScreenStreamId = payload.screenStreamId;
-      this.classifyRemoteVideoStreams(slot);
+      activeSlot.remoteScreenStreamId = payload.screenStreamId;
+      this.classifyRemoteVideoStreams(activeSlot);
       this.emitPeersChanged();
     }
 
@@ -384,31 +460,39 @@ export class WebRtcMeshTransport implements CallMediaTransport {
       const sdp = payload.sdp as RTCSessionDescriptionInit | undefined;
       if (!sdp?.type || !sdp?.sdp) return;
 
-      const offerCollision = slot.makingOffer || slot.pc.signalingState !== 'stable';
-      slot.ignoreOffer = !slot.polite && offerCollision;
-      if (slot.ignoreOffer) return;
+      let answerToSend: { type: RTCSdpType; sdp: string } | null = null;
+      await this.enqueueSignaling(activeSlot, async () => {
+        const readyForOffer =
+          !activeSlot.makingOffer &&
+          (activeSlot.pc.signalingState === 'stable' || activeSlot.isSettingRemoteAnswerPending);
+        const offerCollision = !readyForOffer;
+        activeSlot.ignoreOffer = !activeSlot.polite && offerCollision;
+        if (activeSlot.ignoreOffer) return;
 
-      try {
-        if (offerCollision) {
-          await Promise.all([
-            slot.pc.setLocalDescription({ type: 'rollback' }),
-            slot.pc.setRemoteDescription(new RTCSessionDescription(sdp)),
-          ]);
-        } else {
-          await slot.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        try {
+          // Only rollback when RTCPeerConnection is actually in a non-stable state (e.g. have-local-offer).
+          // Calling rollback while signalingState === 'stable' throws InvalidStateError and deadlocks negotiation.
+          if (activeSlot.pc.signalingState !== 'stable') {
+            await activeSlot.pc.setLocalDescription({ type: 'rollback' });
+          }
+          await activeSlot.pc.setRemoteDescription(sdp);
+          await this.flushPendingIce(activeSlot);
+          const answer = await activeSlot.pc.createAnswer();
+          await activeSlot.pc.setLocalDescription(answer);
+          const localDesc = activeSlot.pc.localDescription;
+          if (localDesc?.sdp) {
+            answerToSend = { type: localDesc.type, sdp: localDesc.sdp };
+          }
+        } catch {
+          // Ignore transient signaling race; next negotiation reconciles
         }
-        await this.flushPendingIce(slot);
-        const answer = await slot.pc.createAnswer();
-        await slot.pc.setLocalDescription(answer);
-        const localDesc = slot.pc.localDescription;
-        if (localDesc) {
-          await this.sendSignal(fromEmail, 'answer', {
-            sdp: { type: localDesc.type, sdp: localDesc.sdp },
-            screenStreamId: this.localMedia.screenStream?.id ?? null,
-          });
-        }
-      } catch {
-        // Ignore transient signaling race; next negotiation reconciles
+      });
+
+      if (answerToSend && this.isSlotOpen(activeSlot)) {
+        await this.enqueueOutboundSdp(activeSlot, 'answer', {
+          sdp: answerToSend,
+          screenStreamId: this.localMedia.screenStream?.id ?? null,
+        });
       }
       return;
     }
@@ -416,13 +500,19 @@ export class WebRtcMeshTransport implements CallMediaTransport {
     if (signal.signal_type === 'answer') {
       const sdp = payload.sdp as RTCSessionDescriptionInit | undefined;
       if (!sdp?.type || !sdp?.sdp) return;
-      if (slot.pc.signalingState !== 'have-local-offer') return;
-      try {
-        await slot.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        await this.flushPendingIce(slot);
-      } catch {
-        // Ignore duplicate/stale answers
-      }
+      await this.enqueueSignaling(activeSlot, async () => {
+        if (activeSlot.pc.signalingState !== 'have-local-offer') return;
+        activeSlot.isSettingRemoteAnswerPending = true;
+        try {
+          await activeSlot.pc.setRemoteDescription(sdp);
+          activeSlot.ignoreOffer = false;
+          await this.flushPendingIce(activeSlot);
+        } catch {
+          // Ignore duplicate/stale answers
+        } finally {
+          activeSlot.isSettingRemoteAnswerPending = false;
+        }
+      });
       return;
     }
 
@@ -432,32 +522,35 @@ export class WebRtcMeshTransport implements CallMediaTransport {
         : payload.candidate
           ? [payload.candidate as RTCIceCandidateInit]
           : [];
-      for (const cand of candidates) {
-        if (!cand || typeof cand !== 'object') continue;
-        if (!slot.pc.remoteDescription) {
-          slot.pendingIce.push(cand);
-        } else {
-          try {
-            await slot.pc.addIceCandidate(cand);
-          } catch {
-            if (!slot.ignoreOffer) {
-              // Ignore benign ICE candidate failures
+      await this.enqueueSignaling(activeSlot, async () => {
+        for (const cand of candidates) {
+          if (!cand || typeof cand !== 'object') continue;
+          if (!activeSlot.pc.remoteDescription) {
+            activeSlot.pendingIce.push(cand);
+          } else {
+            try {
+              await activeSlot.pc.addIceCandidate(cand);
+            } catch {
+              if (!activeSlot.ignoreOffer) {
+                // Ignore benign ICE candidate failures
+              }
             }
           }
         }
-      }
+      });
     }
   }
 
   private closeSlot(slot: PeerSlot): void {
     if (slot.outboundIceTimer !== null) {
-      window.clearTimeout(slot.outboundIceTimer);
+      globalThis.clearTimeout(slot.outboundIceTimer);
       slot.outboundIceTimer = null;
     }
     slot.pc.onicecandidate = null;
     slot.pc.onnegotiationneeded = null;
     slot.pc.ontrack = null;
     slot.pc.onconnectionstatechange = null;
+    slot.pc.oniceconnectionstatechange = null;
     try {
       slot.pc.close();
     } catch {

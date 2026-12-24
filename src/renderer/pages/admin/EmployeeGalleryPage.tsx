@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   ChevronLeft,
@@ -24,8 +24,13 @@ import type {
   AdminGalleryResult,
   ApprovedUserEntry,
 } from '@shared/types';
-import { ScreenshotLightbox } from '../../components/ScreenshotLightbox';
 import { getDesktopApi } from '../../services/desktopApi';
+
+const ScreenshotLightbox = lazy(() =>
+  import('../../components/ScreenshotLightbox').then((m) => ({ default: m.ScreenshotLightbox })),
+);
+
+const MAX_THUMB_CACHE_ENTRIES = 48;
 
 const AVATAR_COLORS = [
   'bg-rose-500',
@@ -215,19 +220,56 @@ export function EmployeeGalleryPage({
   }, [loadGallery]);
 
   useEffect(() => {
+    setThumbCache({});
+    setLightboxIndex(null);
+  }, [selectedUserId, date]);
+
+  useEffect(() => {
     if (!autoRefresh) return;
-    const timer = setInterval(() => {
-      void loadGallery();
-    }, 30_000);
-    return () => clearInterval(timer);
+    let inFlight = false;
+    const tick = () => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      void loadGallery().finally(() => {
+        inFlight = false;
+      });
+    };
+    const timer = setInterval(tick, 30_000);
+    const onVisibility = () => {
+      if (!document.hidden) tick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [autoRefresh, loadGallery]);
 
-  const handleThumbLoaded = useCallback((fileId: string, url: string) => {
-    setThumbCache((prev) => ({ ...prev, [fileId]: url }));
+  const putThumbCache = useCallback((fileId: string, url: string) => {
+    setThumbCache((prev) => {
+      if (prev[fileId] === url) return prev;
+      const keys = Object.keys(prev);
+      const next: Record<string, string> = {};
+      const start = Math.max(0, keys.length - (MAX_THUMB_CACHE_ENTRIES - 1));
+      for (let i = start; i < keys.length; i++) {
+        const k = keys[i]!;
+        next[k] = prev[k]!;
+      }
+      next[fileId] = url;
+      return next;
+    });
   }, []);
 
+  const handleThumbLoaded = useCallback((fileId: string, url: string) => {
+    putThumbCache(fileId, url);
+  }, [putThumbCache]);
+
   const openInDrive = async (item: AdminGalleryItem) => {
-    await getDesktopApi().system.openExternalUrl(item.drive_web_url);
+    try {
+      await getDesktopApi().system.openExternalUrl(item.drive_web_url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to open Google Drive link.');
+    }
   };
 
   const getOrFetchScreenshotUrl = useCallback(
@@ -238,10 +280,10 @@ export function EmployeeGalleryPage({
         item.google_drive_file_id,
         selectedUserId,
       );
-      setThumbCache((prev) => ({ ...prev, [item.google_drive_file_id]: dataUrl }));
+      putThumbCache(item.google_drive_file_id, dataUrl);
       return dataUrl;
     },
-    [thumbCache, selectedUserId],
+    [thumbCache, selectedUserId, putThumbCache],
   );
 
   const downloadScreenshot = useCallback(
@@ -739,14 +781,18 @@ export function EmployeeGalleryPage({
         </div>
       )}
 
-      <ScreenshotLightbox
-        items={gallery?.items ?? []}
-        index={lightboxIndex}
-        targetUserId={selectedUserId}
-        timeZone={timeZone}
-        onClose={() => setLightboxIndex(null)}
-        onChangeIndex={setLightboxIndex}
-      />
+      {lightboxIndex !== null && (
+        <Suspense fallback={null}>
+          <ScreenshotLightbox
+            items={gallery?.items ?? []}
+            index={lightboxIndex}
+            targetUserId={selectedUserId}
+            timeZone={timeZone}
+            onClose={() => setLightboxIndex(null)}
+            onChangeIndex={setLightboxIndex}
+          />
+        </Suspense>
+      )}
         </div>
       </div>
     </div>

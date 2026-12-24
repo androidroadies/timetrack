@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRightLeft,
   Bell,
@@ -136,12 +136,14 @@ export function TeamsPage({
   const [canManageAllTeams, setCanManageAllTeams] = useState(true);
   const [loadingList, setLoadingList] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [notice, setNotice] = useState('');
 
-  // Left tree panel controls
+  // Left tree panel controls (init empty so managers never fire unauthorized 'unassigned' fetch on mount)
   const [treeSearch, setTreeSearch] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
-  const [selectedId, setSelectedId] = useState<string>('unassigned');
+  const [selectedId, setSelectedId] = useState<string>('');
+  const detailReqRef = useRef(0);
 
   // Right detail panel
   const [activeTab, setActiveTab] = useState<'info' | 'members' | 'tracking' | 'rules'>('info');
@@ -223,6 +225,7 @@ export function TeamsPage({
   }, [call]);
 
   const loadDetail = useCallback(async (targetId: string) => {
+    const reqId = ++detailReqRef.current;
     if (!targetId) {
       setDetail(null);
       return;
@@ -231,6 +234,7 @@ export function TeamsPage({
     setError('');
     try {
       const res = await call<TeamDetailPayload>('get_team_details', { teamId: targetId });
+      if (reqId !== detailReqRef.current) return;
       setDetail(res);
       setSelectedMemberIds([]);
       if (!res.isUnassigned && res.effectiveTrackingSettings) {
@@ -251,9 +255,10 @@ export function TeamsPage({
         setActiveTab((prev) => (prev === 'tracking' ? 'members' : prev));
       }
     } catch (err) {
+      if (reqId !== detailReqRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load team details');
     } finally {
-      setLoadingDetail(false);
+      if (reqId === detailReqRef.current) setLoadingDetail(false);
     }
   }, [call]);
 
@@ -363,15 +368,19 @@ export function TeamsPage({
         isActive: teamForm.isActive,
       });
       setTeamModalMode(null);
+      setModalError('');
       setNotice(teamModalMode === 'edit' ? 'Team updated successfully.' : 'Team created successfully.');
       await loadTeams(true);
       if (res.team?.id) {
-        setSelectedId(res.team.id);
-        await loadDetail(res.team.id);
+        if (res.team.id === selectedId) {
+          await loadDetail(res.team.id);
+        } else {
+          setSelectedId(res.team.id);
+        }
       }
       onDataChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save team');
+      setModalError(err instanceof Error ? err.message : 'Failed to save team');
     } finally {
       setSaving(false);
     }
@@ -380,7 +389,7 @@ export function TeamsPage({
   async function handleDeleteTeam() {
     if (!deleteTeamTarget || saving) return;
     setSaving(true);
-    setError('');
+    setModalError('');
     setNotice('');
     try {
       await call('delete_team', {
@@ -394,7 +403,7 @@ export function TeamsPage({
       await loadTeams(false);
       onDataChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete team');
+      setModalError(err instanceof Error ? err.message : 'Failed to delete team');
     } finally {
       setSaving(false);
     }
@@ -403,7 +412,7 @@ export function TeamsPage({
   async function handleAddMembers() {
     if (!selectedTeam || pickerIds.length === 0 || saving) return;
     setSaving(true);
-    setError('');
+    setModalError('');
     setNotice('');
     try {
       await call('add_team_members', {
@@ -416,7 +425,7 @@ export function TeamsPage({
       await Promise.all([loadTeams(true), loadDetail(selectedTeam.id)]);
       onDataChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add team members');
+      setModalError(err instanceof Error ? err.message : 'Failed to add team members');
     } finally {
       setSaving(false);
     }
@@ -425,7 +434,7 @@ export function TeamsPage({
   async function handleRemoveMember() {
     if (!selectedTeam || !removingMember || saving) return;
     setSaving(true);
-    setError('');
+    setModalError('');
     setNotice('');
     try {
       await call('remove_team_members', {
@@ -437,7 +446,7 @@ export function TeamsPage({
       await Promise.all([loadTeams(true), loadDetail(selectedTeam.id)]);
       onDataChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to remove member');
+      setModalError(err instanceof Error ? err.message : 'Failed to remove member');
     } finally {
       setSaving(false);
     }
@@ -446,7 +455,7 @@ export function TeamsPage({
   async function handleMoveMembers() {
     if (!moveTargetIds || moveTargetIds.length === 0 || saving) return;
     setSaving(true);
-    setError('');
+    setModalError('');
     setNotice('');
     try {
       await call('move_team_members', {
@@ -460,7 +469,7 @@ export function TeamsPage({
       await Promise.all([loadTeams(true), loadDetail(selectedId)]);
       onDataChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to move members');
+      setModalError(err instanceof Error ? err.message : 'Failed to move members');
     } finally {
       setSaving(false);
     }
@@ -750,17 +759,20 @@ export function TeamsPage({
                       >
                         <Pencil size={14} /> Edit Team
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => {
-                          setReassignEmpTeamId('');
-                          setReassignChildParentId(selectedTeam.parent_team_id ?? '');
-                          setDeleteTeamTarget(selectedTeam);
-                        }}
-                      >
-                        <Trash2 size={14} /> Delete Team
-                      </button>
+                      {(canManageAllTeams || Boolean(selectedTeam.parent_team_id)) && (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => {
+                            setModalError('');
+                            setReassignEmpTeamId(canManageAllTeams ? '' : (selectedTeam.parent_team_id ?? ''));
+                            setReassignChildParentId(selectedTeam.parent_team_id ?? '');
+                            setDeleteTeamTarget(selectedTeam);
+                          }}
+                        >
+                          <Trash2 size={14} /> Delete Team
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1377,8 +1389,10 @@ export function TeamsPage({
               </label>
             </div>
 
+            {modalError && <AlertBanner tone="error">{modalError}</AlertBanner>}
+
             <div className="dialog-actions">
-              <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setTeamModalMode(null)}>
+              <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => { setModalError(''); setTeamModalMode(null); }}>
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving || !teamForm.name.trim()}>
@@ -1396,10 +1410,10 @@ export function TeamsPage({
           size="sm"
           title={`Delete Team: ${deleteTeamTarget.name}`}
           subtitle="Employee accounts are never deleted. Choose how to reassign existing members and child teams."
-          onClose={() => { if (!saving) setDeleteTeamTarget(null); }}
+          onClose={() => { if (!saving) { setModalError(''); setDeleteTeamTarget(null); } }}
           footer={
             <div className="flex items-center justify-end gap-[8px]">
-              <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => setDeleteTeamTarget(null)}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => { setModalError(''); setDeleteTeamTarget(null); }}>
                 Cancel
               </button>
               <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={() => void handleDeleteTeam()}>
@@ -1409,6 +1423,7 @@ export function TeamsPage({
           }
         >
           <div className="flex flex-col gap-[12px]">
+            {modalError && <AlertBanner tone="error">{modalError}</AlertBanner>}
             <AlertBanner tone="warning">
               This team has <strong>{deleteTeamTarget.direct_member_count}</strong> direct member(s) and{' '}
               <strong>{deleteTeamTarget.child_count}</strong> child team(s). Historical alert logs will retain this team&apos;s name snapshot.
@@ -1422,7 +1437,7 @@ export function TeamsPage({
                 value={reassignEmpTeamId}
                 onChange={(e) => setReassignEmpTeamId(e.target.value)}
               >
-                <option value="">Move to Unassigned</option>
+                {canManageAllTeams && <option value="">Move to Unassigned</option>}
                 {teams
                   .filter((t) => t.id !== deleteTeamTarget.id)
                   .map((t) => (
@@ -1442,7 +1457,7 @@ export function TeamsPage({
                   value={reassignChildParentId}
                   onChange={(e) => setReassignChildParentId(e.target.value)}
                 >
-                  <option value="">Promote to top-level teams</option>
+                  {canManageAllTeams && <option value="">Promote to top-level teams</option>}
                   {teams
                     .filter((t) => !deleteDisallowedParents.has(t.id))
                     .map((t) => (
@@ -1464,10 +1479,10 @@ export function TeamsPage({
           size="md"
           title={`Add Members to ${selectedTeam.name}`}
           subtitle="Employees already in another team will be transferred to this team (one primary team per employee)."
-          onClose={() => { if (!saving) setAddMembersOpen(false); }}
+          onClose={() => { if (!saving) { setModalError(''); setAddMembersOpen(false); } }}
           footer={
             <div className="flex items-center justify-end gap-[8px]">
-              <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => setAddMembersOpen(false)}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => { setModalError(''); setAddMembersOpen(false); }}>
                 Cancel
               </button>
               <button
@@ -1481,6 +1496,7 @@ export function TeamsPage({
             </div>
           }
         >
+          {modalError && <AlertBanner tone="error" className="mb-3">{modalError}</AlertBanner>}
           <EmployeeMultiPicker
             employees={availableEmployeesForPicker}
             selectedIds={pickerIds}
@@ -1497,10 +1513,10 @@ export function TeamsPage({
           size="sm"
           title={`Move ${moveTargetIds.length} Employee${moveTargetIds.length === 1 ? '' : 's'}`}
           subtitle="Applicable team alert rules will update automatically after reassignment."
-          onClose={() => { if (!saving) setMoveTargetIds(null); }}
+          onClose={() => { if (!saving) { setModalError(''); setMoveTargetIds(null); } }}
           footer={
             <div className="flex items-center justify-end gap-[8px]">
-              <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => setMoveTargetIds(null)}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => { setModalError(''); setMoveTargetIds(null); }}>
                 Cancel
               </button>
               <button type="button" className="btn btn-primary btn-sm" disabled={saving} onClick={() => void handleMoveMembers()}>
@@ -1509,6 +1525,7 @@ export function TeamsPage({
             </div>
           }
         >
+          {modalError && <AlertBanner tone="error" className="mb-3">{modalError}</AlertBanner>}
           <label className="field">
             <span className="field-label">Destination Team</span>
             <select
@@ -1538,10 +1555,11 @@ export function TeamsPage({
           tone="danger"
           confirmLabel="Remove from Team"
           busy={saving}
-          onClose={() => { if (!saving) setRemovingMember(null); }}
+          onClose={() => { if (!saving) { setModalError(''); setRemovingMember(null); } }}
           onConfirm={() => void handleRemoveMember()}
           description={
             <>
+              {modalError && <AlertBanner tone="error" className="mb-3">{modalError}</AlertBanner>}
               Remove <strong>{removingMember.name}</strong> from <strong>{selectedTeam.name}</strong>?
               Their employee account will remain active and move to <strong>Unassigned</strong>.
             </>

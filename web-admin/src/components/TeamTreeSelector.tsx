@@ -41,13 +41,6 @@ function buildTeamTree(teams: TeamSummary[]): TreeNode[] {
   return roots;
 }
 
-function collectDescendantIds(node: TreeNode, out: Set<string>) {
-  for (const child of node.children) {
-    out.add(child.team.id);
-    collectDescendantIds(child, out);
-  }
-}
-
 /**
  * Searchable multi-select hierarchical team tree selector for Alert Rules.
  */

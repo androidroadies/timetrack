@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -32,14 +32,23 @@ import {
 } from '@shared/supabaseDesktop';
 import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@shared/supabaseDesktop';
 import { EmployeeLiveScreen } from './EmployeeLiveScreen';
-import { DesktopChatPanel } from './components/chat/DesktopChatPanel';
 import { UnreadBadge } from './components/chat/UnreadBadge';
-import { ActiveCallView } from './components/chat/calls/ActiveCallView';
 import { CallAudioMixer } from './components/chat/calls/CallAudioMixer';
-import { CallFloatingBar } from './components/chat/calls/CallFloatingBar';
-import { IncomingCallOverlay } from './components/chat/calls/IncomingCallOverlay';
 import { useChatCalls } from './hooks/useChatCalls';
 import { useDesktopChat } from './hooks/useDesktopChat';
+
+const DesktopChatPanel = lazy(() =>
+  import('./components/chat/DesktopChatPanel').then((m) => ({ default: m.DesktopChatPanel })),
+);
+const ActiveCallView = lazy(() =>
+  import('./components/chat/calls/ActiveCallView').then((m) => ({ default: m.ActiveCallView })),
+);
+const CallFloatingBar = lazy(() =>
+  import('./components/chat/calls/CallFloatingBar').then((m) => ({ default: m.CallFloatingBar })),
+);
+const IncomingCallOverlay = lazy(() =>
+  import('./components/chat/calls/IncomingCallOverlay').then((m) => ({ default: m.IncomingCallOverlay })),
+);
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
 const THEME_KEY = 'skytrack.desktop.theme';
@@ -149,14 +158,19 @@ export function SupabaseEmployeePage() {
     void bridge.chatSetWindowMode?.('chat_expanded').catch(() => undefined);
   }, []);
 
-  const calls = useChatCalls({
-    bridge,
-    userEmail: state?.user?.email ?? null,
-    notificationPrefs: {
+  const callNotificationPrefs = useMemo(
+    () => ({
       dnd_enabled: Boolean(chat.myPermissions?.dnd_enabled),
       show_previews: chat.myPermissions?.show_previews !== false,
       sound_enabled: chat.myPermissions?.sound_enabled !== false,
-    },
+    }),
+    [chat.myPermissions?.dnd_enabled, chat.myPermissions?.show_previews, chat.myPermissions?.sound_enabled],
+  );
+
+  const calls = useChatCalls({
+    bridge,
+    userEmail: state?.user?.email ?? null,
+    notificationPrefs: callNotificationPrefs,
     bootstrapActiveCallsByConv: chat.activeCallsByConv,
     bootstrapIncomingCalls: chat.incomingCalls,
     onCallEndedRefreshChat: chat.refreshConversationMessages,
@@ -525,127 +539,137 @@ export function SupabaseEmployeePage() {
       {state?.user && calls.activeCall && <CallAudioMixer remotePeers={calls.remotePeers} />}
 
       {/* Minimized Persistent Call Bar (works on both Chat & Time Tracking tabs) */}
-      {state?.user && calls.activeCall && calls.minimized && (
-        <CallFloatingBar
-          call={calls.activeCall}
-          title={activeCallTitle}
-          elapsedSeconds={calls.elapsedSeconds}
-          audioMuted={calls.audioMuted}
-          videoEnabled={calls.videoEnabled}
-          allowVideoCalls={allowVideoCalls}
-          onToggleMute={() => void calls.toggleMute()}
-          onToggleCamera={() => void calls.toggleCamera()}
-          onExpand={() => calls.setMinimized(false)}
-          onLeave={() => void calls.leaveCall()}
-        />
-      )}
+      <Suspense fallback={null}>
+        {state?.user && calls.activeCall && calls.minimized && (
+          <CallFloatingBar
+            call={calls.activeCall}
+            title={activeCallTitle}
+            elapsedSeconds={calls.elapsedSeconds}
+            audioMuted={calls.audioMuted}
+            videoEnabled={calls.videoEnabled}
+            allowVideoCalls={allowVideoCalls}
+            onToggleMute={() => void calls.toggleMute()}
+            onToggleCamera={() => void calls.toggleCamera()}
+            onExpand={() => calls.setMinimized(false)}
+            onLeave={() => void calls.leaveCall()}
+          />
+        )}
 
-      {/* Incoming Call Ringing Overlay (works on both Chat & Time Tracking tabs) */}
-      {state?.user && calls.incomingCall && (
-        <IncomingCallOverlay
-          call={calls.incomingCall}
-          allowVideoCalls={allowVideoCalls}
-          busy={calls.busy}
-          onAcceptVoice={() => void calls.joinCall(calls.incomingCall!.id, false)}
-          onAcceptVideo={() => void calls.joinCall(calls.incomingCall!.id, true)}
-          onDecline={() => void calls.declineIncomingCall(calls.incomingCall!.id)}
-        />
-      )}
+        {/* Incoming Call Ringing Overlay (works on both Chat & Time Tracking tabs) */}
+        {state?.user && calls.incomingCall && (
+          <IncomingCallOverlay
+            call={calls.incomingCall}
+            allowVideoCalls={allowVideoCalls}
+            busy={calls.busy}
+            onAcceptVoice={() => void calls.joinCall(calls.incomingCall!.id, false)}
+            onAcceptVideo={() => void calls.joinCall(calls.incomingCall!.id, true)}
+            onDecline={() => void calls.declineIncomingCall(calls.incomingCall!.id)}
+          />
+        )}
 
-      {/* Full Active Call View */}
-      {state?.user && calls.activeCall && !calls.minimized && (
-        <ActiveCallView
-          call={calls.activeCall}
-          title={activeCallTitle}
-          currentUserEmail={state.user.email}
-          currentUserName={state.user.name}
-          elapsedSeconds={calls.elapsedSeconds}
-          remotePeers={calls.remotePeers}
-          localCameraStream={calls.localCameraStream}
-          localScreenStream={calls.localScreenStream}
-          audioMuted={calls.audioMuted}
-          videoEnabled={calls.videoEnabled}
-          screenSharing={calls.screenSharing}
-          allowVideoCalls={allowVideoCalls}
-          canEndForAll={canEndActiveCallForAll}
-          callNotice={calls.callNotice}
-          callError={calls.callError}
-          audioDevices={calls.audioDevices}
-          videoDevices={calls.videoDevices}
-          selectedAudioDeviceId={calls.selectedAudioDeviceId}
-          selectedVideoDeviceId={calls.selectedVideoDeviceId}
-          onToggleMute={() => void calls.toggleMute()}
-          onToggleCamera={() => void calls.toggleCamera()}
-          onToggleScreenShare={() => void calls.toggleScreenShare()}
-          onSwitchAudioDevice={(id) => void calls.switchAudioDevice(id)}
-          onSwitchVideoDevice={(id) => void calls.switchVideoDevice(id)}
-          onMinimize={() => calls.setMinimized(true)}
-          onLeave={() => void calls.leaveCall()}
-          onEndForAll={() => void calls.endCallForAll()}
-          onDismissNotice={() => {
-            calls.clearCallNotice();
-            calls.clearCallError();
-          }}
-        />
+        {/* Full Active Call View */}
+        {state?.user && calls.activeCall && !calls.minimized && (
+          <ActiveCallView
+            call={calls.activeCall}
+            title={activeCallTitle}
+            currentUserEmail={state.user.email}
+            currentUserName={state.user.name}
+            elapsedSeconds={calls.elapsedSeconds}
+            remotePeers={calls.remotePeers}
+            localCameraStream={calls.localCameraStream}
+            localScreenStream={calls.localScreenStream}
+            audioMuted={calls.audioMuted}
+            videoEnabled={calls.videoEnabled}
+            screenSharing={calls.screenSharing}
+            allowVideoCalls={allowVideoCalls}
+            canEndForAll={canEndActiveCallForAll}
+            callNotice={calls.callNotice}
+            callError={calls.callError}
+            audioDevices={calls.audioDevices}
+            videoDevices={calls.videoDevices}
+            selectedAudioDeviceId={calls.selectedAudioDeviceId}
+            selectedVideoDeviceId={calls.selectedVideoDeviceId}
+            onToggleMute={() => void calls.toggleMute()}
+            onToggleCamera={() => void calls.toggleCamera()}
+            onToggleScreenShare={() => void calls.toggleScreenShare()}
+            onSwitchAudioDevice={(id) => void calls.switchAudioDevice(id)}
+            onSwitchVideoDevice={(id) => void calls.switchVideoDevice(id)}
+            onMinimize={() => calls.setMinimized(true)}
+            onLeave={() => void calls.leaveCall()}
+            onEndForAll={() => void calls.endCallForAll()}
+            onDismissNotice={() => {
+              calls.clearCallNotice();
+              calls.clearCallError();
+            }}
+          />
+        )}
+      </Suspense>
+
+      {/* Keep EmployeeLiveScreen mounted in a single stable slot so switching tabs never drops active live screen shares */}
+      {state?.user && (
+        <div className={isChatView ? 'shrink-0 px-3 pt-2 empty:hidden' : 'shrink-0 px-4 pt-3 empty:hidden'}>
+          <EmployeeLiveScreen key={state.user.email} bridge={bridge} checkedIn={checkedIn} />
+        </div>
       )}
 
       {/* Main Content Body */}
       {isChatView && state?.user ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="shrink-0 px-3 empty:hidden">
-            <EmployeeLiveScreen key={state.user.email} bridge={bridge} checkedIn={checkedIn} />
-          </div>
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2.5">
-            <DesktopChatPanel
-              currentUserId={state.user.email.toLowerCase()}
-              employees={chat.employees}
-              conversations={chat.conversations}
-              selectedId={chat.selectedConversationId}
-              messagesByConv={chat.messagesByConv}
-              hasMoreByConv={chat.hasMoreByConv}
-              typingByConv={chat.typingByConv}
-              activeCallsByConv={calls.activeCallsByConv}
-              orgSettings={chat.orgSettings}
-              notificationPrefs={{
-                dnd_enabled: Boolean(chat.myPermissions?.dnd_enabled),
-                show_previews: chat.myPermissions?.show_previews !== false,
-                sound_enabled: chat.myPermissions?.sound_enabled !== false,
-              }}
-              canCreateGroups={chat.myPermissions?.can_create_groups !== false}
-              canMakeCalls={chat.myPermissions?.can_make_calls !== false}
-              inCall={Boolean(calls.activeCall)}
-              uploads={chat.uploads}
-              loading={chat.loading}
-              connected={chat.connected}
-              error={calls.callError || chat.chatError}
-              expanded={chatExpanded}
-              onToggleExpand={toggleChatExpanded}
-              onSelectConversation={chat.selectConversation}
-              onStartCall={calls.startCall}
-              onJoinCall={calls.joinCall}
-              onSendMessage={chat.sendMessage}
-              onEditMessage={chat.editMessage}
-              onDeleteMessage={chat.deleteMessage}
-              onToggleReaction={chat.toggleReaction}
-              onTogglePinMessage={chat.togglePinMessage}
-              onToggleMuteConversation={(id, muted) => chat.updateConversationPrefs(id, { muted })}
-              onCreateGroup={chat.createGroup}
-              onCreateDirect={chat.startDirectMessage}
-              onUploadFiles={chat.uploadFiles}
-              onDismissUpload={chat.dismissUpload}
-              onDownloadAttachment={chat.downloadAttachment}
-              onTyping={chat.notifyTyping}
-              onManageGroupMember={chat.manageGroupMember}
-              onUpdateNotificationPrefs={chat.updateNotificationPrefs}
-              onTestNotification={chat.sendTestNotification}
-              onLoadOlderMessages={chat.loadOlderMessages}
-            />
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-[var(--dt-text-muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--dt-accent)]" />
+                  <span>Loading chat…</span>
+                </div>
+              }
+            >
+              <DesktopChatPanel
+                currentUserId={state.user.email.toLowerCase()}
+                employees={chat.employees}
+                conversations={chat.conversations}
+                selectedId={chat.selectedConversationId}
+                messagesByConv={chat.messagesByConv}
+                hasMoreByConv={chat.hasMoreByConv}
+                typingByConv={chat.typingByConv}
+                activeCallsByConv={calls.activeCallsByConv}
+                orgSettings={chat.orgSettings}
+                notificationPrefs={callNotificationPrefs}
+                canCreateGroups={chat.myPermissions?.can_create_groups !== false}
+                canMakeCalls={chat.myPermissions?.can_make_calls !== false}
+                inCall={Boolean(calls.activeCall)}
+                uploads={chat.uploads}
+                loading={chat.loading}
+                connected={chat.connected}
+                error={calls.callError || chat.chatError}
+                expanded={chatExpanded}
+                onToggleExpand={toggleChatExpanded}
+                onSelectConversation={chat.selectConversation}
+                onStartCall={calls.startCall}
+                onJoinCall={calls.joinCall}
+                onSendMessage={chat.sendMessage}
+                onEditMessage={chat.editMessage}
+                onDeleteMessage={chat.deleteMessage}
+                onToggleReaction={chat.toggleReaction}
+                onTogglePinMessage={chat.togglePinMessage}
+                onToggleMuteConversation={(id, muted) => chat.updateConversationPrefs(id, { muted })}
+                onCreateGroup={chat.createGroup}
+                onCreateDirect={chat.startDirectMessage}
+                onUploadFiles={chat.uploadFiles}
+                onDismissUpload={chat.dismissUpload}
+                onDownloadAttachment={chat.downloadAttachment}
+                onTyping={chat.notifyTyping}
+                onManageGroupMember={chat.manageGroupMember}
+                onUpdateNotificationPrefs={chat.updateNotificationPrefs}
+                onTestNotification={chat.sendTestNotification}
+                onLoadOlderMessages={chat.loadOlderMessages}
+              />
+            </Suspense>
           </div>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 py-3.5">
           <div className="space-y-3">
-            {state?.user && <EmployeeLiveScreen key={state.user.email} bridge={bridge} checkedIn={checkedIn} />}
 
             {error && (
               <div

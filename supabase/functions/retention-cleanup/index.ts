@@ -35,13 +35,25 @@ export function createRetentionCleanupHandler(deps: {
       if (!config?.secret_value || !await equalSecret(req.headers.get('x-cron-secret') ?? '', config.secret_value)) {
         return new Response('Unauthorized', { status: 401 })
       }
-      const allSettings = checked(await db.from('workspace_settings').select('organization_id,retention_days'))
+      const allSettings: Array<{ organization_id: string; retention_days: number }> = []
+      for (let offset = 0; ; ) {
+        const page = (checked(
+          await db.from('workspace_settings')
+            .select('organization_id,retention_days')
+            .order('organization_id')
+            .range(offset, offset + 499),
+        ) ?? []) as Array<{ organization_id: string; retention_days: number }>
+        if (!page.length) break
+        allSettings.push(...page)
+        if (page.length < 500) break
+        offset += page.length
+      }
       let totalStorageCount = 0
       let totalDbCount = 0
       let errorMessage: string | null = null
       const perOrgResults: Array<{ organization_id: string; deleted_storage_count: number; deleted_db_count: number; error: string | null }> = []
 
-      for (const settings of (allSettings ?? [])) {
+      for (const settings of allSettings) {
         const orgId = settings.organization_id
         const days = settings.retention_days
         if (!orgId || !Number.isInteger(days) || days < 1 || days > 3650) continue
@@ -51,23 +63,43 @@ export function createRetentionCleanupHandler(deps: {
         let orgError: string | null = null
         try {
           for (let batch = 0; batch < 10; batch++) {
-            const rows = checked(await db.from('screenshots').select('id,storage_bucket,storage_path')
+            const rows = (checked(await db.from('screenshots').select('id,storage_bucket,storage_path')
               .eq('organization_id', orgId)
               .eq('is_flagged', false)
-              .lt('captured_at', cutoff).order('captured_at').limit(100))
-            if (!rows || !rows.length) break
-            const supaPaths = rows.filter((r: { storage_bucket: string }) => r.storage_bucket === 'screenshots').map((r: { storage_path: string }) => r.storage_path)
+              .lt('captured_at', cutoff).order('captured_at').limit(100)) ?? []) as Array<{ id: string; storage_bucket: string; storage_path: string }>
+            if (!rows.length) break
+            const deletedIds: string[] = []
+            const supaRows = rows.filter((r) => r.storage_bucket === 'screenshots')
+            const supaPaths = supaRows.map((r) => r.storage_path).filter(Boolean)
             if (supaPaths.length) {
               const removed = await db.storage.from('screenshots').remove(supaPaths)
               if (removed.error) throw new Error('Screenshot storage deletion failed')
             }
-            const driveIds = rows.filter((r: { storage_bucket: string }) => r.storage_bucket === 'google_drive').map((r: { storage_path: string }) => r.storage_path)
-            for (const fileId of driveIds) {
-              await removeDriveFile(fileId)
+            for (const r of supaRows) deletedIds.push(r.id)
+
+            const driveRows = rows.filter((r) => r.storage_bucket === 'google_drive')
+            let driveFailure: Error | null = null
+            const DRIVE_CONCURRENCY = 10
+            for (let i = 0; i < driveRows.length; i += DRIVE_CONCURRENCY) {
+              const chunk = driveRows.slice(i, i + DRIVE_CONCURRENCY)
+              const settled = await Promise.allSettled(
+                chunk.map(async (r) => {
+                  if (r.storage_path) await removeDriveFile(r.storage_path)
+                  return r.id
+                }),
+              )
+              for (const res of settled) {
+                if (res.status === 'fulfilled') deletedIds.push(res.value)
+                else if (!driveFailure) driveFailure = res.reason instanceof Error ? res.reason : new Error('Google Drive delete failed')
+              }
             }
-            storageCount += rows.length
-            checked(await db.from('screenshots').delete().eq('organization_id', orgId).in('id', rows.map((row: { id: string }) => row.id)))
-            dbCount += rows.length
+            // Delete DB rows for every item whose backing storage was removed (partial-failure safe)
+            if (deletedIds.length > 0) {
+              storageCount += deletedIds.length
+              checked(await db.from('screenshots').delete().eq('organization_id', orgId).in('id', deletedIds))
+              dbCount += deletedIds.length
+            }
+            if (driveFailure) throw driveFailure
           }
         } catch (err) {
           orgError = err instanceof Error ? err.message : 'Screenshot cleanup failed'
@@ -84,10 +116,14 @@ export function createRetentionCleanupHandler(deps: {
           orgError = orgError ? `${orgError}; Activity cleanup failed` : 'Activity cleanup failed'
         }
 
-        checked(await db.from('retention_cleanup_logs').insert({
-          organization_id: orgId, triggered_by: 'cron', retention_days: days, cutoff_at: cutoff,
-          deleted_storage_count: storageCount, deleted_db_count: dbCount, error_message: orgError,
-        }))
+        try {
+          checked(await db.from('retention_cleanup_logs').insert({
+            organization_id: orgId, triggered_by: 'cron', retention_days: days, cutoff_at: cutoff,
+            deleted_storage_count: storageCount, deleted_db_count: dbCount, error_message: orgError,
+          }))
+        } catch {
+          orgError = orgError ? `${orgError}; Failed to write cleanup log` : 'Failed to write cleanup log'
+        }
         totalStorageCount += storageCount
         totalDbCount += dbCount
         perOrgResults.push({ organization_id: orgId, deleted_storage_count: storageCount, deleted_db_count: dbCount, error: orgError })

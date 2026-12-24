@@ -25,18 +25,31 @@ export function AlertDetailModal({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
 
+  const alertId = alert?.id ?? null;
+  const alertNotes = alert?.resolution_notes ?? '';
+
   useEffect(() => {
-    if (!alert) return;
-    setNotes(alert.resolution_notes ?? '');
+    if (!alertId) return;
+    let active = true;
+    setNotes(alertNotes);
     setError('');
     setLoading(true);
     void call<{ alert: AlertLogItem; notifications: AlertNotificationLogItem[] }>('get_alert_log_details', {
-      alertId: alert.id,
+      alertId,
     })
-      .then((res) => setNotifications(res.notifications ?? []))
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load alert details'))
-      .finally(() => setLoading(false));
-  }, [alert, call]);
+      .then((res) => {
+        if (active) setNotifications(res.notifications ?? []);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Failed to load alert details');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [alertId, alertNotes, call]);
 
   if (!alert) return null;
 

@@ -58,10 +58,23 @@ export function AdminDashboardPage({
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const timer = setInterval(() => {
-      void loadDashboard();
-    }, 30_000);
-    return () => clearInterval(timer);
+    let inFlight = false;
+    const tick = () => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      void loadDashboard().finally(() => {
+        inFlight = false;
+      });
+    };
+    const timer = setInterval(tick, 30_000);
+    const onVisibility = () => {
+      if (!document.hidden) tick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [autoRefresh, loadDashboard]);
 
   const filteredEmployees =

@@ -1,11 +1,12 @@
 import { CheckCircle2, Clock, LogOut, Users } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import type { Activity as DailyActivity, DailyUsage, Segment, Settings, UsageEntry, User } from './api';
-import { EmptyState, SearchInput } from './components';
+import { EmptyState, LoadingState, SearchInput } from './components';
 import { formatTime12h, getLocalDateString, getZonedHourAndMinutes } from './formatters';
 import { employeeDailyActivity } from './reportUtils';
-import { WorkTrends } from './WorkTrends';
+
+const WorkTrends = lazy(() => import('./WorkTrends').then(m => ({ default: m.WorkTrends })));
 
 type SortKey = 'name' | 'punch_in' | 'punch_out' | 'working_seconds' | 'online_seconds' | 'monitored_seconds' | 'productive_seconds';
 
@@ -31,6 +32,7 @@ type Props = {
   initials: (name: string) => string;
   openEmployee: (user: User, date: string) => void;
   onMetricClick?: (metric: 'present' | 'late' | 'early' | 'ontime') => void;
+  loadHistory?: (startDate: string, endDate: string) => Promise<DailyActivity[]>;
 };
 
 const CATEGORY_COLORS = [
@@ -105,6 +107,7 @@ export function DailyOverview({
   initials,
   openEmployee,
   onMetricClick,
+  loadHistory,
 }: Props) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: 'name', ascending: true });
@@ -144,7 +147,7 @@ export function DailyOverview({
     const punch = punchByEmployee.get(user.user_id);
     const online_seconds = total ? total.monitored_seconds + total.manual_pause_seconds + (total.system_pause_seconds ?? 0) : null;
     const productive_seconds = total ? (total.active_input_seconds ?? Math.max(0, total.monitored_seconds - (total.idle_seconds ?? 0))) : null;
-    const working_seconds = productive_seconds;
+    const working_seconds = total ? Math.max(0, total.monitored_seconds - (total.idle_seconds ?? 0)) : null;
     return {
       user,
       total,
@@ -240,18 +243,21 @@ export function DailyOverview({
 
   if (view === 'trends') {
     return (
-      <WorkTrends
-        employees={employees}
-        activities={activities}
-        segments={segments}
-        settings={settings}
-        date={date}
-        duration={duration}
-        presentCount={attendance.present}
-        lateCount={attendance.late}
-        earlyOutCount={attendance.earlyOut}
-        onTimeCount={attendance.onTime}
-      />
+      <Suspense fallback={<section className="panel"><LoadingState message="Loading work trends…" /></section>}>
+        <WorkTrends
+          employees={employees}
+          activities={activities}
+          segments={segments}
+          settings={settings}
+          date={date}
+          duration={duration}
+          presentCount={attendance.present}
+          lateCount={attendance.late}
+          earlyOutCount={attendance.earlyOut}
+          onTimeCount={attendance.onTime}
+          loadHistory={loadHistory}
+        />
+      </Suspense>
     );
   }
 

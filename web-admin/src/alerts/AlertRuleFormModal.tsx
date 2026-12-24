@@ -47,9 +47,7 @@ export function AlertRuleFormModal({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [ruleType, setRuleType] = useState<AlertRuleType>('overtime_break');
-  const [scopeType, setScopeType] = useState<'all_teams' | 'selected_teams'>(
-    canManageOrgWideRules ? 'selected_teams' : 'selected_teams',
-  );
+  const [scopeType, setScopeType] = useState<'all_teams' | 'selected_teams'>('selected_teams');
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
   const [includeChildTeams, setIncludeChildTeams] = useState(false);
   const [exceptionUserIds, setExceptionUserIds] = useState<string[]>([]);
@@ -124,7 +122,7 @@ export function AlertRuleFormModal({
       setName('');
       setDescription('');
       setRuleType('overtime_break');
-      setScopeType(canManageOrgWideRules ? 'selected_teams' : 'selected_teams');
+      setScopeType('selected_teams');
       setSelectedTeamIds([]);
       setIncludeChildTeams(false);
       setExceptionUserIds([]);
@@ -592,9 +590,10 @@ export function AlertRuleFormModal({
                             type="button"
                             className="btn btn-ghost btn-icon"
                             style={{ width: 16, height: 16, padding: 0 }}
+                            aria-label={`Remove ${u?.name ?? uid}`}
                             onClick={() => setSelectedHrUserIds((prev) => prev.filter((id) => id !== uid))}
                           >
-                            <X size={11} />
+                            <X size={11} aria-hidden="true" />
                           </button>
                         </Badge>
                       );
@@ -629,6 +628,7 @@ export function AlertRuleFormModal({
                   <input
                     type="text"
                     className="input flex-1"
+                    aria-label="Custom recipient email addresses"
                     placeholder="hr-alerts@company.com (comma-separated supported)"
                     value={customEmailInput}
                     disabled={saving}

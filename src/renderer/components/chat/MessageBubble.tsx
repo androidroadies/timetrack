@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { decodeChatNotificationText } from '@shared/chatNotifications';
 import { Check, CheckCheck, Copy, Forward, Pencil, Phone, PhoneMissed, Pin, Reply, Smile, Trash2, Video } from 'lucide-react';
 import type { ChatAttachment, ChatMessage } from '@shared/chat';
 import { MessageAttachment } from './MessageAttachment';
@@ -146,7 +147,7 @@ export function MessageBubble({
           </div>
         ) : (
           <p className={`whitespace-pre-wrap break-words ${isDeleted ? 'italic opacity-65' : ''}`}>
-            {isDeleted ? 'This message was deleted.' : message.content}
+            {isDeleted ? 'This message was deleted.' : decodeChatNotificationText(message.content)}
           </p>
         )}
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Globe, ListPlus, Plus, X } from 'lucide-react';
 import type { AlertRuleWebsite, WebsiteMatchType } from '../api';
 import { Badge } from './Badge';
@@ -73,6 +73,10 @@ export function WebsiteTagInput({
   const [bulkMode, setBulkMode] = useState(false);
   const [bulkText, setBulkText] = useState('');
   const [inlineError, setInlineError] = useState('');
+
+  useEffect(() => {
+    setMatchType(defaultMatchType);
+  }, [defaultMatchType]);
 
   const appendNormalized = (items: AlertRuleWebsite[]) => {
     const seen = new Set(websites.map((w) => `${w.url_pattern}|${w.match_type}`));
@@ -247,6 +251,7 @@ export function WebsiteTagInput({
           </div>
           <textarea
             className="input"
+            aria-label="Bulk website URLs or domains"
             rows={4}
             style={{ minHeight: 96, resize: 'vertical' }}
             placeholder={bulkPlaceholder}

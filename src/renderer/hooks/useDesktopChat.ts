@@ -320,8 +320,17 @@ export function useDesktopChat(params: {
             const prepended = incoming.filter((m) => !seen.has(m.id));
             return { ...prev, [conversationId]: [...prepended, ...existing] };
           }
-          // Merge cleanly by id preserving chronological order
+          // Merge incoming latest window while preserving any older paginated history loaded before it
           const byId = new Map<string, ChatMessage>();
+          const oldestIncomingMs =
+            incoming.length > 0
+              ? Math.min(...incoming.map((m) => Date.parse(m.created_at)))
+              : Number.POSITIVE_INFINITY;
+          for (const m of existing) {
+            if (Date.parse(m.created_at) < oldestIncomingMs) {
+              byId.set(m.id, m);
+            }
+          }
           for (const m of incoming) byId.set(m.id, m);
           return {
             ...prev,
@@ -330,7 +339,9 @@ export function useDesktopChat(params: {
             ),
           };
         });
-        setHasMoreByConv((prev) => ({ ...prev, [conversationId]: incoming.length >= 50 }));
+        if (opts?.before || (messagesByConvRef.current[conversationId]?.length ?? 0) === 0) {
+          setHasMoreByConv((prev) => ({ ...prev, [conversationId]: incoming.length >= 50 }));
+        }
 
         if (opts?.markRead) {
           const latestCreatedAt = incoming.length > 0 ? incoming[incoming.length - 1]?.created_at : undefined;
@@ -398,8 +409,13 @@ export function useDesktopChat(params: {
     };
   }, []);
 
-  // Reset state on logout / user switch
+  // Reset ALL user-scoped chat state & offline retry queue on logout / user switch
   useEffect(() => {
+    pendingRetryRef.current = [];
+    setHasMoreByConv({});
+    setTypingByConv({});
+    setUploads([]);
+    setChatError('');
     if (!normalizedMe) {
       syncSeqRef.current += 1;
       setEmployees([]);
@@ -407,6 +423,8 @@ export function useDesktopChat(params: {
       setMessagesByConv({});
       setSelectedConversationId(null);
       setTotalUnread(0);
+      setOrgSettings(null);
+      setMyPermissions(null);
       setActiveCallsByConv({});
       setIncomingCalls([]);
       setInAppNotifications([]);
@@ -417,29 +435,76 @@ export function useDesktopChat(params: {
     void syncBootstrap(false);
   }, [normalizedMe, syncBootstrap, publishUnreadCount]);
 
-  // Background polling for real-time updates (works even when minimized or on Time Tracking tab)
+  // Background polling for real-time updates using in-flight-guarded setTimeout & background backoff
   useEffect(() => {
     if (!normalizedMe) return;
-    const intervalMs = activeTab === 'chat' ? 3500 : 5000;
-    const timer = window.setInterval(() => {
-      void syncBootstrap(true);
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [normalizedMe, activeTab, syncBootstrap]);
+    let alive = true;
+    let timer: number | null = null;
+    const schedule = () => {
+      if (!alive) return;
+      if (timer !== null) window.clearTimeout(timer);
+      const visible = isWindowVisibleAndFocused();
+      const delay = !visible ? 15000 : activeTab === 'chat' ? 3500 : 5000;
+      timer = window.setTimeout(() => {
+        void syncBootstrap(true).finally(schedule);
+      }, delay);
+    };
+    const onVisChange = () => {
+      if (isWindowVisibleAndFocused()) {
+        if (timer !== null) window.clearTimeout(timer);
+        void syncBootstrap(true).finally(schedule);
+      }
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('focus', onVisChange);
+    return () => {
+      alive = false;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('focus', onVisChange);
+    };
+  }, [normalizedMe, activeTab, syncBootstrap, isWindowVisibleAndFocused]);
 
-  // Active conversation real-time message polling — only mark read when user is actively viewing the window
+  // Active conversation message polling — single source of truth, pauses when window hidden/blurred
   useEffect(() => {
     if (!normalizedMe || !selectedConversationId || activeTab !== 'chat') return;
-    void fetchMessages(selectedConversationId, {
-      markRead: isActivelyViewingConversation(selectedConversationId),
-    });
-    const timer = window.setInterval(() => {
+    let alive = true;
+    let timer: number | null = null;
+    let inFlight = false;
+
+    const runFetch = () => {
+      if (!alive || inFlight) return;
+      inFlight = true;
       void fetchMessages(selectedConversationId, {
         markRead: isActivelyViewingConversation(selectedConversationId),
+      }).finally(() => {
+        inFlight = false;
+        if (!alive) return;
+        if (timer !== null) window.clearTimeout(timer);
+        if (isWindowVisibleAndFocused()) {
+          timer = window.setTimeout(runFetch, 2500);
+        }
       });
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [normalizedMe, selectedConversationId, activeTab, fetchMessages, isActivelyViewingConversation]);
+    };
+
+    const onReturn = () => {
+      if (alive && isWindowVisibleAndFocused()) {
+        if (timer !== null) window.clearTimeout(timer);
+        runFetch();
+      }
+    };
+
+    runFetch();
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    return () => {
+      alive = false;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+    };
+  }, [normalizedMe, selectedConversationId, activeTab, fetchMessages, isActivelyViewingConversation, isWindowVisibleAndFocused]);
 
   // Handle native desktop notification clicks & tray "Open Chat"
   useEffect(() => {
@@ -448,29 +513,21 @@ export function useDesktopChat(params: {
       onNotificationOpenConversation(convId);
       if (convId && convId !== '__test__') {
         setSelectedConversationId(convId);
-        void fetchMessages(convId, { markRead: true });
       }
     });
-  }, [bridge, onNotificationOpenConversation, fetchMessages]);
+  }, [bridge, onNotificationOpenConversation]);
 
-  const selectConversation = useCallback(
-    (conversationId: string | null) => {
-      setSelectedConversationId(conversationId);
-      if (conversationId) {
-        void fetchMessages(conversationId, { markRead: true });
-      }
-    },
-    [fetchMessages],
-  );
+  const selectConversation = useCallback((conversationId: string | null) => {
+    setSelectedConversationId(conversationId);
+  }, []);
 
   const openFromInAppNotification = useCallback(
     (toast: InAppChatNotification) => {
       dismissInAppNotification(toast.id);
       onNotificationOpenConversation(toast.conversationId);
       setSelectedConversationId(toast.conversationId);
-      void fetchMessages(toast.conversationId, { markRead: true });
     },
-    [dismissInAppNotification, onNotificationOpenConversation, fetchMessages],
+    [dismissInAppNotification, onNotificationOpenConversation],
   );
 
   const startDirectMessage = useCallback(
@@ -484,7 +541,6 @@ export function useDesktopChat(params: {
         await syncBootstrap(true);
         if (convId) {
           setSelectedConversationId(convId);
-          await fetchMessages(convId, { markRead: true });
         }
         return convId;
       } catch (err) {
@@ -492,7 +548,7 @@ export function useDesktopChat(params: {
         return null;
       }
     },
-    [bridge, syncBootstrap, fetchMessages],
+    [bridge, syncBootstrap],
   );
 
   const createGroup = useCallback(
@@ -503,14 +559,13 @@ export function useDesktopChat(params: {
         await syncBootstrap(true);
         if (res.conversation?.id) {
           setSelectedConversationId(res.conversation.id);
-          await fetchMessages(res.conversation.id, { markRead: true });
         }
       } catch (err) {
         setChatError(err instanceof Error ? err.message : 'Could not create group');
         throw err;
       }
     },
-    [bridge, syncBootstrap, fetchMessages],
+    [bridge, syncBootstrap],
   );
 
   const sendMessage = useCallback(
@@ -795,6 +850,22 @@ export function useDesktopChat(params: {
     [messagesByConv, fetchMessages],
   );
 
+  const dismissUpload = useCallback((id: string) => {
+    setUploads((prev) => prev.filter((u) => u.id !== id));
+  }, []);
+
+  const refresh = useCallback(() => {
+    return syncBootstrap(false);
+  }, [syncBootstrap]);
+
+  const refreshConversationMessages = useCallback(
+    (conversationId: string) => {
+      void syncBootstrap(true);
+      void fetchMessages(conversationId, { markRead: isActivelyViewingConversation(conversationId) });
+    },
+    [fetchMessages, isActivelyViewingConversation, syncBootstrap],
+  );
+
   return {
     employees,
     conversations,
@@ -813,14 +884,11 @@ export function useDesktopChat(params: {
     uploads,
     inAppNotifications,
     setChatError,
-    dismissUpload: (id: string) => setUploads((prev) => prev.filter((u) => u.id !== id)),
+    dismissUpload,
     dismissInAppNotification,
     openFromInAppNotification,
-    refresh: () => syncBootstrap(false),
-    refreshConversationMessages: (conversationId: string) => {
-      void syncBootstrap(true);
-      void fetchMessages(conversationId, { markRead: isActivelyViewingConversation(conversationId) });
-    },
+    refresh,
+    refreshConversationMessages,
     selectConversation,
     startDirectMessage,
     createGroup,

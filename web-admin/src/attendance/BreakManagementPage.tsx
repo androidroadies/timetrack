@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Coffee, Download, Printer } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Coffee, Download, Pencil, Printer, Trash2 } from 'lucide-react';
 import { api, type User } from '../api';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
-import { AlertBanner, Badge, EmptyState, LoadingState, PanelHeader, SearchInput, SegmentedControl, StatCard } from '../components';
+import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, PanelHeader, SearchInput, SegmentedControl, StatCard } from '../components';
 import { formatElapsedTimer, formatMinutes, formatTime12h, getLocalDateString } from '../formatters';
 import { exportToCsv, exportToExcel, printReport } from './exportUtils';
 
@@ -36,6 +36,28 @@ interface Props {
   onSelectEmployee?: (user: User, date?: string) => void;
 }
 
+function ActiveBreakElapsed({ startAt }: { startAt: string }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, []);
+
+  return (
+    <span className="font-semibold text-[var(--warning-text)]" aria-label="Active break timer">
+      {formatElapsedTimer(startAt, nowMs)}
+    </span>
+  );
+}
+
 export function BreakManagementPage({
   token,
   organizationId,
@@ -57,45 +79,74 @@ export function BreakManagementPage({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  // New break type form
+  // Break type form (add or edit)
+  const [editingBreakType, setEditingBreakType] = useState<BreakType | null>(null);
+  const [confirmDeleteBreakType, setConfirmDeleteBreakType] = useState<BreakType | null>(null);
   const [btName, setBtName] = useState('');
   const [btPaid, setBtPaid] = useState(false);
-  const [btMax, setBtMax] = useState(30);
-
-  const hasActiveBreak = useMemo(() => sessions.some((s) => !s.end_at), [sessions]);
-
-  useEffect(() => {
-    if (!hasActiveBreak) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasActiveBreak]);
+  const [btMax, setBtMax] = useState('30');
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const minutesInputRef = useRef<HTMLInputElement | null>(null);
+  const loadReqRef = useRef(0);
 
   async function load() {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError('');
     try {
       if (tab === 'settings') {
         const res = await api<{ breakTypes: BreakType[] }>('list_break_types', token, { organization_id: organizationId });
+        if (reqId !== loadReqRef.current) return;
         setBreakTypes(res.breakTypes);
       } else if (tab === 'daily') {
         const res = await api<{ sessions: BreakSession[] }>('daily_break_report', token, { organization_id: organizationId, date });
+        if (reqId !== loadReqRef.current) return;
         setSessions(res.sessions);
       } else {
         const res = await api<{ sessions: BreakSession[] }>('monthly_break_report', token, { organization_id: organizationId, year, month });
+        if (reqId !== loadReqRef.current) return;
         setSessions(res.sessions);
       }
     } catch (e) {
+      if (reqId !== loadReqRef.current) return;
       setError(e instanceof Error ? e.message : 'Failed to load break data');
     } finally {
-      setLoading(false);
+      if (reqId === loadReqRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     void load();
   }, [tab, date, year, month, token, organizationId]);
+
+  useEffect(() => {
+    setEditingBreakType(null);
+    setConfirmDeleteBreakType(null);
+    setBtName('');
+    setBtPaid(false);
+    setBtMax('30');
+  }, [organizationId]);
+
+  function startEditBreakType(bt: BreakType) {
+    setEditingBreakType(bt);
+    setBtName(bt.name);
+    setBtPaid(bt.is_paid);
+    setBtMax(String(bt.max_duration_minutes));
+    setError('');
+    setSuccess('');
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      minutesInputRef.current?.focus();
+      minutesInputRef.current?.select();
+    });
+  }
+
+  function cancelEditBreakType() {
+    setEditingBreakType(null);
+    setBtName('');
+    setBtPaid(false);
+    setBtMax('30');
+  }
 
   async function saveBreakType(e: FormEvent) {
     e.preventDefault();
@@ -105,21 +156,57 @@ export function BreakManagementPage({
       setError('Enter a break type name.');
       return;
     }
+    const parsedMax = Number(btMax);
+    if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 480) {
+      setError('Allowed minutes must be a whole number between 1 and 480.');
+      return;
+    }
+    const wasEditing = Boolean(editingBreakType);
     setSaving(true);
     setError('');
     setSuccess('');
     try {
       await api('save_break_type', token, {
         organization_id: organizationId,
+        ...(editingBreakType ? { id: editingBreakType.id, code: editingBreakType.code } : {}),
         name: trimmed,
         is_paid: btPaid,
-        max_duration_minutes: btMax,
+        max_duration_minutes: parsedMax,
       });
-      setBtName('');
-      setSuccess('Break type saved.');
+      cancelEditBreakType();
+      setSuccess(wasEditing ? 'Break type updated.' : 'Break type saved.');
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save break type');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteBreakType() {
+    if (!confirmDeleteBreakType || saving) return;
+    const target = confirmDeleteBreakType;
+    setSaving(true);
+    setError('');
+    setSuccess('');
+    try {
+      await api('save_break_type', token, {
+        organization_id: organizationId,
+        id: target.id,
+        code: target.code,
+        name: target.name,
+        is_paid: target.is_paid,
+        max_duration_minutes: target.max_duration_minutes,
+        is_active: false,
+      });
+      if (editingBreakType?.id === target.id) {
+        cancelEditBreakType();
+      }
+      setConfirmDeleteBreakType(null);
+      setSuccess(`Deleted break type "${target.name}".`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to delete break type');
     } finally {
       setSaving(false);
     }
@@ -178,7 +265,13 @@ export function BreakManagementPage({
 
       {tab === 'settings' && (
         <div className="space-y-4">
-          <form onSubmit={saveBreakType} className="panel max-w-xl">
+          <form ref={formRef} onSubmit={saveBreakType} className="panel max-w-xl">
+            {editingBreakType && (
+              <div className="mb-3 flex items-center gap-2 min-w-0">
+                <Badge tone="accent">Editing</Badge>
+                <span className="text-sm font-semibold truncate">{editingBreakType.name}</span>
+              </div>
+            )}
             <div className="fields-grid">
               <label className="field">
                 <span className="field-label">Break Type Name <span className="required-mark" aria-hidden="true">*</span></span>
@@ -196,11 +289,13 @@ export function BreakManagementPage({
               <label className="field">
                 <span className="field-label">Allowed Minutes</span>
                 <input
+                  ref={minutesInputRef}
                   type="number"
                   min={1}
                   max={480}
+                  step={1}
                   value={btMax}
-                  onChange={e => setBtMax(Number(e.target.value))}
+                  onChange={e => setBtMax(e.target.value)}
                   className="input tabular"
                   disabled={saving}
                   required
@@ -211,9 +306,14 @@ export function BreakManagementPage({
               <input type="checkbox" checked={btPaid} onChange={e => setBtPaid(e.target.checked)} disabled={saving} />
               Paid Break
             </label>
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              {editingBreakType && (
+                <button type="button" onClick={cancelEditBreakType} className="btn btn-secondary" disabled={saving}>
+                  Cancel
+                </button>
+              )}
               <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? 'Saving…' : 'Save Break Type'}
+                {saving ? 'Saving…' : editingBreakType ? 'Update Break Type' : 'Save Break Type'}
               </button>
             </div>
           </form>
@@ -224,15 +324,44 @@ export function BreakManagementPage({
             <EmptyState icon={<Coffee size={22} />} title="No break types configured" description="Add a break type above to define paid or unpaid allowances." />
           ) : (
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
-              {breakTypes.map(bt => (
-                <div key={bt.id} className="panel">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-sm wrap-anywhere">{bt.name}</span>
-                    <Badge tone={bt.is_paid ? 'positive' : 'neutral'}>{bt.is_paid ? 'Paid' : 'Unpaid'}</Badge>
+              {breakTypes.map(bt => {
+                const isEditing = editingBreakType?.id === bt.id;
+                return (
+                  <div
+                    key={bt.id}
+                    className="panel flex flex-col justify-between gap-3"
+                    style={isEditing ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 1px var(--accent)' } : undefined}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm wrap-anywhere">{bt.name}</span>
+                        <Badge tone={bt.is_paid ? 'positive' : 'neutral'}>{bt.is_paid ? 'Paid' : 'Unpaid'}</Badge>
+                      </div>
+                      <p className="mt-1 text-xs muted">Allowed: {formatMinutes(bt.max_duration_minutes)}</p>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditBreakType(bt)}
+                        disabled={saving}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        <Pencil size={13} aria-hidden="true" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteBreakType(bt)}
+                        disabled={saving}
+                        className="btn btn-danger btn-icon btn-sm"
+                        aria-label={`Delete ${bt.name}`}
+                        title={`Delete ${bt.name}`}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                  <p className="mt-1 text-xs muted">Allowed: {formatMinutes(bt.max_duration_minutes)}</p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -332,8 +461,12 @@ export function BreakManagementPage({
                         <td className="font-medium">
                           {(() => {
                             const emp = employeeById.get(s.user_id);
+                            const sessionDate =
+                              tab === 'monthly' && s.start_at
+                                ? getLocalDateString(new Date(s.start_at), timezone)
+                                : date;
                             return emp && onSelectEmployee ? (
-                              <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp, date)}>
+                              <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(emp, sessionDate)}>
                                 {s.user?.name || s.user_id}
                               </button>
                             ) : (
@@ -352,9 +485,7 @@ export function BreakManagementPage({
                         <td className="tabular">{isActive ? <span className="muted">Active</span> : formatTime12h(s.end_at, timezone)}</td>
                         <td className="num tabular">
                           {isActive ? (
-                            <span className="font-semibold text-[var(--warning-text)]" aria-label="Active break timer">
-                              {formatElapsedTimer(s.start_at, nowMs)}
-                            </span>
+                            <ActiveBreakElapsed startAt={s.start_at} />
                           ) : (
                             formatMinutes(s.duration_minutes)
                           )}
@@ -372,6 +503,23 @@ export function BreakManagementPage({
           )}
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteBreakType)}
+        onClose={() => { if (!saving) setConfirmDeleteBreakType(null); }}
+        onConfirm={() => void handleDeleteBreakType()}
+        title="Delete Break Type"
+        confirmLabel="Delete Break Type"
+        tone="danger"
+        busy={saving}
+        description={
+          confirmDeleteBreakType ? (
+            <>
+              Delete <strong>{confirmDeleteBreakType.name}</strong> ({formatMinutes(confirmDeleteBreakType.max_duration_minutes)})?
+              Existing break history will be preserved.
+            </>
+          ) : null
+        }
+      />
     </div>
   );
 }

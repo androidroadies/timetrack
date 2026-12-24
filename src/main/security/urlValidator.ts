@@ -23,17 +23,47 @@ export function isAllowedExternalUrl(rawUrl: string): boolean {
   }
 }
 
-export function isAllowedAppNavigationUrl(rawUrl: string, devServerUrl?: string): boolean {
+function normalizeFilePathname(pathname: string): string {
+  const decoded = decodeURIComponent(pathname).replace(/\\/g, '/');
+  return process.platform === 'win32' ? decoded.toLowerCase() : decoded;
+}
+
+export function isAllowedAppNavigationUrl(
+  rawUrl: string,
+  devServerUrl?: string,
+  allowedFileUrl?: string,
+): boolean {
   try {
-    if (rawUrl.startsWith('file://')) {
-      return true;
+    const target = new URL(rawUrl);
+    if (target.protocol === 'file:') {
+      if (allowedFileUrl) {
+        const allowed = new URL(allowedFileUrl);
+        return (
+          allowed.protocol === 'file:' &&
+          normalizeFilePathname(target.pathname) === normalizeFilePathname(allowed.pathname)
+        );
+      }
+      return normalizeFilePathname(target.pathname).endsWith('/renderer/index.html');
     }
     if (devServerUrl) {
-      const target = new URL(rawUrl);
       const allowedDev = new URL(devServerUrl);
       return target.origin === allowedDev.origin;
     }
     return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedSupabaseStorageUrl(rawUrl: string, supabaseBaseUrl: string): boolean {
+  try {
+    const target = new URL(rawUrl);
+    const base = new URL(supabaseBaseUrl);
+    return (
+      target.protocol === 'https:' &&
+      target.origin === base.origin &&
+      target.pathname.startsWith('/storage/v1/')
+    );
   } catch {
     return false;
   }

@@ -39,20 +39,45 @@ function validateAndSanitizeSignalPayload(
     return sanitized
   }
 
+  const sanitizeCandidate = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      fail(400, 'Invalid ICE candidate entry')
+    }
+    const obj = raw as Record<string, unknown>
+    if (typeof obj.candidate !== 'string' || obj.candidate.length > 2048) {
+      fail(400, 'Invalid ICE candidate string')
+    }
+    const out: Record<string, unknown> = { candidate: obj.candidate }
+    if (obj.sdpMid !== undefined) {
+      if (obj.sdpMid !== null && (typeof obj.sdpMid !== 'string' || obj.sdpMid.length > 128)) {
+        fail(400, 'Invalid ICE sdpMid')
+      }
+      out.sdpMid = obj.sdpMid
+    }
+    if (obj.sdpMLineIndex !== undefined) {
+      if (obj.sdpMLineIndex !== null && (!Number.isInteger(obj.sdpMLineIndex) || Number(obj.sdpMLineIndex) < 0 || Number(obj.sdpMLineIndex) > 64)) {
+        fail(400, 'Invalid ICE sdpMLineIndex')
+      }
+      out.sdpMLineIndex = obj.sdpMLineIndex
+    }
+    if (obj.usernameFragment !== undefined) {
+      if (obj.usernameFragment !== null && (typeof obj.usernameFragment !== 'string' || obj.usernameFragment.length > 128)) {
+        fail(400, 'Invalid ICE usernameFragment')
+      }
+      out.usernameFragment = obj.usernameFragment
+    }
+    return out
+  }
+
   // ICE candidate batch or single candidate
   if (Array.isArray(payload.candidates)) {
     if (payload.candidates.length === 0 || payload.candidates.length > MAX_ICE_CANDIDATES_PER_SIGNAL) {
       fail(400, 'Invalid ICE candidates batch')
     }
-    for (const c of payload.candidates) {
-      if (!c || typeof c !== 'object' || Array.isArray(c)) {
-        fail(400, 'Invalid ICE candidate entry')
-      }
-    }
-    return { candidates: payload.candidates }
+    return { candidates: payload.candidates.map(sanitizeCandidate) }
   }
   if (payload.candidate && typeof payload.candidate === 'object' && !Array.isArray(payload.candidate)) {
-    return { candidate: payload.candidate }
+    return { candidate: sanitizeCandidate(payload.candidate) }
   }
   fail(400, 'ICE signal must include candidate or candidates')
 }
@@ -304,29 +329,32 @@ export async function reconcileCall(
     ) ?? []) as Array<Record<string, unknown>>)
 
   const nowIso = new Date(nowMs).toISOString()
-  let mutatedParts = false
+  const staleParticipantIds: string[] = []
 
   for (const p of parts) {
     if (p.status === 'joined') {
       const hbMs = Date.parse(String(p.last_heartbeat_at ?? p.joined_at ?? p.created_at))
       if (Number.isFinite(hbMs) && nowMs - hbMs > HEARTBEAT_TIMEOUT_MS) {
-        await ctx.db
-          .from('chat_call_participants')
-          .update({
-            status: 'left',
-            video_enabled: false,
-            screen_sharing: false,
-            left_at: nowIso,
-          })
-          .eq('id', p.id)
-          .eq('organization_id', orgId)
+        staleParticipantIds.push(String(p.id))
         p.status = 'left'
         p.video_enabled = false
         p.screen_sharing = false
         p.left_at = nowIso
-        mutatedParts = true
       }
     }
+  }
+  const mutatedParts = staleParticipantIds.length > 0
+  if (mutatedParts) {
+    await ctx.db
+      .from('chat_call_participants')
+      .update({
+        status: 'left',
+        video_enabled: false,
+        screen_sharing: false,
+        left_at: nowIso,
+      })
+      .in('id', staleParticipantIds)
+      .eq('organization_id', orgId)
   }
 
   const joined = parts.filter((p) => p.status === 'joined')
@@ -685,9 +713,19 @@ export async function handleDesktopChatCall(
           })
           .eq('id', reconciled.id)
           .eq('organization_id', orgId)
+          .in('status', ['ringing', 'active'])
           .select('*')
-          .single(),
+          .maybeSingle(),
       )
+      if (!updatedCall) {
+        await ctx.db
+          .from('chat_call_participants')
+          .update({ status: 'left', video_enabled: false, screen_sharing: false, left_at: nowIso })
+          .eq('call_id', reconciled.id)
+          .eq('organization_id', orgId)
+          .eq('employee_email', actorEmail)
+        ctx.fail(409, 'This call has already ended')
+      }
 
       return {
         call: await hydrateCall(ctx, orgId, updatedCall, nameMap, convNameMap, upsertedPart ? nextParts : undefined),
@@ -873,9 +911,19 @@ export async function handleDesktopChatCall(
         })
         .eq('id', reconciled.id)
         .eq('organization_id', orgId)
+        .in('status', ['ringing', 'active'])
         .select('*')
-        .single(),
+        .maybeSingle(),
     )
+    if (!updatedCall) {
+      await ctx.db
+        .from('chat_call_participants')
+        .update({ status: 'left', video_enabled: false, screen_sharing: false, left_at: nowIso })
+        .eq('call_id', reconciled.id)
+        .eq('organization_id', orgId)
+        .eq('employee_email', actorEmail)
+      ctx.fail(409, 'This call has already ended')
+    }
 
     const nameMap = await loadUserNames(ctx, orgId)
     const convNameMap = new Map<string, string | null>([
@@ -1231,7 +1279,7 @@ export async function handleDesktopChatCall(
 
         if (pendingIds.length > 0) {
           const ids = pendingIds.map((s) => String(s.id))
-          signals = (ctx.checked(
+          signals = ((ctx.checked(
             await ctx.db
               .from('chat_call_signals')
               .update({ consumed_at: nowIso })
@@ -1239,9 +1287,10 @@ export async function handleDesktopChatCall(
               .eq('organization_id', orgId)
               .eq('to_email', actorEmail)
               .is('consumed_at', null)
-              .select('id,call_id,from_email,to_email,signal_type,payload,created_at')
-              .order('created_at', { ascending: true }),
-          ) ?? []) as Array<Record<string, unknown>>
+              .select('id,call_id,from_email,to_email,signal_type,payload,created_at'),
+          ) ?? []) as Array<Record<string, unknown>>).sort(
+            (a, b) => Date.parse(String(a.created_at)) - Date.parse(String(b.created_at)),
+          )
         }
       }
 
@@ -1253,7 +1302,15 @@ export async function handleDesktopChatCall(
       }
     }
 
-    // Inbox poll across all active conversations
+    // Inbox poll across all active conversations — respect chat/call disable flags & avoid leaking ICE/TURN creds
+    if (!orgSettings.chat_enabled || !myPerms.chat_enabled || orgSettings.allow_calls === false || myPerms.can_make_calls === false) {
+      return {
+        activeCallsByConv: {},
+        incomingCalls: [],
+        maxVideoSenders: MAX_MESH_VIDEO_SENDERS,
+      }
+    }
+
     const myMemberships = (ctx.checked(
       await ctx.db
         .from('chat_conversation_members')

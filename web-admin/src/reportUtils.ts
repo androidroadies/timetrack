@@ -18,6 +18,9 @@ export function employeeDailyActivity(rows: Activity[]): Activity[] {
     }
     total.monitored_seconds += row.monitored_seconds;
     total.idle_seconds = (total.idle_seconds ?? 0) + (row.idle_seconds ?? 0);
+    if (total.active_input_seconds !== undefined || row.active_input_seconds !== undefined) {
+      total.active_input_seconds = (total.active_input_seconds ?? 0) + (row.active_input_seconds ?? 0);
+    }
     total.manual_pause_seconds += row.manual_pause_seconds;
     total.system_pause_seconds = (total.system_pause_seconds ?? 0) + (row.system_pause_seconds ?? 0);
     total.screenshots_count += row.screenshots_count;

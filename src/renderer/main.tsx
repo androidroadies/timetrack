@@ -1,10 +1,13 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App';
-import { SupabaseEmployeePage } from './SupabaseEmployeePage';
 import skyTrackLogo from '../Group.svg';
 import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
 import './index.css';
+
+const App = lazy(() => import('./App').then((m) => ({ default: m.App })));
+const SupabaseEmployeePage = lazy(() =>
+  import('./SupabaseEmployeePage').then((m) => ({ default: m.SupabaseEmployeePage })),
+);
 
 // Hydrate desktop theme preference before initial render to prevent flash
 try {
@@ -21,6 +24,15 @@ if (!rootEl) {
   throw new Error('Root element #root not found');
 }
 
+function SplashFallback() {
+  return (
+    <div className="dt-shell flex h-screen flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--dt-text-muted)]">
+      <img src={skyTrackLogo} alt="Sky Track" className="h-10 w-auto" />
+      <span>Loading Sky Track…</span>
+    </div>
+  );
+}
+
 function Root() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   useEffect(() => {
@@ -28,14 +40,13 @@ function Root() {
     void bridge.state().then(s => setEnabled(s.enabled)).catch(() => setEnabled(false));
   }, []);
   if (enabled === null) {
-    return (
-      <div className="dt-shell flex h-screen flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--dt-text-muted)]">
-        <img src={skyTrackLogo} alt="Sky Track" className="h-10 w-auto" />
-        <span>Loading Sky Track…</span>
-      </div>
-    );
+    return <SplashFallback />;
   }
-  return enabled ? <SupabaseEmployeePage /> : <App />;
+  return (
+    <Suspense fallback={<SplashFallback />}>
+      {enabled ? <SupabaseEmployeePage /> : <App />}
+    </Suspense>
+  );
 }
 
 createRoot(rootEl).render(

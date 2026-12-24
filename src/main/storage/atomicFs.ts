@@ -6,10 +6,6 @@ export async function ensureDir(dirPath: string): Promise<void> {
   await fs.promises.mkdir(dirPath, { recursive: true });
 }
 
-export function ensureDirSync(dirPath: string): void {
-  fs.mkdirSync(dirPath, { recursive: true });
-}
-
 export async function atomicWriteFile(filePath: string, data: string | Buffer): Promise<void> {
   const dir = path.dirname(filePath);
   await ensureDir(dir);

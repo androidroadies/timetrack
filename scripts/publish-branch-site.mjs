@@ -7,6 +7,7 @@ const build = path.join(root, 'web-admin-dist');
 const assets = path.join(root, 'admin-site', 'assets');
 const html = fs.readFileSync(path.join(build, 'index.html'), 'utf8');
 if (!html.includes('./assets/')) throw new Error('Expected a relative Vite asset path.');
+fs.rmSync(assets, { recursive: true, force: true });
 fs.mkdirSync(assets, { recursive: true });
 for (const file of fs.readdirSync(path.join(build, 'assets'))) {
   fs.copyFileSync(path.join(build, 'assets', file), path.join(assets, file));

@@ -41,6 +41,7 @@ const DEFAULT_ALLOWED_EXTS = [
 
 const BLOCKED_EXTS = new Set([
   'exe', 'bat', 'cmd', 'sh', 'ps1', 'vbs', 'js', 'mjs', 'cjs', 'msi', 'dll', 'scr', 'com', 'pif', 'jar', 'app', 'dmg',
+  'svg', 'html', 'htm', 'xhtml', 'xml', 'php', 'phtml', 'shtml', 'hta',
 ])
 
 const ALLOWED_MIME_BY_EXT: Record<string, string[]> = {
@@ -273,14 +274,20 @@ async function getEmployeeChatPerms(ctx: ChatHelpers, orgId: string, email: stri
 }
 
 async function loadOrgUsersMap(ctx: ChatHelpers, orgId: string) {
-  const users = (ctx.checked(
-    await ctx.db
+  const [usersRes, presencesRes] = await Promise.all([
+    ctx.db
       .from('approved_users')
       .select('user_id,name,email,role,organization_id,status')
       .eq('organization_id', orgId)
       .neq('role', 'super_admin')
       .order('name', { ascending: true }),
-  ) ?? []) as Array<{
+    ctx.db
+      .from('chat_user_presence')
+      .select('employee_email,status,last_seen_at,typing_conversation_id,typing_at')
+      .eq('organization_id', orgId),
+  ])
+
+  const users = (ctx.checked(usersRes) ?? []) as Array<{
     user_id: string
     name: string
     email: string
@@ -289,12 +296,7 @@ async function loadOrgUsersMap(ctx: ChatHelpers, orgId: string) {
     status: string
   }>
 
-  const presences = (ctx.checked(
-    await ctx.db
-      .from('chat_user_presence')
-      .select('employee_email,status,last_seen_at,typing_conversation_id,typing_at')
-      .eq('organization_id', orgId),
-  ) ?? []) as Array<{
+  const presences = (ctx.checked(presencesRes) ?? []) as Array<{
     employee_email: string
     status: string
     last_seen_at: string | null
@@ -362,6 +364,9 @@ async function requireActiveMembership(
       .maybeSingle(),
   )
   if (!member) ctx.fail(403, 'You are not a member of this conversation')
+  if (conv.type === 'direct' && String(conv.direct_pair_key ?? '').startsWith(`deleted:${actorEmail}:`)) {
+    ctx.fail(403, 'You are not a member of this conversation')
+  }
   return { conv, member }
 }
 
@@ -498,6 +503,29 @@ export async function handleDesktopChat(
   }
 
   if (operation === 'bootstrap' || operation === 'sync') {
+    if (!orgSettings.chat_enabled || !myPerms.chat_enabled) {
+      return {
+        me: {
+          id: actorEmail,
+          user_id: actor.user_id,
+          name: actor.name ?? actorEmail,
+          email: actorEmail,
+          role: actor.role,
+          organization_id: orgId,
+          status: actor.status,
+          presence: 'offline',
+        },
+        orgSettings,
+        myPermissions: myPerms,
+        employees: [],
+        conversations: [],
+        totalUnread: 0,
+        typingByConv: {},
+        activeCallsByConv: {},
+        incomingCalls: [],
+      }
+    }
+
     const myMemberships = (ctx.checked(
       await ctx.db
         .from('chat_conversation_members')
@@ -511,59 +539,71 @@ export async function handleDesktopChat(
     const myConvIdSet = new Set(convIds)
 
     // Heartbeat presence passively on sync unless explicitly skipped; validate typingConversationId against active memberships
-    if (body.skipPresence !== true) {
-      const verifiedTypingConv = await resolveVerifiedTypingConversationId(
-        ctx,
-        orgId,
-        actorEmail,
-        body.typingConversationId,
-        myConvIdSet,
-      )
-      await ctx.db.from('chat_user_presence').upsert({
-        employee_email: actorEmail,
-        organization_id: orgId,
-        status: 'online',
-        last_seen_at: new Date().toISOString(),
-        typing_conversation_id: verifiedTypingConv,
-        typing_at: verifiedTypingConv ? new Date().toISOString() : null,
-      })
-    }
+    const presencePromise = body.skipPresence !== true
+      ? (async () => {
+        const verifiedTypingConv = await resolveVerifiedTypingConversationId(
+          ctx,
+          orgId,
+          actorEmail,
+          body.typingConversationId,
+          myConvIdSet,
+        )
+        await ctx.db.from('chat_user_presence').upsert({
+          employee_email: actorEmail,
+          organization_id: orgId,
+          status: 'online',
+          last_seen_at: new Date().toISOString(),
+          typing_conversation_id: verifiedTypingConv,
+          typing_at: verifiedTypingConv ? new Date().toISOString() : null,
+        })
+      })()
+      : Promise.resolve()
 
-    const { byEmail, presences } = await loadOrgUsersMap(ctx, orgId)
+    const [, { byEmail, presences }, convData] = await Promise.all([
+      presencePromise,
+      loadOrgUsersMap(ctx, orgId),
+      convIds.length > 0
+        ? Promise.all([
+          ctx.db
+            .from('chat_conversations')
+            .select('*')
+            .in('id', convIds)
+            .eq('organization_id', orgId),
+          ctx.db
+            .from('chat_conversation_members')
+            .select('*')
+            .in('conversation_id', convIds)
+            .eq('organization_id', orgId)
+            .is('removed_at', null),
+          ctx.db
+            .from('chat_messages')
+            .select('id,conversation_id,sender_email,content,message_type,mentions,created_at,deleted_at')
+            .in('conversation_id', convIds)
+            .eq('organization_id', orgId)
+            .is('deleted_at', null)
+            .order('created_at', { ascending: false })
+            .limit(1000),
+        ])
+        : Promise.resolve(null),
+    ])
+
     const employees = [...byEmail.values()].filter((u) => u.status === 'active' && u.email !== actorEmail)
 
     let conversations: Array<Record<string, unknown>> = []
     let totalUnread = 0
     const convMemberEmails = new Map<string, Set<string>>()
 
-    if (convIds.length > 0) {
-      const convRows = (ctx.checked(
-        await ctx.db
-          .from('chat_conversations')
-          .select('*')
-          .in('id', convIds)
-          .eq('organization_id', orgId),
-      ) ?? []) as Array<Record<string, unknown>>
-
-      const allMembers = (ctx.checked(
-        await ctx.db
-          .from('chat_conversation_members')
-          .select('*')
-          .in('conversation_id', convIds)
-          .eq('organization_id', orgId)
-          .is('removed_at', null),
-      ) ?? []) as Array<Record<string, unknown>>
-
-      const recentMsgs = (ctx.checked(
-        await ctx.db
-          .from('chat_messages')
-          .select('id,conversation_id,sender_email,content,message_type,mentions,created_at,deleted_at')
-          .in('conversation_id', convIds)
-          .eq('organization_id', orgId)
-          .is('deleted_at', null)
-          .order('created_at', { ascending: false })
-          .limit(1000),
-      ) ?? []) as Array<{
+    if (convData) {
+      const rawConvRows = (ctx.checked(convData[0]) ?? []) as Array<Record<string, unknown>>
+      // Exclude direct conversations tombstoned when a previous user with this recycled email was deleted
+      const convRows = rawConvRows.filter(
+        (c) => !(c.type === 'direct' && String(c.direct_pair_key ?? '').startsWith(`deleted:${actorEmail}:`)),
+      )
+      const visibleConvIds = new Set(convRows.map((c) => String(c.id)))
+      const allMembers = ((ctx.checked(convData[1]) ?? []) as Array<Record<string, unknown>>).filter((m) =>
+        visibleConvIds.has(String(m.conversation_id)),
+      )
+      const recentMsgs = ((ctx.checked(convData[2]) ?? []) as Array<{
         id: string
         conversation_id: string
         sender_email: string
@@ -571,7 +611,7 @@ export async function handleDesktopChat(
         message_type?: string | null
         mentions?: string[] | null
         created_at: string
-      }>
+      }>).filter((m) => visibleConvIds.has(m.conversation_id))
 
       const myMemMap = new Map(myMemberships.map((m) => [String(m.conversation_id), m]))
       const membersByConv = new Map<string, Array<Record<string, unknown>>>()
@@ -764,6 +804,12 @@ export async function handleDesktopChat(
     }
   }
 
+  if (!orgSettings.chat_enabled || !myPerms.chat_enabled) {
+    if (operation !== 'update_notification_prefs') {
+      ctx.fail(403, 'Chat access is disabled by your organisation administrator')
+    }
+  }
+
   if (operation === 'list_org_employees') {
     const query = typeof body.query === 'string' ? body.query.trim().toLowerCase() : ''
     const { byEmail } = await loadOrgUsersMap(ctx, orgId)
@@ -773,12 +819,6 @@ export async function handleDesktopChat(
       return u.name.toLowerCase().includes(query) || u.email.toLowerCase().includes(query)
     })
     return { employees }
-  }
-
-  if (!orgSettings.chat_enabled || !myPerms.chat_enabled) {
-    if (operation !== 'update_notification_prefs') {
-      ctx.fail(403, 'Chat access is disabled by your organisation administrator')
-    }
   }
 
   if (operation === 'create_direct_conversation') {
@@ -858,6 +898,7 @@ export async function handleDesktopChat(
     const description = sanitizeChatContent(String(body.description ?? '')).slice(0, 400)
     const rawMembers = Array.isArray(body.memberIds) ? body.memberIds.map(String) : []
     if (!name) ctx.fail(400, 'Group name is required')
+    if (rawMembers.length > 200) ctx.fail(400, 'A group can include at most 200 members at creation')
 
     const { byEmail } = await loadOrgUsersMap(ctx, orgId)
     const validEmails = new Set<string>()
@@ -1103,37 +1144,39 @@ export async function handleDesktopChat(
 
     const rawMessages = ((ctx.checked(await q) ?? []) as Array<Record<string, unknown>>).reverse()
     const msgIds = rawMessages.map((m) => String(m.id))
-    const { byEmail } = await loadOrgUsersMap(ctx, orgId)
+    // Never fetch or sign attachments/reactions for soft-deleted / admin-moderated messages
+    const activeMsgIds = rawMessages.filter((m) => !m.deleted_at).map((m) => String(m.id))
 
-    let attachments: Array<Record<string, unknown>> = []
-    let reactions: Array<Record<string, unknown>> = []
-    let receipts: Array<Record<string, unknown>> = []
-
-    if (msgIds.length > 0) {
-      attachments = (ctx.checked(
-        await ctx.db
+    const [{ byEmail }, attRes, reactRes, recRes] = await Promise.all([
+      loadOrgUsersMap(ctx, orgId),
+      activeMsgIds.length > 0
+        ? ctx.db
           .from('chat_message_attachments')
           .select('*')
-          .in('message_id', msgIds)
-          .eq('organization_id', orgId),
-      ) ?? []) as Array<Record<string, unknown>>
-
-      reactions = (ctx.checked(
-        await ctx.db
+          .in('message_id', activeMsgIds)
+          .eq('organization_id', orgId)
+        : Promise.resolve({ data: [], error: null }),
+      activeMsgIds.length > 0
+        ? ctx.db
           .from('chat_message_reactions')
           .select('*')
-          .in('message_id', msgIds)
-          .eq('organization_id', orgId),
-      ) ?? []) as Array<Record<string, unknown>>
-
-      receipts = (ctx.checked(
-        await ctx.db
+          .in('message_id', activeMsgIds)
+          .eq('organization_id', orgId)
+        : Promise.resolve({ data: [], error: null }),
+      msgIds.length > 0
+        ? ctx.db
           .from('chat_message_receipts')
           .select('*')
           .in('message_id', msgIds)
-          .eq('organization_id', orgId),
-      ) ?? []) as Array<Record<string, unknown>>
+          .eq('organization_id', orgId)
+        : Promise.resolve({ data: [], error: null }),
+    ])
 
+    const attachments = (ctx.checked(attRes) ?? []) as Array<Record<string, unknown>>
+    const reactions = (ctx.checked(reactRes) ?? []) as Array<Record<string, unknown>>
+    const receipts = (ctx.checked(recRes) ?? []) as Array<Record<string, unknown>>
+
+    if (msgIds.length > 0) {
       // Record delivery receipts for messages from other employees
       const deliveryRows = rawMessages
         .filter((m) => normEmail(String(m.sender_email)) !== actorEmail)
@@ -1294,27 +1337,60 @@ export async function handleDesktopChat(
       )
     }
 
-    const inserted = ctx.checked(
+    // Strictly idempotent insert: check existing first + handle 23505 race, never overwrite existing messages
+    const existingByClientId = ctx.checked(
       await ctx.db
         .from('chat_messages')
-        .upsert(
-          {
-            conversation_id: conversationId,
-            organization_id: orgId,
-            sender_email: actorEmail,
-            client_message_id: clientMessageId,
-            content,
-            message_type: messageType,
-            reply_to_id: replyToId,
-            forwarded_from_id: forwardedFromId,
-            mentions,
-            is_announcement: messageType === 'announcement',
-          },
-          { onConflict: 'conversation_id,sender_email,client_message_id' },
-        )
         .select('*')
-        .single(),
+        .eq('conversation_id', conversationId)
+        .eq('organization_id', orgId)
+        .eq('sender_email', actorEmail)
+        .eq('client_message_id', clientMessageId)
+        .maybeSingle(),
     )
+    if (existingByClientId) {
+      return {
+        idempotent: true,
+        message: { ...existingByClientId, sender_id: actorEmail, attachments: [], reactions: [], receipts: [] },
+      }
+    }
+
+    const insertRes = await ctx.db
+      .from('chat_messages')
+      .insert({
+        conversation_id: conversationId,
+        organization_id: orgId,
+        sender_email: actorEmail,
+        client_message_id: clientMessageId,
+        content,
+        message_type: messageType,
+        reply_to_id: replyToId,
+        forwarded_from_id: forwardedFromId,
+        mentions,
+        is_announcement: messageType === 'announcement',
+      })
+      .select('*')
+      .single()
+
+    if (insertRes.error?.code === '23505') {
+      const existing = ctx.checked(
+        await ctx.db
+          .from('chat_messages')
+          .select('*')
+          .eq('conversation_id', conversationId)
+          .eq('organization_id', orgId)
+          .eq('sender_email', actorEmail)
+          .eq('client_message_id', clientMessageId)
+          .maybeSingle(),
+      )
+      if (existing) {
+        return {
+          idempotent: true,
+          message: { ...existing, sender_id: actorEmail, attachments: [], reactions: [], receipts: [] },
+        }
+      }
+    }
+    const inserted = ctx.checked(insertRes)
 
     const nowIso = new Date().toISOString()
     const messageCreatedAt = String(inserted.created_at ?? nowIso)
@@ -1631,13 +1707,25 @@ export async function handleDesktopChat(
     const { conv } = await requireActiveMembership(ctx, orgId, actorEmail, conversationId)
     if (conv.archived_at) ctx.fail(403, 'This conversation is archived')
 
+    // Per-user attachment rate limit: max 15 uploads per minute
+    const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString()
+    const recentUploadRes = await ctx.db
+      .from('chat_message_attachments')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', orgId)
+      .eq('uploader_email', actorEmail)
+      .gte('created_at', oneMinuteAgo)
+    if ((recentUploadRes.count ?? 0) >= 15) {
+      ctx.fail(429, 'Too many files uploaded. Please wait a moment.')
+    }
+
     const rawFileName = String(body.fileName ?? '').trim()
     const mimeType = String(body.mimeType ?? 'application/octet-stream').trim().toLowerCase()
     const base64 = typeof body.fileBase64 === 'string' ? body.fileBase64 : ''
     if (!rawFileName || !base64) ctx.fail(400, 'File name and content are required')
 
     const ext = extractExt(rawFileName)
-    if (!ext || BLOCKED_EXTS.has(ext)) {
+    if (!ext || BLOCKED_EXTS.has(ext) || !Object.hasOwn(ALLOWED_MIME_BY_EXT, ext)) {
       ctx.fail(400, `File type ".${ext || 'unknown'}" is blocked for security`)
     }
     const allowedExts: string[] = Array.isArray(orgSettings.allowed_file_types)
@@ -1648,7 +1736,7 @@ export async function handleDesktopChat(
     }
 
     const expectedMimes = ALLOWED_MIME_BY_EXT[ext]
-    if (expectedMimes && mimeType && !expectedMimes.includes(mimeType)) {
+    if (!expectedMimes || !mimeType || !expectedMimes.includes(mimeType)) {
       ctx.fail(400, `MIME type "${mimeType}" does not match ".${ext}"`)
     }
 
@@ -1672,24 +1760,14 @@ export async function handleDesktopChat(
       typeof body.clientMessageId === 'string' && body.clientMessageId.trim()
         ? body.clientMessageId.trim().slice(0, 128)
         : crypto.randomUUID()
+    const caption = sanitizeChatContent(String(body.caption ?? '')).slice(0, 1000)
 
-    // Idempotent retry check BEFORE uploading to Storage to prevent duplicate blobs & attachment rows
-    const existingUploadMsg = ctx.checked(
-      await ctx.db
-        .from('chat_messages')
-        .select('*')
-        .eq('conversation_id', conversationId)
-        .eq('organization_id', orgId)
-        .eq('sender_email', actorEmail)
-        .eq('client_message_id', clientMessageId)
-        .maybeSingle(),
-    ) as Record<string, unknown> | null
-    if (existingUploadMsg) {
+    const returnExistingIdempotent = async (existingMsg: Record<string, unknown>) => {
       const existingAtts = (ctx.checked(
         await ctx.db
           .from('chat_message_attachments')
           .select('*')
-          .eq('message_id', existingUploadMsg.id)
+          .eq('message_id', existingMsg.id)
           .eq('organization_id', orgId),
       ) ?? []) as Array<Record<string, unknown>>
       const signedMap = await signAttachmentUrlsBatch(
@@ -1699,7 +1777,7 @@ export async function handleDesktopChat(
       return {
         idempotent: true,
         message: {
-          ...existingUploadMsg,
+          ...existingMsg,
           sender_id: actorEmail,
           attachments: existingAtts.map((a) => ({
             ...a,
@@ -1712,51 +1790,70 @@ export async function handleDesktopChat(
       }
     }
 
+    // Reserve message row atomically BEFORE uploading to Storage to eliminate race duplicate blobs & rows
+    const msgInsertRes = await ctx.db
+      .from('chat_messages')
+      .insert({
+        conversation_id: conversationId,
+        organization_id: orgId,
+        sender_email: actorEmail,
+        client_message_id: clientMessageId,
+        content: caption || safeName,
+        message_type: 'file',
+      })
+      .select('*')
+      .single()
+
+    if (msgInsertRes.error?.code === '23505') {
+      const existingUploadMsg = ctx.checked(
+        await ctx.db
+          .from('chat_messages')
+          .select('*')
+          .eq('conversation_id', conversationId)
+          .eq('organization_id', orgId)
+          .eq('sender_email', actorEmail)
+          .eq('client_message_id', clientMessageId)
+          .maybeSingle(),
+      ) as Record<string, unknown> | null
+      if (existingUploadMsg) return returnExistingIdempotent(existingUploadMsg)
+    }
+    const msg = ctx.checked(msgInsertRes)
+
     const storagePath = `organizations/${encodeURIComponent(orgId)}/conversations/${conversationId}/${crypto.randomUUID()}_${safeName}`
 
     const upload = await ctx.db.storage.from('chat-attachments').upload(storagePath, bytes, {
       contentType: mimeType,
       upsert: false,
     })
-    if (upload.error) ctx.fail(500, 'Attachment storage upload failed')
+    if (upload.error) {
+      await ctx.db.from('chat_messages').delete().eq('id', msg.id).eq('organization_id', orgId)
+      ctx.fail(500, 'Attachment storage upload failed')
+    }
 
-    const caption = sanitizeChatContent(String(body.caption ?? '')).slice(0, 1000)
-
-    const msg = ctx.checked(
-      await ctx.db
-        .from('chat_messages')
-        .upsert(
-          {
+    let attachment: Record<string, unknown>
+    try {
+      attachment = ctx.checked(
+        await ctx.db
+          .from('chat_message_attachments')
+          .insert({
+            message_id: msg.id,
             conversation_id: conversationId,
             organization_id: orgId,
-            sender_email: actorEmail,
-            client_message_id: clientMessageId,
-            content: caption || safeName,
-            message_type: 'file',
-          },
-          { onConflict: 'conversation_id,sender_email,client_message_id' },
-        )
-        .select('*')
-        .single(),
-    )
-
-    const attachment = ctx.checked(
-      await ctx.db
-        .from('chat_message_attachments')
-        .insert({
-          message_id: msg.id,
-          conversation_id: conversationId,
-          organization_id: orgId,
-          uploader_email: actorEmail,
-          file_name: safeName,
-          file_size: bytes.length,
-          mime_type: mimeType,
-          file_ext: ext,
-          storage_path: storagePath,
-        })
-        .select('*')
-        .single(),
-    )
+            uploader_email: actorEmail,
+            file_name: safeName,
+            file_size: bytes.length,
+            mime_type: mimeType,
+            file_ext: ext,
+            storage_path: storagePath,
+          })
+          .select('*')
+          .single(),
+      )
+    } catch (err) {
+      await ctx.db.storage.from('chat-attachments').remove([storagePath]).catch(() => undefined)
+      await ctx.db.from('chat_messages').delete().eq('id', msg.id).eq('organization_id', orgId)
+      throw err
+    }
 
     const nowIso = new Date().toISOString()
     const msgCreatedAt = String(msg.created_at ?? nowIso)
@@ -1896,7 +1993,7 @@ export async function handleAdminChat(
           .eq('organization_id', orgId),
         ctx.db
           .from('chat_message_attachments')
-          .select('id,file_name,file_size,file_ext,mime_type,uploader_email,conversation_id,created_at')
+          .select('id,file_name,file_size,file_ext,mime_type,uploader_email,conversation_id,created_at', { count: 'exact' })
           .eq('organization_id', orgId)
           .order('created_at', { ascending: false })
           .limit(200),
@@ -1981,7 +2078,7 @@ export async function handleAdminChat(
         totalGroups: groups.length,
         activeGroups: groups.filter((g) => !g.archived_at).length,
         totalMessages: msgCountRes.count ?? 0,
-        totalAttachments: attachments.length,
+        totalAttachments: attRows.count ?? attachments.length,
         totalStorageBytes,
         openReports: reports.filter((r) => r.status === 'open').length,
         totalCalls,
@@ -2007,7 +2104,7 @@ export async function handleAdminChat(
     const allowedExts = Array.isArray(patch.allowed_file_types)
       ? patch.allowed_file_types
           .map((e) => String(e).toLowerCase().replace(/^\./, '').trim())
-          .filter((e) => e && !BLOCKED_EXTS.has(e))
+          .filter((e) => e && !BLOCKED_EXTS.has(e) && Object.hasOwn(ALLOWED_MIME_BY_EXT, e))
       : current.allowed_file_types
 
     const maxBytes =

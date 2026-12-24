@@ -29,9 +29,9 @@ export function ZoomableScreenshot({ src, alt }: { src: string; alt: string }) {
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
     if (document.fullscreenElement === containerRef.current) {
-      void document.exitFullscreen();
+      void document.exitFullscreen().catch(() => undefined);
     } else {
-      void containerRef.current.requestFullscreen();
+      void containerRef.current.requestFullscreen().catch(() => undefined);
     }
   };
 

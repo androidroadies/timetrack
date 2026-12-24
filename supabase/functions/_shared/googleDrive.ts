@@ -61,6 +61,7 @@ export async function getGoogleDriveToken(): Promise<string> {
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion,
     }),
+    signal: AbortSignal.timeout(15000),
   })
   if (!res.ok) throw new Error(`Google OAuth token exchange failed (${res.status})`)
   const data = await res.json() as { access_token: string; expires_in?: number }
@@ -72,31 +73,50 @@ export async function getGoogleDriveToken(): Promise<string> {
 }
 
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+const MAX_DRIVE_IMAGE_BYTES = 12 * 1024 * 1024
+const inflightFolderLookups = new Map<string, Promise<string>>()
 
 async function findOrCreateFolder(token: string, name: string, parentId: string): Promise<string> {
   if (!DRIVE_ID_RE.test(parentId)) {
     throw new Error('Invalid Google Drive parent folder ID')
   }
-  const safeName = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
-  const q = `name = '${safeName}' and '${parentId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
-  const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`
-  const searchRes = await fetch(searchUrl, { headers: { Authorization: `Bearer ${token}` } })
-  if (!searchRes.ok) throw new Error(`Google Drive folder lookup failed (${searchRes.status})`)
-  const searchData = await searchRes.json() as { files?: Array<{ id: string }> }
-  if (searchData.files?.[0]?.id) return searchData.files[0].id
+  const cacheKey = `${parentId}:${name}`
+  const inflight = inflightFolderLookups.get(cacheKey)
+  if (inflight) return inflight
 
-  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name,
-      mimeType: 'application/vnd.google-apps.folder',
-      parents: [parentId],
-    }),
-  })
-  if (!createRes.ok) throw new Error(`Google Drive folder creation failed (${createRes.status})`)
-  const created = await createRes.json() as { id: string }
-  return created.id
+  const run = (async () => {
+    const safeName = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    const q = `name = '${safeName}' and '${parentId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+    const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`
+    const searchRes = await fetch(searchUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!searchRes.ok) throw new Error(`Google Drive folder lookup failed (${searchRes.status})`)
+    const searchData = await searchRes.json() as { files?: Array<{ id: string }> }
+    if (searchData.files?.[0]?.id) return searchData.files[0].id
+
+    const createRes = await fetch('https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [parentId],
+      }),
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!createRes.ok) throw new Error(`Google Drive folder creation failed (${createRes.status})`)
+    const created = await createRes.json() as { id: string }
+    return created.id
+  })()
+
+  inflightFolderLookups.set(cacheKey, run)
+  try {
+    return await run
+  } finally {
+    inflightFolderLookups.delete(cacheKey)
+  }
 }
 
 export async function ensureDriveFolderPath(rootFolderId: string, segments: string[]): Promise<string> {
@@ -127,6 +147,7 @@ export async function uploadDriveJpeg(folderId: string, fileName: string, bytes:
       'Content-Type': `multipart/related; boundary=${boundary}`,
     },
     body,
+    signal: AbortSignal.timeout(30000),
   })
   if (!res.ok) throw new Error(`Google Drive upload failed (${res.status})`)
   const data = await res.json() as { id: string }
@@ -134,12 +155,17 @@ export async function uploadDriveJpeg(folderId: string, fileName: string, bytes:
 }
 
 export async function fetchDriveDataUrl(fileId: string): Promise<string | null> {
+  if (!DRIVE_ID_RE.test(fileId)) return null
   const token = await getGoogleDriveToken()
   const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, {
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(20000),
   })
   if (!res.ok) return null
+  const contentLength = Number(res.headers.get('content-length') || 0)
+  if (contentLength > MAX_DRIVE_IMAGE_BYTES) return null
   const bytes = new Uint8Array(await res.arrayBuffer())
+  if (bytes.length > MAX_DRIVE_IMAGE_BYTES) return null
   let binary = ''
   const chunk = 0x8000
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -149,10 +175,14 @@ export async function fetchDriveDataUrl(fileId: string): Promise<string | null> 
 }
 
 export async function deleteDriveFile(fileId: string): Promise<void> {
+  if (!DRIVE_ID_RE.test(fileId)) {
+    throw new Error('Invalid Google Drive file ID')
+  }
   const token = await getGoogleDriveToken()
   const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15000),
   })
   if (!res.ok && res.status !== 404) {
     throw new Error(`Google Drive delete failed (${res.status})`)

@@ -282,6 +282,11 @@ export class MonitoringEngine {
     return this.getRuntimeState();
   }
 
+  async resetOnSignOut(): Promise<void> {
+    await this.stopMonitoring();
+    this.clearTimers();
+  }
+
   async handleSystemPause(reason: 'sleep' | 'lock-screen'): Promise<void> {
     if (this.status !== 'monitoring') return;
     const ctx = this.auth.getActiveContext();
@@ -578,6 +583,8 @@ export class MonitoringEngine {
     }, intervalMs);
   }
 
+  private rolloverPromise: Promise<void> | null = null;
+
   private startUiTicker(): void {
     if (this.tickTimer) return;
     this.tickTimer = setInterval(() => {
@@ -589,7 +596,9 @@ export class MonitoringEngine {
       if (this.status === 'monitoring' && this.tickCount % 15 === 0) {
         void this.activityStore.persistCurrent();
       }
-      this.emitState();
+      if (this.status !== 'idle' || this.tickCount % 15 === 0) {
+        this.emitState();
+      }
     }, 1000);
   }
 
@@ -611,6 +620,7 @@ export class MonitoringEngine {
   }
 
   private async handleMidnightRolloverIfNeeded(): Promise<void> {
+    if (this.rolloverPromise) return this.rolloverPromise;
     const ctx = this.auth.getActiveContext();
     const snap = this.activityStore.getSnapshot();
     if (!ctx || !snap) return;
@@ -619,28 +629,36 @@ export class MonitoringEngine {
     const todayKey = getLocalDateParts(new Date(), settings.timezone).dateKey;
     if (snap.date === todayKey) return;
 
-    await this.activityStore.closeActiveSegment(ctx.profile.user_id, settings.timezone);
-    if (ctx.employeeFolderId) {
-      await this.activityStore
-        .syncHistoricalDateToDrive({
-          drive: this.drive,
-          provisioner: this.provisioner,
-          employeeFolderId: ctx.employeeFolderId,
-          userId: ctx.profile.user_id,
-          dateKey: snap.date,
-          timeZone: settings.timezone,
-        })
-        .catch(() => undefined);
-    }
+    const run = (async () => {
+      await this.activityStore.closeActiveSegment(ctx.profile.user_id, settings.timezone);
+      if (ctx.employeeFolderId) {
+        await this.activityStore
+          .syncHistoricalDateToDrive({
+            drive: this.drive,
+            provisioner: this.provisioner,
+            employeeFolderId: ctx.employeeFolderId,
+            userId: ctx.profile.user_id,
+            dateKey: snap.date,
+            timeZone: settings.timezone,
+          })
+          .catch(() => undefined);
+      }
 
-    await this.activityStore.loadOrCreateToday(ctx.profile.user_id, settings.timezone);
-    if (this.status !== 'idle') {
-      await this.activityStore.openSegment(
-        ctx.profile.user_id,
-        settings.timezone,
-        this.status === 'monitoring' ? 'monitoring' : this.status,
-        'day_rollover',
-      );
+      await this.activityStore.loadOrCreateToday(ctx.profile.user_id, settings.timezone);
+      if (this.status !== 'idle') {
+        await this.activityStore.openSegment(
+          ctx.profile.user_id,
+          settings.timezone,
+          this.status === 'monitoring' ? 'monitoring' : this.status,
+          'day_rollover',
+        );
+      }
+    })();
+    this.rolloverPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.rolloverPromise === run) this.rolloverPromise = null;
     }
   }
 

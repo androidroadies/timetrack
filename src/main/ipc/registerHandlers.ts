@@ -1,5 +1,5 @@
-import { app, ipcMain, shell } from 'electron';
-import { APP_NAME, APP_VERSION, IPC_CHANNELS } from '@shared/constants';
+import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
 import {
   adminGalleryQuerySchema,
   globalSettingsPatchSchema,
@@ -30,6 +30,7 @@ export interface MainServicesContainer {
   captureService: ScreenshotCaptureService;
   adminService: AdminDriveService;
   driveClient: GoogleDriveClient;
+  getMainWindow?: () => BrowserWindow | null;
 }
 
 export function registerIpcHandlers(services: MainServicesContainer): void {
@@ -41,19 +42,35 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     captureService,
     adminService,
     driveClient,
+    getMainWindow,
   } = services;
 
-  ipcMain.handle(IPC_CHANNELS.AUTH_GET_STATE, async () => {
+  const handle = <Args extends unknown[], Res>(
+    channel: string,
+    listener: (event: IpcMainInvokeEvent, ...args: Args) => Res | Promise<Res>,
+  ) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (getMainWindow) {
+        const win = getMainWindow();
+        if (!event.senderFrame || event.senderFrame !== win?.webContents.mainFrame) {
+          throw new Error('Unauthorized IPC sender.');
+        }
+      }
+      return listener(event, ...(args as Args));
+    });
+  };
+
+  handle(IPC_CHANNELS.AUTH_GET_STATE, async () => {
     return auth.getAuthStateDto();
   });
 
-  ipcMain.handle(IPC_CHANNELS.AUTH_SAVE_OAUTH_CONFIG, async (_event, rawInput: unknown) => {
+  handle(IPC_CHANNELS.AUTH_SAVE_OAUTH_CONFIG, async (_event, rawInput: unknown) => {
     const input = oauthClientConfigInputSchema.parse(rawInput);
     await appConfig.saveUserOAuthConfig(input);
     return auth.initializeOrRefreshSession();
   });
 
-  ipcMain.handle(IPC_CHANNELS.AUTH_SIGN_IN, async () => {
+  handle(IPC_CHANNELS.AUTH_SIGN_IN, async () => {
     const state = await auth.signIn();
     const ctx = auth.getActiveContext();
     if (ctx) {
@@ -62,7 +79,7 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     return state;
   });
 
-  ipcMain.handle(IPC_CHANNELS.AUTH_BOOTSTRAP_WORKSPACE, async () => {
+  handle(IPC_CHANNELS.AUTH_BOOTSTRAP_WORKSPACE, async () => {
     const state = await auth.bootstrapWorkspace();
     const ctx = auth.getActiveContext();
     if (ctx) {
@@ -71,7 +88,7 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     return state;
   });
 
-  ipcMain.handle(IPC_CHANNELS.AUTH_REFRESH_SESSION, async () => {
+  handle(IPC_CHANNELS.AUTH_REFRESH_SESSION, async () => {
     const state = await auth.initializeOrRefreshSession();
     const ctx = auth.getActiveContext();
     if (ctx) {
@@ -80,50 +97,50 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     return state;
   });
 
-  ipcMain.handle(IPC_CHANNELS.AUTH_SIGN_OUT, async () => {
-    await monitoring.stopMonitoring();
+  handle(IPC_CHANNELS.AUTH_SIGN_OUT, async () => {
+    await monitoring.resetOnSignOut();
     return auth.signOut();
   });
 
   // Monitoring & Employee Dashboard
-  ipcMain.handle(IPC_CHANNELS.MONITOR_GET_STATE, async () => {
+  handle(IPC_CHANNELS.MONITOR_GET_STATE, async () => {
     return monitoring.getRuntimeState();
   });
 
-  ipcMain.handle(IPC_CHANNELS.MONITOR_ACCEPT_CONSENT, async () => {
+  handle(IPC_CHANNELS.MONITOR_ACCEPT_CONSENT, async () => {
     auth.requireAuthenticated();
     await settingsStore.acceptConsent();
     return monitoring.getRuntimeState();
   });
 
-  ipcMain.handle(IPC_CHANNELS.MONITOR_START, async () => {
+  handle(IPC_CHANNELS.MONITOR_START, async () => {
     return monitoring.startMonitoring();
   });
 
-  ipcMain.handle(IPC_CHANNELS.MONITOR_PAUSE, async () => {
+  handle(IPC_CHANNELS.MONITOR_PAUSE, async () => {
     return monitoring.pauseMonitoring();
   });
 
-  ipcMain.handle(IPC_CHANNELS.MONITOR_RESUME, async () => {
+  handle(IPC_CHANNELS.MONITOR_RESUME, async () => {
     return monitoring.resumeMonitoring();
   });
 
-  ipcMain.handle(IPC_CHANNELS.MONITOR_STOP, async () => {
+  handle(IPC_CHANNELS.MONITOR_STOP, async () => {
     return monitoring.stopMonitoring();
   });
 
-  ipcMain.handle(IPC_CHANNELS.MONITOR_TRIGGER_SYNC, async () => {
+  handle(IPC_CHANNELS.MONITOR_TRIGGER_SYNC, async () => {
     auth.requireAuthenticated();
     return monitoring.syncNow(true);
   });
 
-  ipcMain.handle(IPC_CHANNELS.MONITOR_GET_TODAY_ACTIVITY, async () => {
+  handle(IPC_CHANNELS.MONITOR_GET_TODAY_ACTIVITY, async () => {
     auth.requireAuthenticated();
     return monitoring.getTodayActivity();
   });
 
   // Settings
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_GET_ALL, async (): Promise<CombinedSettingsPayload> => {
+  handle(IPC_CHANNELS.SETTINGS_GET_ALL, async (): Promise<CombinedSettingsPayload> => {
     const ctx = auth.getActiveContext();
     return {
       local: settingsStore.getLocalPreferences(),
@@ -132,7 +149,7 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     };
   });
 
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE_LOCAL, async (_event, rawPatch: unknown) => {
+  handle(IPC_CHANNELS.SETTINGS_UPDATE_LOCAL, async (_event, rawPatch: unknown) => {
     const patch = localPreferencesPatchSchema.parse(rawPatch);
     const local = await settingsStore.updateLocalPreferences(patch);
     return {
@@ -142,7 +159,7 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     };
   });
 
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE_GLOBAL, async (_event, rawPatch: unknown) => {
+  handle(IPC_CHANNELS.SETTINGS_UPDATE_GLOBAL, async (_event, rawPatch: unknown) => {
     const ctx = auth.requireAdmin();
     const patch = globalSettingsPatchSchema.parse(rawPatch);
     const { settings, fileId } = await settingsStore.saveGlobalSettingsToDrive({
@@ -164,14 +181,14 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
   });
 
   // System & External Links
-  ipcMain.handle(IPC_CHANNELS.SYSTEM_CHECK_PERMISSIONS, async () => {
+  handle(IPC_CHANNELS.SYSTEM_CHECK_PERMISSIONS, async () => {
     return {
       macScreenPermission: captureService.getMacScreenPermissionStatus(),
       platform: process.platform,
     };
   });
 
-  ipcMain.handle(IPC_CHANNELS.SYSTEM_OPEN_MAC_SCREEN_PREFS, async () => {
+  handle(IPC_CHANNELS.SYSTEM_OPEN_MAC_SCREEN_PREFS, async () => {
     if (process.platform === 'darwin') {
       const target = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
       if (isAllowedExternalUrl(target)) {
@@ -181,7 +198,7 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     return captureService.getMacScreenPermissionStatus();
   });
 
-  ipcMain.handle(IPC_CHANNELS.SYSTEM_OPEN_EXTERNAL_URL, async (_event, rawPayload: unknown) => {
+  handle(IPC_CHANNELS.SYSTEM_OPEN_EXTERNAL_URL, async (_event, rawPayload: unknown) => {
     const { url } = openExternalUrlSchema.parse(rawPayload);
     if (!isAllowedExternalUrl(url)) {
       throw new Error('Blocked external URL: domain is not in the security allowlist.');
@@ -190,10 +207,10 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
     return true;
   });
 
-  ipcMain.handle(IPC_CHANNELS.SYSTEM_GET_APP_INFO, async () => {
+  handle(IPC_CHANNELS.SYSTEM_GET_APP_INFO, async () => {
     return {
       name: APP_NAME,
-      version: APP_VERSION,
+      version: app.getVersion(),
       platform: process.platform,
       electronVersion: process.versions.electron,
       autoLaunchSupported: process.platform === 'win32' || process.platform === 'darwin',
@@ -202,49 +219,49 @@ export function registerIpcHandlers(services: MainServicesContainer): void {
   });
 
   // Admin Dashboard (strictly guarded by auth.requireAdmin inside adminService)
-  ipcMain.handle(IPC_CHANNELS.ADMIN_GET_DASHBOARD, async () => {
+  handle(IPC_CHANNELS.ADMIN_GET_DASHBOARD, async () => {
     return adminService.getDashboard();
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_GET_EMPLOYEE_GALLERY, async (_event, rawQuery: unknown) => {
+  handle(IPC_CHANNELS.ADMIN_GET_EMPLOYEE_GALLERY, async (_event, rawQuery: unknown) => {
     const query = adminGalleryQuerySchema.parse(rawQuery);
     return adminService.getEmployeeGallery(query);
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_GET_SCREENSHOT_DATA, async (_event, rawReq: unknown) => {
+  handle(IPC_CHANNELS.ADMIN_GET_SCREENSHOT_DATA, async (_event, rawReq: unknown) => {
     const { fileId, targetUserId } = screenshotDataRequestSchema.parse(rawReq);
     return adminService.getScreenshotDataUrl(fileId, targetUserId);
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_LIST_APPROVED_USERS, async () => {
+  handle(IPC_CHANNELS.ADMIN_LIST_APPROVED_USERS, async () => {
     return adminService.listApprovedUsers();
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_UPSERT_APPROVED_USER, async (_event, rawInput: unknown) => {
+  handle(IPC_CHANNELS.ADMIN_UPSERT_APPROVED_USER, async (_event, rawInput: unknown) => {
     const input = upsertApprovedUserInputSchema.parse(rawInput);
     return adminService.upsertApprovedUser(input);
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_REMOVE_APPROVED_USER, async (_event, rawInput: unknown) => {
+  handle(IPC_CHANNELS.ADMIN_REMOVE_APPROVED_USER, async (_event, rawInput: unknown) => {
     const { email } = removeApprovedUserInputSchema.parse(rawInput);
     return adminService.removeApprovedUser(email);
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_PROVISION_PRIVATE_FOLDER, async (_event, rawInput: unknown) => {
+  handle(IPC_CHANNELS.ADMIN_PROVISION_PRIVATE_FOLDER, async (_event, rawInput: unknown) => {
     const { user_id } = provisionFolderInputSchema.parse(rawInput);
     return adminService.provisionPrivateFolder(user_id);
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_AUDIT_ISOLATION, async () => {
+  handle(IPC_CHANNELS.ADMIN_AUDIT_ISOLATION, async () => {
     return adminService.auditIsolation();
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_GET_ACCESS_LOGS, async () => {
+  handle(IPC_CHANNELS.ADMIN_GET_ACCESS_LOGS, async () => {
     auth.requireAdmin();
     return [];
   });
 
-  ipcMain.handle(IPC_CHANNELS.ADMIN_RECORD_DRIVE_OPEN, async (_event, rawPayload: unknown) => {
+  handle(IPC_CHANNELS.ADMIN_RECORD_DRIVE_OPEN, async (_event, rawPayload: unknown) => {
     auth.requireAdmin();
     recordDriveOpenSchema.parse(rawPayload);
     return true;

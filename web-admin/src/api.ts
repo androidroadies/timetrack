@@ -35,6 +35,20 @@ export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
 
+const unauthorizedListeners = new Set<() => void>();
+
+/**
+ * Subscribe to authenticated 401 responses across every module (including Attendance,
+ * Communication, and Super Admin) so expired/revoked sessions sign out cleanly
+ * without logging out on 403 permission errors.
+ */
+export function onApiUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 export async function api<T>(action: string, token?: string, data: Record<string, unknown> = {}): Promise<T> {
   if (!configured) throw new Error('Supabase configuration is missing.');
   const response = await fetch(apiBase + '/functions/v1/admin-api', {
@@ -45,7 +59,13 @@ export async function api<T>(action: string, token?: string, data: Record<string
     signal: action === 'live_screen' ? AbortSignal.timeout(10000) : undefined,
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new ApiError(result.error ?? 'Request failed', response.status);
+  if (!response.ok) {
+    if (token && response.status === 401) {
+      saveSession(null);
+      for (const listener of unauthorizedListeners) listener();
+    }
+    throw new ApiError(result.error ?? 'Request failed', response.status);
+  }
   return result as T;
 }
 

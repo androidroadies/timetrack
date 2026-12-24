@@ -1384,4 +1384,70 @@ describe('Additional Helpers & Edge Cases', () => {
     const afterOverrideSync = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
     expect(afterOverrideSync.body.rows[0].status).toBe('half_day');
   });
+
+  it('edits break types by id without losing code, avoids duplicate names, and supports deactivation', async () => {
+    const ctx = await setupMultiOrgHarness();
+    const initialList = await ctx.callApi('list_break_types', {}, { token: ctx.adminAToken });
+    expect(initialList.status).toBe(200);
+    const lunch = initialList.body.breakTypes.find((b: { code: string }) => b.code === 'lunch');
+    expect(lunch).toBeTruthy();
+
+    // 1. Editing by id preserves canonical code ('lunch') even if code is omitted
+    const editRes = await ctx.callApi('save_break_type', {
+      id: lunch.id,
+      name: 'Lunch Break',
+      is_paid: false,
+      max_duration_minutes: 30,
+    }, { token: ctx.adminAToken });
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.breakType.id).toBe(lunch.id);
+    expect(editRes.body.breakType.code).toBe('lunch');
+    expect(editRes.body.breakType.max_duration_minutes).toBe(30);
+
+    // 2. Saving "Lunch Break" without id updates the existing Lunch Break rather than creating a duplicate 'lunch_break'
+    const saveByNameRes = await ctx.callApi('save_break_type', {
+      name: 'Lunch Break',
+      is_paid: true,
+      max_duration_minutes: 40,
+    }, { token: ctx.adminAToken });
+    expect(saveByNameRes.status).toBe(200);
+    expect(saveByNameRes.body.breakType.id).toBe(lunch.id);
+    expect(saveByNameRes.body.breakType.code).toBe('lunch');
+    expect(saveByNameRes.body.breakType.is_paid).toBe(true);
+    expect(saveByNameRes.body.breakType.max_duration_minutes).toBe(40);
+
+    const afterEdits = await ctx.callApi('list_break_types', {}, { token: ctx.adminAToken });
+    expect(afterEdits.body.breakTypes.filter((b: { name: string }) => b.name === 'Lunch Break')).toHaveLength(1);
+
+    // 3. Cross-org edit is rejected with 404
+    const orgBBreakTypes = (await ctx.callApi('list_break_types', {}, { token: ctx.adminBToken })).body.breakTypes;
+    const crossOrgEdit = await ctx.callApi('save_break_type', {
+      id: orgBBreakTypes[0].id,
+      name: 'Tampered',
+      max_duration_minutes: 5,
+    }, { token: ctx.adminAToken });
+    expect(crossOrgEdit.status).toBe(404);
+
+    // 4. Creating a custom break type and then deactivating it removes it from list_break_types
+    const createCustom = await ctx.callApi('save_break_type', {
+      name: 'Prayer Break',
+      is_paid: true,
+      max_duration_minutes: 15,
+    }, { token: ctx.adminAToken });
+    expect(createCustom.status).toBe(200);
+    const customId = createCustom.body.breakType.id;
+
+    const deactivateRes = await ctx.callApi('save_break_type', {
+      id: customId,
+      code: createCustom.body.breakType.code,
+      name: 'Prayer Break',
+      is_paid: true,
+      max_duration_minutes: 15,
+      is_active: false,
+    }, { token: ctx.adminAToken });
+    expect(deactivateRes.status).toBe(200);
+
+    const afterDelete = await ctx.callApi('list_break_types', {}, { token: ctx.adminAToken });
+    expect(afterDelete.body.breakTypes.some((b: { id: string }) => b.id === customId)).toBe(false);
+  });
 });

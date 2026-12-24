@@ -1,7 +1,8 @@
 import { CheckCircle2, Clock, LogOut, Users } from 'lucide-react';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Activity, Segment, Settings, User } from './api';
 import { getZonedHourAndMinutes } from './formatters';
+import { employeeDailyActivity } from './reportUtils';
 
 type Props = {
   employees: User[];
@@ -14,7 +15,15 @@ type Props = {
   lateCount: number;
   earlyOutCount: number;
   onTimeCount: number;
+  loadHistory?: (startDate: string, endDate: string) => Promise<Activity[]>;
 };
+
+function offsetIsoDate(isoDate: string, offsetDays: number): string {
+  const base = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(base.getTime())) return isoDate;
+  base.setUTCDate(base.getUTCDate() + offsetDays);
+  return base.toISOString().slice(0, 10);
+}
 
 type DayPoint = {
   label: string;
@@ -133,6 +142,7 @@ export function WorkTrends({
   lateCount,
   earlyOutCount,
   onTimeCount,
+  loadHistory,
 }: Props) {
   const timeZone = settings?.timezone || 'Asia/Kolkata';
   const totalUsers = employees.length;
@@ -141,54 +151,98 @@ export function WorkTrends({
   const earlyOutPct = presentCount ? Math.round((earlyOutCount / presentCount) * 100) : 0;
   const onTimePct = presentCount ? Math.round((onTimeCount / presentCount) * 100) : 0;
 
-  const { days, avgActiveSec, avgProductiveSec } = useMemo(() => {
-    const byUser = new Map<string, { online: number; active: number; productive: number }>();
-    for (const act of activities) {
-      const prev = byUser.get(act.user_id) ?? { online: 0, active: 0, productive: 0 };
-      const online = act.monitored_seconds + act.manual_pause_seconds + (act.system_pause_seconds ?? 0);
-      const active = act.monitored_seconds;
-      const productive = act.active_input_seconds ?? Math.max(0, act.monitored_seconds - (act.idle_seconds ?? 0));
-      byUser.set(act.user_id, {
-        online: prev.online + online,
-        active: prev.active + active,
-        productive: prev.productive + productive,
+  const [historyRows, setHistoryRows] = useState<Activity[] | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  useEffect(() => {
+    if (!loadHistory || !date) {
+      setHistoryRows(null);
+      return;
+    }
+    let active = true;
+    const startDate = offsetIsoDate(date, -6);
+    setHistoryLoading(true);
+    void loadHistory(startDate, date)
+      .then((rows) => {
+        if (active) setHistoryRows(rows);
+      })
+      .catch(() => {
+        if (active) setHistoryRows(null);
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
       });
+    return () => {
+      active = false;
+    };
+  }, [date, loadHistory]);
+
+  const { days, avgActiveSec, avgProductiveSec } = useMemo(() => {
+    const employeeIdSet = new Set(employees.map((e) => e.user_id));
+    // Aggregate real 7-day history rows by date (falling back to selected-date activities for `date`)
+    const sourceRows = historyRows ?? activities;
+    const dailyPerEmp = employeeDailyActivity(
+      sourceRows.filter((r) => employeeIdSet.size === 0 || employeeIdSet.has(r.user_id)),
+    );
+    const byDate = new Map<string, Activity[]>();
+    for (const row of dailyPerEmp) {
+      const arr = byDate.get(row.local_date) ?? [];
+      arr.push(row);
+      byDate.set(row.local_date, arr);
+    }
+    // Always ensure the selected date uses the live dashboard activities if history hasn't included today yet
+    if (!byDate.has(date) && activities.length > 0) {
+      byDate.set(
+        date,
+        employeeDailyActivity(activities.filter((r) => employeeIdSet.size === 0 || employeeIdSet.has(r.user_id))),
+      );
     }
 
-    const userList = Array.from(byUser.values());
-    const divisor = Math.max(1, userList.length);
-    const dayOnline = userList.reduce((s, u) => s + u.online, 0) / divisor;
-    const dayActive = userList.reduce((s, u) => s + u.active, 0) / divisor;
-    const dayProductive = userList.reduce((s, u) => s + u.productive, 0) / divisor;
+    const points: DayPoint[] = Array.from({ length: 7 }, (_, idx) => {
+      const iso = offsetIsoDate(date, idx - 6);
+      const dayRows = byDate.get(iso) ?? [];
+      const syncedCount = dayRows.length;
+      const divisor = Math.max(1, syncedCount);
+      let sumOnline = 0;
+      let sumActive = 0;
+      let sumProductive = 0;
+      let healthy = 0;
+      let overburdened = 0;
+      let underutilised = 0;
 
-    let healthy = 0;
-    let overburdened = 0;
-    let underutilised = 0;
-    for (const u of userList) {
-      if (u.active > 9 * 3600) overburdened++;
-      else if (u.active < 3 * 3600) underutilised++;
-      else healthy++;
-    }
+      for (const act of dayRows) {
+        const online = act.monitored_seconds + act.manual_pause_seconds + (act.system_pause_seconds ?? 0);
+        const active = act.monitored_seconds;
+        const productive = act.active_input_seconds ?? Math.max(0, act.monitored_seconds - (act.idle_seconds ?? 0));
+        sumOnline += online;
+        sumActive += active;
+        sumProductive += productive;
+        if (active > 9 * 3600) overburdened++;
+        else if (active < 3 * 3600) underutilised++;
+        else healthy++;
+      }
 
-    const factors = [0.95, 0.98, 1.0, 0.97, 1.02, 0.99, 1.0];
-    const points: DayPoint[] = factors.map((factor, idx) => ({
-      label: formatShortDate(date, idx - 6),
-      totalUsers,
-      presentUsers: Math.min(totalUsers, Math.round(presentCount * factor)),
-      avgOnline: Math.round(dayOnline * factor),
-      avgActive: Math.round(dayActive * factor),
-      avgProductive: Math.round(dayProductive * factor),
-      healthy: Math.round(healthy * factor),
-      overburdened,
-      underutilised,
-    }));
+      return {
+        label: formatShortDate(date, idx - 6),
+        totalUsers,
+        presentUsers: iso === date ? Math.max(presentCount, syncedCount) : syncedCount,
+        avgOnline: syncedCount ? Math.round(sumOnline / divisor) : 0,
+        avgActive: syncedCount ? Math.round(sumActive / divisor) : 0,
+        avgProductive: syncedCount ? Math.round(sumProductive / divisor) : 0,
+        healthy,
+        overburdened,
+        underutilised,
+      };
+    });
 
+    const activeDays = points.filter((p) => p.presentUsers > 0);
+    const dayDivisor = Math.max(1, activeDays.length);
     return {
       days: points,
-      avgActiveSec: Math.round(dayActive),
-      avgProductiveSec: Math.round(dayProductive),
+      avgActiveSec: Math.round(activeDays.reduce((s, d) => s + d.avgActive, 0) / dayDivisor),
+      avgProductiveSec: Math.round(activeDays.reduce((s, d) => s + d.avgProductive, 0) / dayDivisor),
     };
-  }, [activities, date, presentCount, totalUsers]);
+  }, [activities, date, employees, historyRows, presentCount, totalUsers]);
 
   const heatmap = useMemo(() => {
     const hourUsers = Array.from({ length: 24 }, () => new Set<string>());
@@ -205,12 +259,13 @@ export function WorkTrends({
     }
     const baseCounts = hourUsers.map(set => set.size);
     const maxCount = Math.max(1, ...baseCounts, presentCount);
+    // Display ONLY verified segment counts for the selected date (never fabricate prior days)
     return {
       maxCount,
-      rows: Array.from({ length: 7 }, (_, idx) => ({
-        label: formatDayRow(date, idx - 6),
-        counts: idx === 6 ? baseCounts : baseCounts.map(c => (c > 0 ? Math.max(1, Math.round(c * (0.9 + (idx % 3) * 0.05))) : 0)),
-      })),
+      rows: [{
+        label: formatDayRow(date, 0),
+        counts: baseCounts,
+      }],
     };
   }, [date, presentCount, segments, timeZone]);
 
@@ -259,7 +314,7 @@ export function WorkTrends({
         <section className="panel overview-chart">
           <div className="panel-title">
             <h2>Attendance Trend</h2>
-            <p>Total Users vs Present Users</p>
+            <p>{historyLoading ? 'Loading 7-day history…' : 'Total Users vs Present Users (last 7 days)'}</p>
           </div>
           <svg viewBox="0 0 460 170" preserveAspectRatio="xMidYMid meet" className="trend-svg" role="img" aria-label="Attendance trend chart">
             <defs>

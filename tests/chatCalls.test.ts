@@ -153,7 +153,7 @@ describe('Direct 1-on-1 chat calling lifecycle & WebRTC signaling', () => {
       payload: { candidates: [{ candidate: 'candidate:1 1 UDP 1 127.0.0.1 5000 typ host' }] },
     });
 
-    // Bob polls and consumes both signals exactly once
+    // Bob polls and consumes both signals exactly once in chronological order
     const bobPoll1 = (await handleDesktopChat(ctx, bob, 'org_A', {
       operation: 'call_poll',
       callId: started.call.id,
@@ -161,6 +161,9 @@ describe('Direct 1-on-1 chat calling lifecycle & WebRTC signaling', () => {
     expect(bobPoll1.signals).toHaveLength(2);
     expect(bobPoll1.signals[0]?.signal_type).toBe('offer');
     expect(bobPoll1.signals[1]?.signal_type).toBe('ice');
+    expect(Date.parse(bobPoll1.signals[0]!.created_at)).toBeLessThanOrEqual(
+      Date.parse(bobPoll1.signals[1]!.created_at),
+    );
 
     const bobPoll2 = (await handleDesktopChat(ctx, bob, 'org_A', {
       operation: 'call_poll',

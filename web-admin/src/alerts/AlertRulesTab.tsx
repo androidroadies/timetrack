@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDebounce } from '../hooks/useDebounce';
 import {
   ArrowUpDown,
   Bell,
@@ -61,11 +62,13 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
 
   // Filters & sorting
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
   const [typeFilter, setTypeFilter] = useState<'all' | AlertRuleType>('all');
   const [teamFilter, setTeamFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [sortBy, setSortBy] = useState<'updated_at' | 'name' | 'rule_type' | 'status'>('updated_at');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const rulesReqRef = useRef(0);
 
   // Modals
   const [formOpen, setFormOpen] = useState(false);
@@ -74,6 +77,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
   const [deletingRule, setDeletingRule] = useState<AlertRule | null>(null);
 
   const loadRules = useCallback(async () => {
+    const reqId = ++rulesReqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -82,7 +86,7 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
         total: number;
         canManageOrgWideRules: boolean;
       }>('list_alert_rules', {
-        search: search || undefined,
+        search: debouncedSearch.trim() || undefined,
         ruleType: typeFilter !== 'all' ? typeFilter : undefined,
         teamId: teamFilter !== 'all' ? teamFilter : undefined,
         status: statusFilter !== 'all' ? statusFilter : undefined,
@@ -90,20 +94,22 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
         sortDir,
         paginate: false,
       });
+      if (reqId !== rulesReqRef.current) return;
       setRules(res.rules ?? []);
       setCanManageOrgWide(res.canManageOrgWideRules !== false);
     } catch (err) {
+      if (reqId !== rulesReqRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load alert rules');
     } finally {
-      setLoading(false);
+      if (reqId === rulesReqRef.current) setLoading(false);
     }
-  }, [call, search, typeFilter, teamFilter, statusFilter, sortBy, sortDir]);
+  }, [call, debouncedSearch, typeFilter, teamFilter, statusFilter, sortBy, sortDir]);
 
   useEffect(() => {
     void loadRules();
   }, [loadRules]);
 
-  const pagination = useTablePage(rules, search, typeFilter, teamFilter, statusFilter, sortBy, sortDir);
+  const pagination = useTablePage(rules, debouncedSearch, typeFilter, teamFilter, statusFilter, sortBy, sortDir);
 
   const toggleSort = (col: typeof sortBy) => {
     if (sortBy === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -327,27 +333,27 @@ export function AlertRulesTab({ teams, users, timezone, call }: AlertRulesTabPro
             <table>
               <thead>
                 <tr>
-                  <th>
+                  <th aria-sort={sortBy === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                     <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('name')}>
-                      Rule Name <ArrowUpDown size={12} />
+                      Rule Name <ArrowUpDown size={12} aria-hidden="true" />
                     </button>
                   </th>
-                  <th>
+                  <th aria-sort={sortBy === 'rule_type' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                     <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('rule_type')}>
-                      Alert Type <ArrowUpDown size={12} />
+                      Alert Type <ArrowUpDown size={12} aria-hidden="true" />
                     </button>
                   </th>
                   <th>Description</th>
                   <th>Assigned Teams</th>
                   <th>Email Recipients</th>
-                  <th>
+                  <th aria-sort={sortBy === 'status' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                     <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('status')}>
-                      Status <ArrowUpDown size={12} />
+                      Status <ArrowUpDown size={12} aria-hidden="true" />
                     </button>
                   </th>
-                  <th>
+                  <th aria-sort={sortBy === 'updated_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                     <button type="button" className="emp-link-btn inline-flex items-center gap-[4px]" onClick={() => toggleSort('updated_at')}>
-                      Last Updated <ArrowUpDown size={12} />
+                      Last Updated <ArrowUpDown size={12} aria-hidden="true" />
                     </button>
                   </th>
                   <th className="actions-col">Actions</th>
