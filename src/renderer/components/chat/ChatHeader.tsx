@@ -1,15 +1,19 @@
-import { ArrowLeft, Bell, BellOff, FolderOpen, Maximize2, Minimize2, Phone, Search, Users, Video } from 'lucide-react';
+import { ArrowLeft, BellOff, Maximize2, Minimize2, Phone, Search, Users, Video } from 'lucide-react';
 import type { ChatConversation } from '@shared/chat';
 import type { ChatCall, ChatCallType } from '@shared/chatCalls';
+import { ConversationMenu, type ConversationPrefsPatch } from './ConversationMenu';
 import { EmployeeAvatar } from './EmployeeAvatar';
+import { GroupAvatar } from './GroupAvatar';
+import { conversationTitle, otherMember } from './chatFormat';
 
 export function ChatHeader({
   conversation,
   currentUserId,
+  avatarUrl,
   typingUsers,
   expanded,
   searchOpen = false,
-  activeRightPanel = 'none',
+  membersOpen = false,
   activeCallForConv = null,
   inCall = false,
   allowCalls = true,
@@ -18,17 +22,19 @@ export function ChatHeader({
   onJoinCall,
   onToggleExpand,
   onBack,
-  onToggleMute,
+  onChangePrefs,
   onToggleSearch,
   onOpenSharedFiles,
+  onOpenPinned,
   onOpenMembers,
 }: {
   conversation: ChatConversation;
   currentUserId: string;
+  avatarUrl?: string;
   typingUsers: string[];
   expanded: boolean;
   searchOpen?: boolean;
-  activeRightPanel?: 'none' | 'members' | 'files';
+  membersOpen?: boolean;
   activeCallForConv?: ChatCall | null;
   inCall?: boolean;
   allowCalls?: boolean;
@@ -37,20 +43,14 @@ export function ChatHeader({
   onJoinCall?: (callId: string, withVideo: boolean) => void;
   onToggleExpand: () => void;
   onBack?: () => void;
-  onToggleMute: () => void;
+  onChangePrefs: (patch: ConversationPrefsPatch) => void;
   onToggleSearch: () => void;
   onOpenSharedFiles: () => void;
+  onOpenPinned: () => void;
   onOpenMembers: () => void;
 }) {
-  const other =
-    conversation.type === 'direct'
-      ? conversation.members?.find((m) => m.employee_id !== currentUserId)?.employee
-      : undefined;
-
-  const title =
-    conversation.type === 'group'
-      ? conversation.name || 'Group Chat'
-      : other?.name || other?.email || 'Direct Message';
+  const other = otherMember(conversation, currentUserId);
+  const title = conversationTitle(conversation, currentUserId);
 
   const subtitle =
     typingUsers.length > 0
@@ -81,21 +81,15 @@ export function ChatHeader({
           </button>
         )}
         {conversation.type === 'group' ? (
-          <div
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border"
-            style={{
-              background: 'var(--dt-accent-soft)',
-              borderColor: 'var(--dt-border)',
-              color: 'var(--dt-accent-text)',
-            }}
-          >
-            <Users className="h-4 w-4" aria-hidden="true" />
-          </div>
+          <GroupAvatar url={avatarUrl} size="sm" />
         ) : (
           <EmployeeAvatar name={title} status={other?.presence ?? 'offline'} size="sm" />
         )}
         <div className="min-w-0">
-          <p className="truncate text-xs font-semibold text-[var(--dt-text)]">{title}</p>
+          <p className="flex items-center gap-1 text-xs font-semibold text-[var(--dt-text)]">
+            <span className="truncate" title={title}>{title}</span>
+            {conversation.is_muted && <BellOff className="h-3 w-3 shrink-0 text-amber-500" aria-label="Muted" />}
+          </p>
           <p className="truncate text-[11px] text-[var(--dt-text-muted)]">{subtitle}</p>
         </div>
       </div>
@@ -152,42 +146,18 @@ export function ChatHeader({
         >
           <Search className="h-3.5 w-3.5" />
         </button>
-        <button
-          type="button"
-          onClick={onOpenSharedFiles}
-          title="Shared files"
-          aria-label="Shared files"
-          data-active={activeRightPanel === 'files'}
-          className="dt-icon-btn h-7 w-7"
-        >
-          <FolderOpen className="h-3.5 w-3.5" />
-        </button>
         {conversation.type === 'group' && (
           <button
             type="button"
             onClick={onOpenMembers}
-            title="Group members"
-            aria-label="Group members"
-            data-active={activeRightPanel === 'members'}
+            title="Group details"
+            aria-label="Group details"
+            data-active={membersOpen}
             className="dt-icon-btn h-7 w-7"
           >
             <Users className="h-3.5 w-3.5" />
           </button>
         )}
-        <button
-          type="button"
-          onClick={onToggleMute}
-          title={conversation.is_muted ? 'Unmute conversation' : 'Mute conversation'}
-          aria-label={conversation.is_muted ? 'Unmute conversation' : 'Mute conversation'}
-          data-active={Boolean(conversation.is_muted)}
-          className="dt-icon-btn h-7 w-7"
-        >
-          {conversation.is_muted ? (
-            <BellOff className="h-3.5 w-3.5 text-amber-500" />
-          ) : (
-            <Bell className="h-3.5 w-3.5" />
-          )}
-        </button>
         <button
           type="button"
           onClick={onToggleExpand}
@@ -197,6 +167,12 @@ export function ChatHeader({
         >
           {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
         </button>
+        <ConversationMenu
+          conversation={conversation}
+          onChangePrefs={onChangePrefs}
+          onOpenPinned={onOpenPinned}
+          onOpenFiles={onOpenSharedFiles}
+        />
       </div>
     </div>
   );

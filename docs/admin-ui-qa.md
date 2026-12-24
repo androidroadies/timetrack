@@ -93,9 +93,9 @@ Measured on one computer with local data and nothing else running, five alternat
 
 ### Follow-up: menu changes
 
-- **Settings** is one entry under Configuration, with the same kind of submenu as Reports: Monitoring Settings (before: Settings), Attendance Policy, Break Settings (before: a tab of Breaks and Break Report), Leave Types (before: a tab of Leaves and Leave Report), Alert Rules (before: a tab of Alerts) and Chat Settings (before: under Communication).
+- **Settings** is one entry under Configuration, with the same kind of submenu as Reports: Monitoring Settings (before: Settings), Attendance Policy, Break Settings (before: a tab of Breaks and Break Report), Leave Types (before: a tab of Leaves and Leave Report), Alert Rules (before: a tab of Alerts). Chat Settings is under Communication.
 - **Employee Audit** is now part of the Reports submenu.
-- The **Communication** section (Chat Overview, Groups, Shared Files) is hidden and links to it lead to Overview. The code is still there: remove the `visible` line of that group in `navConfig.ts` to bring it back. While it is hidden, admins cannot change chat permissions per employee, delete groups, or view shared files and reported messages.
+- The **Communication** section (Chat Overview, Groups, Shared Files, Chat Settings) is visible to admins only. It was hidden earlier and was restored with the internal chat release, see [chat-architecture.md](chat-architecture.md).
 - Permissions and requests are unchanged. Old links to Settings, Attendance Policy, Chat Settings and Employee Audit still open the right page.
 - Managers keep Alert Rules. They now see the Settings menu with only that page in it, and all other settings pages stay admin-only. Tracking settings of a single team stay in Teams.
 

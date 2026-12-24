@@ -10,6 +10,7 @@ import {
   type ChatCallType,
 } from '@shared/chatCalls';
 import type { ChatNotificationPreferences } from '@shared/chat';
+import { parseChatError } from '@shared/chatErrors';
 import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
 import {
   WebRtcMeshTransport,
@@ -423,7 +424,7 @@ export function useChatCalls(params: {
         });
         await enterCall(res, callType === 'video');
       } catch (err) {
-        setCallError(err instanceof Error ? err.message : 'Unable to start call');
+        setCallError(parseChatError(err, 'Unable to start call').message);
         await bridge.chatSetCallState(false, null).catch(() => undefined);
       } finally {
         setBusy(false);
@@ -447,7 +448,7 @@ export function useChatCalls(params: {
         });
         await enterCall(res, withVideo);
       } catch (err) {
-        setCallError(err instanceof Error ? err.message : 'Unable to join call');
+        setCallError(parseChatError(err, 'Unable to join call').message);
         await bridge.chatSetCallState(false, null).catch(() => undefined);
       } finally {
         setBusy(false);
@@ -590,7 +591,7 @@ export function useChatCalls(params: {
       await pushLocalMediaToTransport();
       void refreshDevices();
     } catch (err) {
-      setCallNotice(err instanceof Error ? err.message : 'Unable to start camera');
+      setCallNotice(parseChatError(err, 'Unable to start camera').message);
       void bridge.chat('call_media_state', { callId: current.id, videoEnabled: false }).catch(() => undefined);
     }
   }, [bridge, pushLocalMediaToTransport, refreshDevices, selectedVideoDeviceId, videoEnabled]);

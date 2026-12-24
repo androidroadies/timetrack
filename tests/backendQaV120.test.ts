@@ -388,11 +388,17 @@ describe('v1.2.0 Backend QA: Chat Isolation, Membership, Storage & Email-Change 
       operation: 'edit_message', messageId: bobMsg.body.message.id, content: 'Tampered after kick',
     }, ctx.empA2Token)).status).toBe(403);
 
-    // BUG-024: Delete file message -> get_attachment_url MUST reject download (404)
+    // BUG-024: Delete file message -> get_attachment_url MUST reject download, and the stored file is removed too
     expect((await ctx.callApi('desktop_chat', { operation: 'delete_message', messageId: attMsgId }, ctx.empA1Token)).status).toBe(200);
-    expect((await ctx.callApi('desktop_chat', { operation: 'get_attachment_url', attachmentId: attId }, ctx.empA1Token)).status).toBe(404);
+    // The file and its record are both gone, so the request is refused like any unknown attachment
+    expect((await ctx.callApi('desktop_chat', { operation: 'get_attachment_url', attachmentId: attId }, ctx.empA1Token)).status).toBe(403);
 
     // BUG-030: Deleting the group removes its chat-attachments files from Storage
+    expect(ctx.mock.storageFiles.size).toBe(0);
+    expect((await ctx.callApi('desktop_chat', {
+      operation: 'upload_attachment', conversationId: groupId, fileName: 'second.txt', mimeType: 'text/plain',
+      fileBase64: Buffer.from('second file').toString('base64'),
+    }, ctx.empA1Token)).status).toBe(200);
     expect(ctx.mock.storageFiles.size).toBe(1);
     expect((await ctx.callApi('admin_chat', { operation: 'manage_group', groupId, groupAction: 'delete' }, ctx.adminAToken)).status).toBe(200);
     expect(ctx.mock.storageFiles.size).toBe(0);

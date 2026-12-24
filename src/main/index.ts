@@ -14,12 +14,10 @@ import {
 } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { APP_NAME, IPC_CHANNELS } from '@shared/constants';
-import { isDesktopChatEnabled } from '@shared/chat';
+import { isDesktopChatEnabled, type ChatUploadRequest } from '@shared/chat';
+import { ChatTransferService } from './chat/transfers';
 import {
   sendOpenConversationToWindow,
   showDesktopChatNotification,
@@ -616,9 +614,17 @@ async function bootstrap(): Promise<void> {
       }
       callback({});
     });
+    const chatTransfers = new ChatTransferService({
+      chat: (operation, payload) => monitor.chat(operation, payload),
+      isAllowedUrl: (url) => isAllowedSupabaseStorageUrl(url, supabaseDesktopConfig().url),
+      notify: (progress) => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('chat:transfer-progress', progress);
+      },
+    });
     ipcMain.handle('supabase:logout', async (event) => {
       assertMainFrame(event);
       const next = await monitor.logout();
+      chatTransfers.cancelAll();
       stopLiveScreen();
       chatCallActive = false;
       activeChatCallId = null;
@@ -731,9 +737,18 @@ async function bootstrap(): Promise<void> {
       updateAppUnreadBadge(n, mainWindow);
       trayManagerRef?.setUnreadChatCount(n);
     });
-    ipcMain.handle('supabase:chat-resize', (event, mode: unknown) => {
-      assertMainFrame(event);
-      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
+    let resizeOnRestore: (() => void) | null = null;
+    const applyWindowMode = (mode: unknown): void => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (resizeOnRestore) mainWindow.removeListener('restore', resizeOnRestore);
+      resizeOnRestore = null;
+      if (mainWindow.isMaximized()) return;
+      // Windows ignores size changes while minimised: apply the latest one when the window comes back
+      if (mainWindow.isMinimized()) {
+        resizeOnRestore = () => applyWindowMode(mode);
+        mainWindow.once('restore', resizeOnRestore);
+        return;
+      }
       const display = screen.getDisplayMatching(mainWindow.getBounds());
       const work = display.workArea;
       const target =
@@ -743,6 +758,10 @@ async function bootstrap(): Promise<void> {
             ? { width: Math.min(460, work.width - 40), height: Math.min(680, work.height - 40) }
             : { width: Math.min(440, work.width - 40), height: Math.min(610, work.height - 40) };
       mainWindow.setSize(target.width, target.height, true);
+    };
+    ipcMain.handle('supabase:chat-resize', (event, mode: unknown) => {
+      assertMainFrame(event);
+      applyWindowMode(mode);
     });
     ipcMain.handle('supabase:chat-call-state', (event, active: unknown, callId: unknown) => {
       if (!isMainFrame(event)) return;
@@ -773,52 +792,57 @@ async function bootstrap(): Promise<void> {
       }
       return { granted: false, status };
     });
-    ipcMain.handle('supabase:chat-download', async (event, attachmentId: unknown, suggestedFileName: unknown) => {
+    const chatId = (value: unknown, label: string): string => {
+      const id = typeof value === 'string' ? value.trim() : '';
+      if (!id || id.length > 128) throw new Error(`Invalid ${label}.`);
+      return id;
+    };
+    ipcMain.handle('supabase:chat-upload', (event, transferId: unknown, request: unknown, data: unknown) => {
       assertMainFrame(event);
-      if (typeof attachmentId !== 'string' || !attachmentId.trim()) {
-        throw new Error('Invalid attachment ID.');
-      }
-      const res = await monitor.chat<{ signedUrl: string; fileName?: string }>('get_attachment_url', {
-        attachmentId: attachmentId.trim(),
-      });
-      if (!res?.signedUrl) throw new Error('Download link unavailable.');
-      const cfg = supabaseDesktopConfig();
-      if (!isAllowedSupabaseStorageUrl(res.signedUrl, cfg.url)) {
-        throw new Error('Blocked download URL outside configured storage origin.');
-      }
+      if (!(data instanceof ArrayBuffer) || !request || typeof request !== 'object') throw new Error('Invalid file.');
+      const r = request as Record<string, unknown>;
+      const clean: ChatUploadRequest = {
+        conversationId: chatId(r.conversationId, 'conversation ID'),
+        clientMessageId: chatId(r.clientMessageId, 'message ID'),
+        fileName: String(r.fileName ?? '').slice(0, 255),
+        mimeType: /^[\w.+-]+\/[\w.+-]+$/.test(String(r.mimeType)) ? String(r.mimeType) : 'application/octet-stream',
+        ...(typeof r.caption === 'string' && r.caption ? { caption: r.caption } : {}),
+        ...(r.purpose === 'group_avatar' ? { purpose: 'group_avatar' as const } : {}),
+      };
+      return chatTransfers.upload(chatId(transferId, 'transfer ID'), clean, Buffer.from(data));
+    });
+    ipcMain.handle('supabase:chat-transfer-cancel', (event, transferId: unknown) => {
+      assertMainFrame(event);
+      chatTransfers.cancel(chatId(transferId, 'transfer ID'));
+    });
+    ipcMain.handle('supabase:chat-outbox-load', (event) => {
+      assertMainFrame(event);
+      return monitor.loadChatOutbox();
+    });
+    ipcMain.handle('supabase:chat-outbox-save', (event, items: unknown) => {
+      assertMainFrame(event);
+      return monitor.saveChatOutbox(items);
+    });
+    ipcMain.handle('supabase:chat-download', async (event, transferId: unknown, attachmentId: unknown, suggestedFileName: unknown) => {
+      assertMainFrame(event);
+      const id = chatId(transferId, 'transfer ID');
+      const attachment = chatId(attachmentId, 'attachment ID');
       const defaultName = typeof suggestedFileName === 'string' && suggestedFileName.trim()
         ? path.basename(suggestedFileName.trim())
-        : path.basename(res.fileName || 'attachment');
+        : 'attachment';
       const saveOptions = { defaultPath: path.join(app.getPath('downloads'), defaultName) };
       const saveTarget = mainWindow && !mainWindow.isDestroyed()
         ? await dialog.showSaveDialog(mainWindow, saveOptions)
         : await dialog.showSaveDialog(saveOptions);
       if (saveTarget.canceled || !saveTarget.filePath) return { saved: false };
-      const fileRes = await fetch(res.signedUrl, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(60000),
-      });
-      if (!fileRes.ok || !fileRes.body) throw new Error('Failed to download attachment.');
-      const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
-      const declaredLength = Number(fileRes.headers.get('content-length') || 0);
-      if (declaredLength > MAX_DOWNLOAD_BYTES) {
-        throw new Error('Attachment exceeds maximum allowed download size.');
+      // The link is requested after the dialog, so access is checked now and it cannot expire while the user chooses
+      const res = await monitor.chat<{ signedUrl: string; fileSize?: number }>('get_attachment_url', { attachmentId: attachment });
+      if (!res?.signedUrl) throw new Error('Download link unavailable.');
+      if (!isAllowedSupabaseStorageUrl(res.signedUrl, supabaseDesktopConfig().url)) {
+        throw new Error('Blocked download URL outside configured storage origin.');
       }
-      let written = 0;
-      const nodeStream = Readable.fromWeb(fileRes.body as unknown as import('node:stream/web').ReadableStream);
-      nodeStream.on('data', (chunk: Buffer) => {
-        written += chunk.length;
-        if (written > MAX_DOWNLOAD_BYTES) {
-          nodeStream.destroy(new Error('Attachment exceeds maximum allowed download size.'));
-        }
-      });
-      try {
-        await pipeline(nodeStream, createWriteStream(saveTarget.filePath));
-      } catch (err) {
-        await fs.unlink(saveTarget.filePath).catch(() => undefined);
-        throw err;
-      }
-      return { saved: true, path: saveTarget.filePath };
+      const { cancelled } = await chatTransfers.download(id, res.signedUrl, saveTarget.filePath, res.fileSize);
+      return cancelled ? { saved: false } : { saved: true, path: saveTarget.filePath };
     });
     try {
       const updaterAdapter = await createElectronUpdaterAdapter();

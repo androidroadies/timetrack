@@ -18,6 +18,64 @@ async function equalSecret(a: string, b: string): Promise<boolean> {
   return difference === 0
 }
 
+const CHAT_BUCKET = 'chat-attachments'
+const CHAT_BATCH = 200
+
+async function removeChatFiles(db: CleanupDbClient, paths: string[]): Promise<number> {
+  const unique = [...new Set(paths.filter(Boolean))]
+  for (let i = 0; i < unique.length; i += 100) {
+    const removed = await db.storage.from(CHAT_BUCKET).remove(unique.slice(i, i + 100))
+    if (removed.error) throw new Error('Chat file deletion failed')
+  }
+  return unique.length
+}
+
+/** Applies each organisation's own chat retention period. Messages with an open report are kept until it is reviewed. */
+async function cleanupChatMessages(db: CleanupDbClient, orgId: string, cutoff: string): Promise<{ files: number; messages: number }> {
+  let files = 0
+  let messages = 0
+  const reported = new Set(((checked(await db.from('chat_reported_messages').select('message_id')
+    .eq('organization_id', orgId).eq('status', 'open').limit(1000)) ?? []) as Array<{ message_id: string }>).map((r) => r.message_id))
+  const touched = new Set<string>()
+  let after = ''
+  for (let batch = 0; batch < 20; batch++) {
+    let query = db.from('chat_messages').select('id,conversation_id,created_at')
+      .eq('organization_id', orgId).lt('created_at', cutoff).order('created_at').limit(CHAT_BATCH)
+    if (after) query = query.gte('created_at', after)
+    const rows = (checked(await query) ?? []) as Array<{ id: string; conversation_id: string; created_at: string }>
+    const expired = rows.filter((r) => !reported.has(r.id))
+    if (expired.length) {
+      const ids = expired.map((r) => r.id)
+      const attachments = (checked(await db.from('chat_message_attachments').select('storage_path')
+        .eq('organization_id', orgId).in('message_id', ids)) ?? []) as Array<{ storage_path: string }>
+      files += await removeChatFiles(db, attachments.map((a) => a.storage_path))
+      checked(await db.from('chat_message_attachments').delete().eq('organization_id', orgId).in('message_id', ids))
+      checked(await db.from('chat_messages').delete().eq('organization_id', orgId).in('id', ids))
+      messages += ids.length
+      for (const r of expired) touched.add(r.conversation_id)
+    }
+    if (rows.length < CHAT_BATCH) break
+    const last = rows[rows.length - 1].created_at
+    if (!expired.length && last === after) break
+    after = last
+  }
+  // The conversation list must not keep showing a message that has expired
+  for (const conversationId of touched) {
+    checked(await db.from('chat_conversations').update({ last_message_preview: null })
+      .eq('id', conversationId).eq('organization_id', orgId).lt('last_message_at', cutoff))
+  }
+  return { files, messages }
+}
+
+async function cleanupAbandonedUploads(db: CleanupDbClient, nowIso: string): Promise<number> {
+  const rows = (checked(await db.from('chat_pending_uploads').select('id,storage_path')
+    .lt('expires_at', nowIso).order('expires_at').limit(500)) ?? []) as Array<{ id: string; storage_path: string }>
+  if (!rows.length) return 0
+  await removeChatFiles(db, rows.map((r) => r.storage_path))
+  checked(await db.from('chat_pending_uploads').delete().in('id', rows.map((r) => r.id)))
+  return rows.length
+}
+
 export function createRetentionCleanupHandler(deps: {
   db: CleanupDbClient
   deleteDriveFileFn?: (fileId: string) => Promise<void>
@@ -52,6 +110,14 @@ export function createRetentionCleanupHandler(deps: {
       let totalDbCount = 0
       let errorMessage: string | null = null
       const perOrgResults: Array<{ organization_id: string; deleted_storage_count: number; deleted_db_count: number; error: string | null }> = []
+
+      const chatRetention = new Map<string, number>()
+      for (let offset = 0; ; offset += 500) {
+        const page = (checked(await db.from('chat_org_settings').select('organization_id,message_retention_days')
+          .order('organization_id').range(offset, offset + 499)) ?? []) as Array<{ organization_id: string; message_retention_days: number }>
+        for (const row of page) chatRetention.set(row.organization_id, row.message_retention_days)
+        if (page.length < 500) break
+      }
 
       for (const settings of allSettings) {
         const orgId = settings.organization_id
@@ -116,6 +182,17 @@ export function createRetentionCleanupHandler(deps: {
           orgError = orgError ? `${orgError}; Activity cleanup failed` : 'Activity cleanup failed'
         }
 
+        const chatDays = chatRetention.get(orgId)
+        if (chatDays !== undefined && Number.isInteger(chatDays) && chatDays >= 1 && chatDays <= 3650) {
+          try {
+            const chat = await cleanupChatMessages(db, orgId, new Date(nowFn() - chatDays * 86400000).toISOString())
+            storageCount += chat.files
+            dbCount += chat.messages
+          } catch {
+            orgError = orgError ? `${orgError}; Chat cleanup failed` : 'Chat cleanup failed'
+          }
+        }
+
         try {
           checked(await db.from('retention_cleanup_logs').insert({
             organization_id: orgId, triggered_by: 'cron', retention_days: days, cutoff_at: cutoff,
@@ -128,6 +205,12 @@ export function createRetentionCleanupHandler(deps: {
         totalDbCount += dbCount
         perOrgResults.push({ organization_id: orgId, deleted_storage_count: storageCount, deleted_db_count: dbCount, error: orgError })
         if (orgError) errorMessage = errorMessage ? `${errorMessage}; ${orgId}: ${orgError}` : `${orgId}: ${orgError}`
+      }
+
+      try {
+        totalStorageCount += await cleanupAbandonedUploads(db, new Date(nowFn()).toISOString())
+      } catch {
+        errorMessage = errorMessage ? `${errorMessage}; Unfinished upload cleanup failed` : 'Unfinished upload cleanup failed'
       }
 
       return Response.json(

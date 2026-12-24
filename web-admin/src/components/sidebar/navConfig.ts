@@ -127,8 +127,6 @@ export const ADMIN_NAV_GROUPS: NavGroupConfig[] = [
     label: 'COMMUNICATION',
     order: 4,
     requiredRoles: ['admin'],
-    // Hidden on request. Remove this line to bring the section and its pages back.
-    visible: () => false,
     items: [
       {
         id: 'Chat Overview',
@@ -147,6 +145,12 @@ export const ADMIN_NAV_GROUPS: NavGroupConfig[] = [
         label: 'Shared Files',
         icon: FolderOpen,
         order: 3,
+      },
+      {
+        id: 'Chat Settings',
+        label: 'Chat Settings',
+        icon: MessageSquareText,
+        order: 4,
       },
     ],
   },
@@ -263,13 +267,6 @@ export const ADMIN_NAV_GROUPS: NavGroupConfig[] = [
             label: 'Alert Rules',
             icon: BellRing,
             order: 5,
-          },
-          {
-            id: 'Chat Settings',
-            label: 'Chat Settings',
-            icon: MessageSquareText,
-            order: 6,
-            requiredRoles: ['admin'],
           },
         ],
       },

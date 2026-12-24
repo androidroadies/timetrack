@@ -1,6 +1,8 @@
-import { BellOff, Phone, Pin, Users } from 'lucide-react';
-import type { ChatConversation } from '@shared/chat';
+import { Archive, AtSign, BellOff, Phone, Pin } from 'lucide-react';
+import { decodeChatText, type ChatConversation } from '@shared/chat';
 import { EmployeeAvatar } from './EmployeeAvatar';
+import { GroupAvatar } from './GroupAvatar';
+import { conversationTitle, otherMember, shortTimestamp } from './chatFormat';
 import { UnreadBadge } from './UnreadBadge';
 
 export function ConversationItem({
@@ -8,27 +10,20 @@ export function ConversationItem({
   currentUserId,
   selected,
   hasActiveCall = false,
+  avatarUrl,
+  typingUsers = [],
   onSelect,
 }: {
   conversation: ChatConversation;
   currentUserId: string;
   selected: boolean;
   hasActiveCall?: boolean;
+  avatarUrl?: string;
+  typingUsers?: string[];
   onSelect: () => void;
 }) {
-  const otherMember =
-    conversation.type === 'direct'
-      ? conversation.members?.find((m) => m.employee_id !== currentUserId)?.employee
-      : undefined;
-
-  const title =
-    conversation.type === 'group'
-      ? conversation.name || 'Unnamed Group'
-      : otherMember?.name || otherMember?.email || 'Direct Message';
-
-  const timeLabel = conversation.last_message_at
-    ? new Date(conversation.last_message_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : '';
+  const title = conversationTitle(conversation, currentUserId);
+  const timeLabel = conversation.last_message_at ? shortTimestamp(conversation.last_message_at) : '';
 
   return (
     <button
@@ -43,18 +38,9 @@ export function ConversationItem({
       }
     >
       {conversation.type === 'group' ? (
-        <div
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border"
-          style={{
-            background: 'var(--dt-accent-soft)',
-            borderColor: 'var(--dt-border)',
-            color: 'var(--dt-accent-text)',
-          }}
-        >
-          <Users className="h-4 w-4" aria-hidden="true" />
-        </div>
+        <GroupAvatar url={avatarUrl} />
       ) : (
-        <EmployeeAvatar name={title} status={otherMember?.presence ?? 'offline'} />
+        <EmployeeAvatar name={title} status={otherMember(conversation, currentUserId)?.presence ?? 'offline'} />
       )}
 
       <div className="min-w-0 flex-1">
@@ -64,7 +50,9 @@ export function ConversationItem({
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-1.5">
           <span className="truncate text-[11px] text-[var(--dt-text-secondary)]">
-            {conversation.last_message_preview || 'No messages yet'}
+            {typingUsers.length > 0
+              ? <em className="text-[var(--dt-accent-text)]">{typingUsers.join(', ')} typing…</em>
+              : decodeChatText(conversation.last_message_preview || 'No messages yet')}
           </span>
           <div className="flex shrink-0 items-center gap-1">
             {hasActiveCall && (
@@ -78,6 +66,10 @@ export function ConversationItem({
             )}
             {conversation.is_pinned && <Pin className="h-3 w-3 text-[var(--dt-text-muted)]" aria-hidden="true" />}
             {conversation.is_muted && <BellOff className="h-3 w-3 text-[var(--dt-text-muted)]" aria-hidden="true" />}
+            {conversation.archived_at && <Archive className="h-3 w-3 text-[var(--dt-text-muted)]" aria-label="Archived" />}
+            {conversation.latest_mention_message_id && (conversation.unread_count ?? 0) > 0 && (
+              <AtSign className="h-3 w-3 text-[var(--dt-accent-text)]" aria-label="You were mentioned" />
+            )}
             <UnreadBadge count={conversation.unread_count ?? 0} />
           </div>
         </div>

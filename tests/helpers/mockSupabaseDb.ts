@@ -46,6 +46,9 @@ const TABLE_UNIQUES: Record<string, UniqueSpec[]> = {
     { cols: ['conversation_id'], where: (r) => r.status === 'ringing' || r.status === 'active' },
   ],
   chat_call_participants: [{ cols: ['call_id', 'employee_email'] }],
+  chat_message_reactions: [{ cols: ['message_id', 'employee_email', 'emoji'] }],
+  chat_message_receipts: [{ cols: ['message_id', 'employee_email'] }],
+  chat_pending_uploads: [{ cols: ['storage_path'] }],
   teams: [
     { cols: ['organization_id', 'parent_team_id', 'name'] },
     { cols: ['organization_id', 'code'], where: (r) => r.code != null && String(r.code).trim() !== '' },
@@ -158,6 +161,7 @@ export function createMockFullSupabase() {
     chat_employee_permissions: [],
     chat_reported_messages: [],
     chat_audit_events: [],
+    chat_pending_uploads: [],
     chat_calls: [],
     chat_call_participants: [],
     chat_call_signals: [],
@@ -415,6 +419,19 @@ export function createMockFullSupabase() {
       },
       lte(col: string, val: string) {
         filters.push((r) => r[col] != null && String(r[col]) <= val);
+        return api;
+      },
+      ilike(col: string, pattern: string) {
+        let source = '';
+        for (let i = 0; i < pattern.length; i++) {
+          const ch = pattern[i];
+          if (ch === '\\') source += pattern[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          else if (ch === '%') source += '[\\s\\S]*';
+          else if (ch === '_') source += '[\\s\\S]';
+          else source += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+        const re = new RegExp(`^${source}$`, 'iu');
+        filters.push((r) => r[col] != null && re.test(String(r[col])));
         return api;
       },
       or(expr: string) {
@@ -703,6 +720,13 @@ export function createMockFullSupabase() {
           error: null,
         };
       }
+      if (name === 'chat_storage_usage') {
+        const files = ensureTable('chat_message_attachments').filter((a) => a.organization_id === args.p_organization_id);
+        return {
+          data: [{ file_count: files.length, total_bytes: files.reduce((s, a) => s + Number(a.file_size ?? 0), 0) }],
+          error: null,
+        };
+      }
       if (name === 'cleanup_organization_history') {
         const orgId = String(args.p_organization_id);
         const cutoff = String(args.p_cutoff);
@@ -851,6 +875,16 @@ export function createMockFullSupabase() {
           });
           return { data: { path: filePath }, error: null };
         },
+        copy: async (from: string, to: string) => {
+          const file = storageFiles.get(`${bucket}:${from}`);
+          if (!file) return { data: null, error: { message: 'Object not found' } };
+          storageFiles.set(`${bucket}:${to}`, { ...file, path: to });
+          return { data: { path: to }, error: null };
+        },
+        createSignedUploadUrl: async (filePath: string) => ({
+          data: { signedUrl: `https://signed.local/upload/${bucket}/${encodeURIComponent(filePath)}?token=t`, path: filePath, token: 't' },
+          error: null,
+        }),
         remove: async (paths: string[]) => {
           for (const p of paths) storageFiles.delete(`${bucket}:${p}`);
           return { data: paths.map((p) => ({ name: p })), error: null };
@@ -870,5 +904,30 @@ export function createMockFullSupabase() {
     },
   };
 
-  return { db, tables, storageFiles, queryCounts };
+  /** Stands in for the storage service: PUT to signed upload URLs and ranged GET from signed download URLs. */
+  const storageFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (init?.method === 'PUT') {
+      const [, bucket, file] = parts;
+      const path = decodeURIComponent(file);
+      if (storageFiles.has(`${bucket}:${path}`)) return new Response('Duplicate', { status: 409 });
+      storageFiles.set(`${bucket}:${path}`, {
+        bucket, path, bytes: new Uint8Array(init.body as ArrayBuffer), contentType: headers.get('content-type') ?? '',
+      });
+      return new Response('{}', { status: 200 });
+    }
+    const file = storageFiles.get(`${parts[0]}:${decodeURIComponent(parts[1])}`);
+    if (!file) return new Response('Not found', { status: 404 });
+    const range = /^bytes=(\d+)-(\d+)$/.exec(headers.get('range') ?? '');
+    if (!range) return new Response(file.bytes.slice(), { status: 200, headers: { 'content-type': file.contentType } });
+    const part = file.bytes.slice(Number(range[1]), Number(range[2]) + 1);
+    return new Response(part, {
+      status: 206,
+      headers: { 'content-type': file.contentType, 'content-range': `bytes ${range[1]}-${Number(range[1]) + part.length - 1}/${file.bytes.length}` },
+    });
+  }) as typeof fetch;
+
+  return { db, tables, storageFiles, queryCounts, storageFetch };
 }

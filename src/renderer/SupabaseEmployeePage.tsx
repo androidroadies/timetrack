@@ -656,44 +656,16 @@ export function SupabaseEmployeePage() {
               }
             >
               <DesktopChatPanel
-                currentUserId={state.user.email.toLowerCase()}
-                employees={chat.employees}
-                conversations={chat.conversations}
-                selectedId={chat.selectedConversationId}
-                messagesByConv={chat.messagesByConv}
-                hasMoreByConv={chat.hasMoreByConv}
-                typingByConv={chat.typingByConv}
+                chat={chat}
+                currentUserId={state.user.email.trim().toLowerCase()}
                 activeCallsByConv={calls.activeCallsByConv}
-                orgSettings={chat.orgSettings}
                 notificationPrefs={callNotificationPrefs}
-                canCreateGroups={chat.myPermissions?.can_create_groups !== false}
-                canMakeCalls={chat.myPermissions?.can_make_calls !== false}
                 inCall={Boolean(calls.activeCall)}
-                uploads={chat.uploads}
-                loading={chat.loading}
-                connected={chat.connected}
-                error={calls.callError || chat.chatError}
+                callError={calls.callError}
                 expanded={chatExpanded}
                 onToggleExpand={toggleChatExpanded}
-                onSelectConversation={chat.selectConversation}
                 onStartCall={calls.startCall}
                 onJoinCall={calls.joinCall}
-                onSendMessage={chat.sendMessage}
-                onEditMessage={chat.editMessage}
-                onDeleteMessage={chat.deleteMessage}
-                onToggleReaction={chat.toggleReaction}
-                onTogglePinMessage={chat.togglePinMessage}
-                onToggleMuteConversation={(id, muted) => chat.updateConversationPrefs(id, { muted })}
-                onCreateGroup={chat.createGroup}
-                onCreateDirect={chat.startDirectMessage}
-                onUploadFiles={chat.uploadFiles}
-                onDismissUpload={chat.dismissUpload}
-                onDownloadAttachment={chat.downloadAttachment}
-                onTyping={chat.notifyTyping}
-                onManageGroupMember={chat.manageGroupMember}
-                onUpdateNotificationPrefs={chat.updateNotificationPrefs}
-                onTestNotification={chat.sendTestNotification}
-                onLoadOlderMessages={chat.loadOlderMessages}
               />
             </Suspense>
           </div>

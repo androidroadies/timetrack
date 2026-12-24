@@ -1,3 +1,5 @@
+import type { ChatMessage, ChatOutboxItem, ChatTransferProgress, ChatUploadRequest } from './chat';
+
 export const CHECK_IN_REMINDER_MESSAGE = 'Good morning, please check in';
 export const IDLE_NOTIFICATION_REPEAT_SECONDS = 300;
 export const EARLY_CHECKOUT_REASON_REQUIRED = 'Enter a reason to check out before completing 8 hours of active time.';
@@ -102,7 +104,14 @@ export type SupabaseDesktopApi = {
   chatSetWindowMode(mode: 'compact' | 'chat_compact' | 'chat_expanded'): Promise<void>;
   chatSetCallState(active: boolean, callId?: string | null): Promise<void>;
   chatRequestMediaAccess(kind: 'microphone' | 'camera'): Promise<{ granted: boolean; status: string }>;
-  chatDownloadAttachment(attachmentId: string, suggestedFileName: string): Promise<{ saved: boolean; path?: string }>;
+  chatDownloadAttachment(transferId: string, attachmentId: string, suggestedFileName: string): Promise<{ saved: boolean; path?: string }>;
+  chatUploadFile(
+    transferId: string, request: ChatUploadRequest, data: ArrayBuffer,
+  ): Promise<{ cancelled: boolean; message?: ChatMessage }>;
+  chatCancelTransfer(transferId: string): Promise<void>;
+  onChatTransferProgress(listener: (progress: ChatTransferProgress) => void): () => void;
+  chatLoadOutbox(): Promise<ChatOutboxItem[]>;
+  chatSaveOutbox(items: ChatOutboxItem[]): Promise<void>;
   onOpenChatConversation(listener: (conversationId: string) => void): () => void;
   onWindowFocusChange?(listener: (focused: boolean) => void): () => void;
 };

@@ -4,6 +4,8 @@ import { DEFAULT_GLOBAL_SETTINGS } from '@shared/constants';
 import { getLocalDateParts, isWithinWorkingSchedule, startOfLocalDay } from '@shared/time';
 import { ACTIVITY_REASON_MAX_LENGTH, BREAK_TYPE_REQUIRED, EARLY_CHECKOUT_REASON_REQUIRED, SIGN_OUT_REQUIRES_CHECKOUT } from '@shared/supabaseDesktop';
 import type { BreakTypeOption, SupabaseDesktopState, TeamTrackingSettingsDTO } from '@shared/supabaseDesktop';
+import { sanitizeChatOutbox, type ChatOutboxItem } from '@shared/chat';
+import { encodeChatError } from '@shared/chatErrors';
 import type { LiveScreenInbox, LiveScreenOperation } from '@shared/liveScreen';
 import type { DailyActivityRecord, GlobalSettingsConfig, MonitorRuntimeState, Weekday } from '@shared/types';
 import { ActivityStore } from '../storage/activityStore';
@@ -61,6 +63,7 @@ export class SupabaseDesktopMonitor {
   private isIdle = false;
   private idleStartedAtMs: number | null = null;
   private accessRevoked = false;
+  private chatOutboxWrite: Promise<void> = Promise.resolve();
   private lastActiveAuditMinute: string | null = null;
   private lastActiveTransitionMs = 0;
   private pendingActiveEvents: Array<{ minute: string; timestamp: string }> = [];
@@ -119,19 +122,25 @@ export class SupabaseDesktopMonitor {
 
   async chat<T = Record<string, unknown>>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
     if (!this.session || this.accessRevoked) {
-      throw new Error('Sign in first.');
+      throw new Error(encodeChatError(401, 'Sign in first.'));
     }
     const { url, key } = supabaseDesktopConfig();
-    const response = await fetch(url + '/functions/v1/admin-api', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: key,
-        Authorization: 'Bearer ' + this.session.token,
-      },
-      body: JSON.stringify({ ...payload, action: 'desktop_chat', operation }),
-      signal: AbortSignal.timeout(operation === 'upload_attachment' ? 60000 : 15000),
-    });
+    let response: Response;
+    try {
+      response = await fetch(url + '/functions/v1/admin-api', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: key,
+          Authorization: 'Bearer ' + this.session.token,
+        },
+        body: JSON.stringify({ ...payload, action: 'desktop_chat', operation }),
+        // Checking a large upload or copying a forwarded file takes longer than an ordinary request
+        signal: AbortSignal.timeout(operation === 'complete_upload' || operation === 'forward_message' ? 60000 : 15000),
+      });
+    } catch {
+      throw new Error(encodeChatError(0, 'No connection to the chat server.'));
+    }
     const result = await response.json().catch(() => ({})) as T & { error?: string };
     if (!response.ok) {
       // Only revoke desktop session on 401 (expired/revoked session), never on 403 chat policy/permission errors
@@ -139,9 +148,37 @@ export class SupabaseDesktopMonitor {
         this.accessRevoked = true;
         await this.deps.crypto.deleteSecretFile(sessionFile);
       }
-      throw new Error(result.error || 'Chat request failed');
+      throw new Error(encodeChatError(response.status, result.error || 'Chat request failed'));
     }
     return result;
+  }
+
+  /** Messages written while offline, encrypted on this computer and kept per account. */
+  private chatOutboxFile() {
+    if (!this.session) return null;
+    const owner = JSON.stringify([supabaseDesktopConfig().url, this.session.user.organization_id ?? '', this.session.user.user_id]);
+    return 'chat-outbox-' + crypto.createHash('sha256').update(owner).digest('hex') + '.enc';
+  }
+
+  async loadChatOutbox(): Promise<ChatOutboxItem[]> {
+    const file = this.chatOutboxFile();
+    if (!file) return [];
+    try {
+      return sanitizeChatOutbox(await this.deps.crypto.decryptSecretJson<unknown>(file));
+    } catch {
+      return [];
+    }
+  }
+
+  async saveChatOutbox(items: unknown): Promise<void> {
+    const file = this.chatOutboxFile();
+    if (!file) return;
+    const clean = sanitizeChatOutbox(items);
+    // Serialised, so an older list can never overwrite a newer one
+    this.chatOutboxWrite = this.chatOutboxWrite.then(() =>
+      clean.length ? this.deps.crypto.encryptSecretJson(file, clean) : this.deps.crypto.deleteSecretFile(file),
+    ).catch(() => console.warn('Could not save unsent chat messages'));
+    await this.chatOutboxWrite;
   }
 
   lifetimeScreenFile() {
@@ -695,6 +732,7 @@ export class SupabaseDesktopMonitor {
   private async performLogout() {
     if (this.status !== 'idle') throw new Error(SIGN_OUT_REQUIRES_CHECKOUT);
     this.stopInputAudits();
+    await this.saveChatOutbox([]);
     await this.deps.crypto.deleteSecretFile(sessionFile);
     this.isIdle = false;
     this.idleStartedAtMs = null;

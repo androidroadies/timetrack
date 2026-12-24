@@ -14,6 +14,8 @@ export interface ChatNotificationWatermark {
   lastSeenAtByConv: Map<string, string>;
   seenMessageIds: Set<string>;
   seenMentionIds: Set<string>;
+  /** Conversations in the previous sync, to notice when someone adds this employee to a group. */
+  knownConversationIds: Set<string>;
 }
 
 const MAX_SEEN_IDS = 2000;
@@ -24,6 +26,7 @@ export function createChatNotificationWatermark(): ChatNotificationWatermark {
     lastSeenAtByConv: new Map(),
     seenMessageIds: new Set(),
     seenMentionIds: new Set(),
+    knownConversationIds: new Set(),
   };
 }
 
@@ -32,6 +35,7 @@ export function resetChatNotificationWatermark(state: ChatNotificationWatermark)
   state.lastSeenAtByConv.clear();
   state.seenMessageIds.clear();
   state.seenMentionIds.clear();
+  state.knownConversationIds.clear();
 }
 
 function trackSeenId(set: Set<string>, id: string | null | undefined): void {
@@ -114,6 +118,9 @@ export function evaluateChatNotifications(params: {
 
   const me = currentUserEmail.trim().toLowerCase();
 
+  const previouslyKnown = watermark.knownConversationIds;
+  watermark.knownConversationIds = new Set(conversations.map((c) => c.id));
+
   // First sync establishes baseline watermarks without firing historical unread notifications
   if (!watermark.bootstrapped) {
     for (const c of conversations) {
@@ -175,6 +182,19 @@ export function evaluateChatNotifications(params: {
 
     const convPref = c.my_notification_pref ?? 'all';
     if (convPref === 'none') continue;
+
+    if (c.type === 'group' && !previouslyKnown.has(c.id) && (c.created_by ?? '').toLowerCase() !== me) {
+      if (isActivelyViewingConversation(c.id)) continue;
+      events.push({
+        conversationId: c.id,
+        messageId: null,
+        title: showPreviews ? decodeChatNotificationText(c.name || 'Group Chat') : 'Sky Track Chat',
+        body: showPreviews ? 'You were added to this group' : 'You were added to a group',
+        silent: !soundEnabled,
+        showPreviews: true,
+      });
+      continue;
+    }
 
     const unreadCount = c.unread_count ?? 0;
     if (unreadCount <= 0) continue;

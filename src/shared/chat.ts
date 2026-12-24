@@ -21,6 +21,8 @@ export interface ChatConversation {
   name: string | null;
   description: string | null;
   avatar_url: string | null;
+  /** Changes whenever the group picture changes; the picture itself is fetched separately. */
+  avatar_key?: string | null;
   created_by: string | null;
   archived_at: string | null;
   last_message_at: string | null;
@@ -82,6 +84,33 @@ export interface ChatAttachment {
   signed_url?: string | null;
 }
 
+export interface ChatSharedFile extends ChatAttachment {
+  uploader_name: string;
+}
+
+export interface ChatSearchResult {
+  id: string;
+  conversation_id: string;
+  content: string;
+  message_type: ChatMessage['message_type'];
+  created_at: string;
+  sender_id: string;
+  sender_name: string;
+}
+
+export interface ChatReplyPreview {
+  id: string;
+  /** null when the original was deleted or is older than the reader's visible history */
+  sender_name: string | null;
+  preview: string | null;
+}
+
+/** Whether the organisation's chat hours allow sending right now. Reading is always possible. */
+export interface ChatAvailability {
+  canSend: boolean;
+  reason: string | null;
+}
+
 export interface ChatReaction {
   id: string;
   message_id: string;
@@ -109,6 +138,7 @@ export interface ChatMessage {
   content: string;
   message_type: 'text' | 'file' | 'system' | 'announcement';
   reply_to_id: string | null;
+  reply_to?: ChatReplyPreview | null;
   forwarded_from_id: string | null;
   mentions: string[];
   is_pinned: boolean;
@@ -120,6 +150,9 @@ export interface ChatMessage {
   attachments?: ChatAttachment[];
   reactions?: ChatReaction[];
   receipts?: ChatReceipt[];
+  /** Only set for messages that are still on this computer and not confirmed by the server. */
+  local_status?: 'sending' | 'waiting' | 'failed';
+  local_error?: string;
 }
 
 export interface ChatOrgSettings {
@@ -145,11 +178,67 @@ export interface ChatNotificationPreferences {
 
 export interface ChatUploadProgressItem {
   id: string;
+  conversationId: string;
+  kind: 'upload' | 'download';
   fileName: string;
   fileSize: number;
   progress: number; // 0..100
   status: 'uploading' | 'completed' | 'failed' | 'cancelled';
   error?: string;
+  canRetry?: boolean;
+}
+
+export interface ChatTransferProgress {
+  id: string;
+  percent: number;
+}
+
+export interface ChatUploadRequest {
+  conversationId: string;
+  clientMessageId: string;
+  fileName: string;
+  mimeType: string;
+  caption?: string;
+  purpose?: 'attachment' | 'group_avatar';
+}
+
+/** A text message that has not been confirmed by the server yet. */
+export interface ChatOutboxItem {
+  conversationId: string;
+  clientMessageId: string;
+  content: string;
+  createdAt: string;
+  replyTo: ChatReplyPreview | null;
+  mentions: string[];
+  isAnnouncement: boolean;
+  /** Set when the server refused the message; it is not sent again until the user asks. */
+  error?: string;
+}
+
+export const MAX_CHAT_MESSAGE_LENGTH = 4000;
+const MAX_OUTBOX_ITEMS = 200;
+
+export function sanitizeChatOutbox(value: unknown): ChatOutboxItem[] {
+  if (!Array.isArray(value)) return [];
+  const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+  return value.slice(0, MAX_OUTBOX_ITEMS).flatMap((raw): ChatOutboxItem[] => {
+    if (!raw || typeof raw !== 'object') return [];
+    const v = raw as Record<string, unknown>;
+    const reply = v.replyTo && typeof v.replyTo === 'object' ? (v.replyTo as Record<string, unknown>) : null;
+    const item: ChatOutboxItem = {
+      conversationId: text(v.conversationId, 64),
+      clientMessageId: text(v.clientMessageId, 128),
+      content: text(v.content, MAX_CHAT_MESSAGE_LENGTH * 4),
+      createdAt: Number.isFinite(Date.parse(text(v.createdAt, 40))) ? text(v.createdAt, 40) : new Date().toISOString(),
+      replyTo: reply && text(reply.id, 64)
+        ? { id: text(reply.id, 64), sender_name: text(reply.sender_name, 200) || null, preview: text(reply.preview, 300) || null }
+        : null,
+      mentions: Array.isArray(v.mentions) ? v.mentions.map((m) => text(m, 320)).filter(Boolean).slice(0, 50) : [],
+      isAnnouncement: v.isAnnouncement === true,
+      ...(text(v.error, 300) ? { error: text(v.error, 300) } : {}),
+    };
+    return item.conversationId && item.clientMessageId && item.content ? [item] : [];
+  });
 }
 
 export const DEFAULT_ALLOWED_FILE_EXTENSIONS = [
@@ -190,6 +279,23 @@ export function sanitizeChatText(input: string): string {
     .replace(/\u0000/g, '')
     .replace(/[<>]/g, (ch) => (ch === '<' ? '&lt;' : '&gt;'))
     .trim();
+}
+
+/** Turns stored text back into what the author typed. Safe to render as text, never as HTML. */
+export function decodeChatText(input: string): string {
+  return input.replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+}
+
+export function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Windows reports some types differently (or not at all), so the type follows the extension; the server checks the content. */
+export function chatMimeType(fileName: string, reported: string): string {
+  return ALLOWED_MIME_BY_EXT[extractFileExtension(fileName)]?.[0] ?? (reported || 'application/octet-stream');
 }
 
 export function buildDirectPairKey(emailA: string, emailB: string): string {

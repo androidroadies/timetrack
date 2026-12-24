@@ -12,6 +12,7 @@ Cross-platform desktop application (Windows 10/11 & macOS) built with **Electron
 
 ## Key Capabilities
 
+- **Internal chat (Supabase mode)**: Organisation-only direct messages, groups and file sharing in the desktop app, managed under Communication in the admin site. See [docs/chat-architecture.md](docs/chat-architecture.md).
 - **Google Drive mode**: Uses atomic local JSON files and Google Drive JSON files (`profile.json`, `status.json`, `status_<device>.json`, `activity_<device>.json`, `activity.json`, `Config/settings.json`, `Config/approved_users.json`).
 - **Google OAuth 2.0 PKCE + Persistent Session**: System-browser loopback login, automatic access token refresh, immediate revocation detection (`invalid_grant`), and OS-level encrypted token storage via Electron `safeStorage` (Windows DPAPI / macOS Keychain).
 - **Strict Role & Drive Isolation**: Enforces real Google Drive write capabilities (`capabilities.canEdit` / `canAddChildren`) before granting Admin access and supports administrator-provisioned isolated private employee folders.

@@ -1,82 +1,90 @@
-import { Download, FileText, FolderOpen, X } from 'lucide-react';
-import type { ChatAttachment } from '@shared/chat';
-
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { useEffect, useState } from 'react';
+import { Search } from 'lucide-react';
+import type { ChatAttachment, ChatSharedFile } from '@shared/chat';
+import { parseChatError } from '@shared/chatErrors';
+import { MessageAttachment } from './MessageAttachment';
+import { PanelMessage, SidePanel } from './SidePanel';
+import { shortTimestamp } from './chatFormat';
 
 export function SharedFilesPanel({
-  attachments,
+  conversationId,
+  refreshKey,
+  loadFiles,
   onClose,
   onDownload,
 }: {
-  attachments: ChatAttachment[];
+  conversationId: string;
+  /** Changes when the conversation gets a new message, so a newly shared file appears. */
+  refreshKey: string | null;
+  loadFiles: (conversationId: string, query: string, before?: string) => Promise<{ results: ChatSharedFile[]; hasMore: boolean }>;
   onClose: () => void;
-  onDownload?: (att: ChatAttachment) => void;
+  onDownload: (att: ChatAttachment) => void;
 }) {
+  const [query, setQuery] = useState('');
+  const [files, setFiles] = useState<ChatSharedFile[] | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let current = true;
+    const timer = window.setTimeout(() => {
+      loadFiles(conversationId, query.trim())
+        .then((res) => {
+          if (!current) return;
+          setFiles(res.results);
+          setHasMore(res.hasMore);
+          setError('');
+        })
+        .catch((err) => { if (current) setError(parseChatError(err, 'Could not load files').message); });
+    }, query ? 300 : 0);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [conversationId, loadFiles, query, refreshKey]);
+
+  async function loadMore() {
+    const last = files?.[files.length - 1];
+    if (!last) return;
+    try {
+      const res = await loadFiles(conversationId, query.trim(), last.created_at);
+      setFiles((prev) => [...(prev ?? []), ...res.results]);
+      setHasMore(res.hasMore);
+    } catch (err) {
+      setError(parseChatError(err, 'Could not load files').message);
+    }
+  }
+
   return (
-    <div
-      className="flex h-full w-64 max-w-full shrink-0 flex-col border-l"
-      style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-surface)' }}
-    >
-      <div
-        className="flex items-center justify-between border-b px-3 py-2.5"
-        style={{ borderColor: 'var(--dt-border)' }}
-      >
-        <span className="text-xs font-semibold text-[var(--dt-text)]">Shared Files ({attachments.length})</span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close shared files panel"
-          className="dt-icon-btn h-6 w-6"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+    <SidePanel title="Shared files" onClose={onClose}>
+      <div className="relative p-2">
+        <Search className="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--dt-text-muted)]" aria-hidden="true" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by file name…"
+          aria-label="Search shared files"
+          className="dt-input w-full py-1.5 pl-8 pr-2 text-xs"
+        />
       </div>
-      <div className="flex-1 space-y-1.5 overflow-y-auto p-2">
-        {attachments.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-            <div
-              className="flex h-9 w-9 items-center justify-center rounded-xl border"
-              style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-elevated)' }}
-            >
-              <FolderOpen className="h-4 w-4 text-[var(--dt-text-muted)]" aria-hidden="true" />
-            </div>
-            <p className="text-xs text-[var(--dt-text-muted)]">No shared files yet.</p>
+      <div className="flex-1 space-y-2 overflow-y-auto px-2 pb-2">
+        {error && <PanelMessage>{error}</PanelMessage>}
+        {!error && files === null && <PanelMessage>Loading files…</PanelMessage>}
+        {!error && files?.length === 0 && (
+          <PanelMessage>{query.trim() ? 'No files match your search.' : 'No shared files yet.'}</PanelMessage>
+        )}
+        {files?.map((file) => (
+          <div key={file.id}>
+            <MessageAttachment attachment={file} onDownload={onDownload} />
+            <p className="truncate px-1 pt-0.5 text-[10px] text-[var(--dt-text-muted)]">
+              {file.uploader_name} · {shortTimestamp(file.created_at)}
+            </p>
           </div>
-        ) : (
-          attachments.map((att) => {
-            const sizeLabel = formatBytes(att.file_size);
-            return (
-              <div
-                key={att.id}
-                className="flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition-colors hover:bg-[var(--dt-surface-hover)]"
-                style={{ borderColor: 'var(--dt-border)', background: 'var(--dt-elevated)' }}
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <FileText className="h-4 w-4 shrink-0 text-[var(--dt-accent-text)]" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-[var(--dt-text)]">{att.file_name}</p>
-                    {sizeLabel && <p className="text-[10px] text-[var(--dt-text-muted)]">{sizeLabel}</p>}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onDownload?.(att)}
-                  title={`Download ${att.file_name}`}
-                  aria-label={`Download ${att.file_name}`}
-                  className="dt-icon-btn h-7 w-7 shrink-0"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            );
-          })
+        ))}
+        {hasMore && (
+          <button type="button" onClick={() => void loadMore()} className="dt-btn-secondary w-full rounded-lg py-1 text-[11px]">
+            Show older files
+          </button>
         )}
       </div>
-    </div>
+    </SidePanel>
   );
 }

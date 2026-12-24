@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from '@shared/constants';
 import type { ElectronDesktopAPI } from '@shared/ipcApi';
+import type { ChatTransferProgress } from '@shared/chat';
 import type { AppUpdateState, SupabaseDesktopApi } from '@shared/supabaseDesktop';
 import type {
   MonitorRuntimeState,
@@ -127,8 +128,17 @@ const supabaseDesktop: SupabaseDesktopApi = {
   chatSetWindowMode: (mode) => ipcRenderer.invoke('supabase:chat-resize', mode),
   chatSetCallState: (active, callId) => ipcRenderer.invoke('supabase:chat-call-state', active, callId),
   chatRequestMediaAccess: (kind) => ipcRenderer.invoke('supabase:chat-media-permission', kind),
-  chatDownloadAttachment: (attachmentId, suggestedFileName) =>
-    ipcRenderer.invoke('supabase:chat-download', attachmentId, suggestedFileName),
+  chatDownloadAttachment: (transferId, attachmentId, suggestedFileName) =>
+    ipcRenderer.invoke('supabase:chat-download', transferId, attachmentId, suggestedFileName),
+  chatUploadFile: (transferId, request, data) => ipcRenderer.invoke('supabase:chat-upload', transferId, request, data),
+  chatCancelTransfer: (transferId) => ipcRenderer.invoke('supabase:chat-transfer-cancel', transferId),
+  onChatTransferProgress: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: ChatTransferProgress) => listener(progress);
+    ipcRenderer.on('chat:transfer-progress', handler);
+    return () => { ipcRenderer.removeListener('chat:transfer-progress', handler); };
+  },
+  chatLoadOutbox: () => ipcRenderer.invoke('supabase:chat-outbox-load'),
+  chatSaveOutbox: (items) => ipcRenderer.invoke('supabase:chat-outbox-save', items),
   onOpenChatConversation: (listener) => {
     openConversationListeners.add(listener);
     if (pendingOpenConversation !== null) {

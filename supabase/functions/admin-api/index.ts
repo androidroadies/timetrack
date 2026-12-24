@@ -3,7 +3,7 @@ import { normalizeBlockedUrls } from '../_shared/blockedUrls.ts'
 import { createDefaultEmailTransport, type EmailTransportFn } from '../_shared/emailService.ts'
 import { deleteDriveFile, ensureDriveFolderPath, fetchDriveDataUrl, isGoogleDriveConfigured, uploadDriveJpeg } from '../_shared/googleDrive.ts'
 import { evaluateDesktopSyncAlerts, evaluateOvertimeBreakAlerts, handleAlertAction, sanitizeVisitedUrl } from './alerts.ts'
-import { getLocalDate, handleAttendanceAction, isValidTimeZone, resolveEmployeeShift, shiftDateStr, syncDesktopAttendance } from './attendance.ts'
+import { buildShiftWindow, getLocalDate, handleAttendanceAction, isValidTimeZone, resolveEmployeeShift, shiftDateStr, syncDesktopAttendance } from './attendance.ts'
 import { handleAdminChat, handleDesktopChat } from './chat.ts'
 import { cleanupOrgCalls, cleanupUserCalls } from './chatCalls.ts'
 import {
@@ -31,6 +31,8 @@ export interface AdminApiDeps {
   emailTransport?: EmailTransportFn | null
   syncEmailDelivery?: boolean
   pbkdf2Iterations?: number
+  /** Overrides fetch when verifying uploaded chat files (tests). */
+  fetchImpl?: typeof fetch
 }
 
 const encoder = new TextEncoder()
@@ -226,6 +228,28 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
     }
     const { user_id, email, role, status, organization_id } = user
     return { user_id, email, role, status, organization_id, sessionKey, deviceId: session.device_id }
+  }
+
+  /** Scheduled hours only. Deliberately ignores check-in state, so chat never depends on attendance. */
+  async function isWithinWorkingHours(orgId: string, userId: string, now = new Date()): Promise<boolean> {
+    const settings = checked(await db.from('workspace_settings')
+      .select('timezone,working_hours_start,working_hours_end,working_days').eq('organization_id', orgId).maybeSingle())
+    if (!settings) return true
+    const timeZone = String(settings.timezone)
+    const today = getLocalDate(now, timeZone)
+    const teamCtx = await loadTeamHierarchy(db, checked, orgId)
+    // Yesterday covers overnight shifts that end this morning
+    for (const date of [today, shiftDateStr(today, -1)]) {
+      const shift = await resolveEmployeeShift({ db, checked }, orgId, userId, date, teamCtx)
+      const start = String(shift?.start_time ?? settings.working_hours_start)
+      const end = String(shift?.end_time ?? settings.working_hours_end)
+      const days = ((shift?.working_days ?? settings.working_days) as string[] | null) ?? []
+      const weekday = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date(`${date}T00:00:00Z`).getUTCDay()]
+      if (!days.includes(weekday)) continue
+      const window = buildShiftWindow(date, start, end, timeZone)
+      if (now.getTime() >= Date.parse(window.scheduledStartAt) && now.getTime() <= Date.parse(window.scheduledEndAt)) return true
+    }
+    return false
   }
 
   async function adminAudit(entry: {
@@ -654,7 +678,10 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
       const user = await authenticate(req, ['employee'])
       const orgId = user.organization_id!
       if (action === 'desktop_chat') {
-        return handleDesktopChat({ db, fail, checked, getIceServers: chatCallIceServers }, user, orgId, body)
+        return handleDesktopChat({
+          db, fail, checked, getIceServers: chatCallIceServers, fetchImpl: deps.fetchImpl,
+          isWithinWorkingHours: () => isWithinWorkingHours(orgId, user.user_id),
+        }, user, orgId, body)
       }
       if (action === 'desktop_live_screen') return desktopLiveScreen(user, orgId, body)
       if (action === 'desktop_logout') {
@@ -1616,6 +1643,9 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
             db.from('chat_message_attachments').update({ uploader_email: email }).eq('organization_id', orgId).eq('uploader_email', oldEmail),
             db.from('chat_user_presence').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail),
             db.from('chat_employee_permissions').update({ employee_email: email }).eq('organization_id', orgId).eq('employee_email', oldEmail),
+            db.from('chat_pending_uploads').update({ uploader_email: email }).eq('organization_id', orgId).eq('uploader_email', oldEmail),
+            db.from('chat_reported_messages').update({ reported_by: email }).eq('organization_id', orgId).eq('reported_by', oldEmail),
+            db.from('chat_reported_messages').update({ message_sender_email: email }).eq('organization_id', orgId).eq('message_sender_email', oldEmail),
           ])
           for (const mr of migrationResults) checked(mr)
           const dmConvs = (checked(

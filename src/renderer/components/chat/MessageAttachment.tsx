@@ -1,11 +1,5 @@
 import { Download, FileText } from 'lucide-react';
-import type { ChatAttachment } from '@shared/chat';
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { formatFileSize, type ChatAttachment } from '@shared/chat';
 
 export function MessageAttachment({
   attachment,
@@ -52,7 +46,7 @@ export function MessageAttachment({
               {attachment.file_name}
             </p>
             <p className={`text-[10px] ${inverted ? 'text-white/75' : 'text-[var(--dt-text-muted)]'}`}>
-              {formatBytes(attachment.file_size)}
+              {formatFileSize(attachment.file_size)}
             </p>
           </div>
         </div>

@@ -638,15 +638,17 @@ describe('Full Audit Hardening Regression Suite', () => {
     expect(mgrRoutes.has('Chat Overview')).toBe(false);
     expect(mgrRoutes.has('Reports/Daily Attendance')).toBe(false);
 
-    // The Communication section is hidden for everyone, Chat Settings stays available to admins
+    // The Communication section, including Chat Settings, is for admins only
     const adminRoutes = new Set(
       filterNavGroups(ADMIN_NAV_GROUPS, { role: 'admin', isSuperAdmin: false, hasOrganization: true })
         .flatMap(g => g.items.flatMap(i => [i.id, ...(i.children?.map(c => c.id) ?? [])])),
     );
     expect(adminRoutes.has('Chat Settings')).toBe(true);
-    expect(adminRoutes.has('Chat Overview')).toBe(false);
-    expect(adminRoutes.has('Groups')).toBe(false);
-    expect(adminRoutes.has('Shared Files')).toBe(false);
+    expect(adminRoutes.has('Chat Overview')).toBe(true);
+    expect(adminRoutes.has('Groups')).toBe(true);
+    expect(adminRoutes.has('Shared Files')).toBe(true);
+    expect(mgrRoutes.has('Groups')).toBe(false);
+    expect(mgrRoutes.has('Shared Files')).toBe(false);
   });
 
   it('verifies PostgreSQL hardening migration is non-destructive and includes required security & index DDL', () => {

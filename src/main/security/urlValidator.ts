@@ -59,8 +59,10 @@ export function isAllowedSupabaseStorageUrl(rawUrl: string, supabaseBaseUrl: str
   try {
     const target = new URL(rawUrl);
     const base = new URL(supabaseBaseUrl);
+    // Plain HTTP only when the configured backend itself is a local development server on this computer
+    const localDevelopment = base.protocol === 'http:' && (base.hostname === 'localhost' || base.hostname === '127.0.0.1');
     return (
-      target.protocol === 'https:' &&
+      (target.protocol === 'https:' || localDevelopment) &&
       target.origin === base.origin &&
       target.pathname.startsWith('/storage/v1/')
     );

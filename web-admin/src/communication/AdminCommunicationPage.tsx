@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FolderOpen, MessageSquare, MessagesSquare, PhoneCall, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
-import type { ChatOrgSettings } from '../../../src/shared/chat';
+import { decodeChatText, type ChatOrgSettings } from '../../../src/shared/chat';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
 import { useReportDirty } from '../hooks/useReportDirty';
 import { api } from '../api';
@@ -10,6 +10,7 @@ import {
   ConfirmDialog,
   EmptyState,
   LoadingState,
+  Modal,
   PanelHeader,
   SearchInput,
   StatCard,
@@ -51,6 +52,7 @@ type AdminChatOverview = {
     name: string | null;
     description: string | null;
     created_by: string | null;
+    created_by_name?: string | null;
     archived_at: string | null;
     last_message_at: string | null;
     created_at: string;
@@ -71,6 +73,9 @@ type AdminChatOverview = {
     message_id: string;
     conversation_id: string;
     reported_by: string;
+    reporter_name?: string;
+    /** True when the text was shared with administrators at the time of the report. */
+    has_content?: boolean;
     reason: string;
     status: string;
     created_at: string;
@@ -128,6 +133,8 @@ export function AdminCommunicationPage({
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<AdminChatOverview['groups'][number] | null>(null);
   const [confirmRemoveReport, setConfirmRemoveReport] = useState<AdminChatOverview['reports'][number] | null>(null);
 
+  const [viewed, setViewed] = useState<{ content: string; senderName: string; reportedAt: string; reason: string } | null>(null);
+
   useEffect(() => {
     setSearch('');
     setSavedNotice('');
@@ -157,9 +164,10 @@ export function AdminCommunicationPage({
     }
   }, [token, organizationId]);
 
+  // Also when moving between the pages of this section, so new reports and files show up
   useEffect(() => {
     void load();
-  }, [load, refreshKey]);
+  }, [load, refreshKey, section]);
 
   const filteredEmployees = useMemo(() => {
     const list = data?.employees ?? [];
@@ -211,6 +219,7 @@ export function AdminCommunicationPage({
       (draftSettings.allow_calls !== false) !== (data.settings.allow_calls !== false) ||
       (draftSettings.allow_video_calls !== false) !== (data.settings.allow_video_calls !== false) ||
       draftSettings.allow_after_hours !== data.settings.allow_after_hours ||
+      draftSettings.moderation_enabled !== data.settings.moderation_enabled ||
       draftSettings.max_file_size_bytes !== data.settings.max_file_size_bytes ||
       draftSettings.message_retention_days !== data.settings.message_retention_days ||
       draftSettings.notification_policy !== data.settings.notification_policy ||
@@ -294,6 +303,26 @@ export function AdminCommunicationPage({
     }
   }
 
+  async function viewReport(report: AdminChatOverview['reports'][number]) {
+    if (busyId) return;
+    setBusyId(report.id);
+    setError('');
+    try {
+      const res = await api<{ content: string; senderName: string; reportedAt: string }>('admin_chat', token, {
+        operation: 'view_reported_message',
+        ...(organizationId ? { organizationId } : {}),
+        reportId: report.id,
+      });
+      setViewed({ ...res, reason: report.reason });
+      // Shows the new audit entry
+      void load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open the reported message');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function reviewReport(reportId: string, status: 'reviewed' | 'dismissed' | 'action_taken', deleteMessage = false) {
     if (busyId) return;
     setBusyId(reportId);
@@ -330,7 +359,7 @@ export function AdminCommunicationPage({
     <div className="space-y-4">
       <PanelHeader
         title={`Communication — ${title}`}
-        subtitle="Organization-isolated messaging and file sharing controls. Private employee direct messages are never exposed to administrators; all policy and moderation actions are logged."
+        subtitle="Organization-isolated messaging and file sharing controls. Employee conversations are not visible to administrators. Only the text of a reported message can be opened, only while reported message review is on, and every view is logged."
       />
 
       {error && (
@@ -500,17 +529,27 @@ export function AdminCommunicationPage({
                       <tbody>
                         {reportPage.items.map((r) => (
                           <tr key={r.id}>
-                            <td><span className="cell-text">{r.reported_by}</span></td>
-                            <td className="table-wrap-cell">{r.reason}</td>
+                            <td><span className="cell-text">{r.reporter_name ?? r.reported_by}</span></td>
+                            <td className="table-wrap-cell">{decodeChatText(r.reason)}</td>
                             <td className="capitalize">
                               <Badge tone={reportTone(r.status)} dot>{r.status.replace(/_/g, ' ')}</Badge>
                             </td>
                             <td className="actions-col">
                               <div className="inline-flex items-center justify-end gap-[6px]">
+                                {data.settings.moderation_enabled && r.has_content && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    disabled={busyId === r.id}
+                                    onClick={() => void viewReport(r)}
+                                  >
+                                    View Message
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
-                                  disabled={busyId === r.id}
+                                  disabled={busyId === r.id || r.status !== 'open'}
                                   onClick={() => void reviewReport(r.id, 'dismissed')}
                                 >
                                   Dismiss
@@ -518,7 +557,7 @@ export function AdminCommunicationPage({
                                 <button
                                   type="button"
                                   className="btn btn-danger btn-sm"
-                                  disabled={busyId === r.id}
+                                  disabled={busyId === r.id || r.status === 'action_taken'}
                                   onClick={() => setConfirmRemoveReport(r)}
                                 >
                                   Remove Message
@@ -607,12 +646,12 @@ export function AdminCommunicationPage({
                         <tr key={g.id}>
                           <td>
                             <div className="user-cell-text">
-                              <span className="user-cell-name">{g.name || 'Unnamed Group'}</span>
-                              {g.description && <span className="user-cell-sub">{g.description}</span>}
+                              <span className="user-cell-name">{decodeChatText(g.name || 'Unnamed Group')}</span>
+                              {g.description && <span className="user-cell-sub">{decodeChatText(g.description)}</span>}
                             </div>
                           </td>
                           <td className="num">{g.member_count}</td>
-                          <td><span className="cell-text">{g.created_by ?? '—'}</span></td>
+                          <td><span className="cell-text">{g.created_by_name ?? g.created_by ?? '—'}</span></td>
                           <td>
                             <Badge tone={g.archived_at ? 'neutral' : 'positive'} dot>
                               {g.archived_at ? 'Archived' : 'Active'}
@@ -774,6 +813,20 @@ export function AdminCommunicationPage({
                     onChange={(e) => setDraftSettings({ ...draftSettings, allow_after_hours: e.target.checked })}
                   />
                 </label>
+                <label className="checkbox-row justify-between">
+                  <span>
+                    Let administrators read reported messages
+                    <span className="field-hint block">
+                      Employees are told in the app. Only messages reported while this is on can be read, and every view is logged.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    disabled={!draftSettings.chat_enabled}
+                    checked={draftSettings.moderation_enabled}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, moderation_enabled: e.target.checked })}
+                  />
+                </label>
               </div>
 
               <div className="fields-grid">
@@ -809,7 +862,7 @@ export function AdminCommunicationPage({
                       })
                     }
                   />
-                  <span className="field-hint">1 – 3650 days</span>
+                  <span className="field-hint">Older messages and their files are permanently deleted every day</span>
                 </label>
               </div>
 
@@ -883,6 +936,16 @@ export function AdminCommunicationPage({
         }
       />
 
+      <Modal open={Boolean(viewed)} onClose={() => setViewed(null)} title="Reported message" size="sm">
+        {viewed && (
+          <div className="space-y-2 text-[13px] leading-relaxed">
+            <p className="muted">Sent by {viewed.senderName}, reported {formatTimestamp(viewed.reportedAt, timezone)}</p>
+            <p className="whitespace-pre-wrap break-words">{decodeChatText(viewed.content)}</p>
+            <p className="muted">Reason: {decodeChatText(viewed.reason)}</p>
+          </div>
+        )}
+      </Modal>
+
       <ConfirmDialog
         open={Boolean(confirmRemoveReport)}
         onClose={() => { if (!busyId) setConfirmRemoveReport(null); }}
@@ -896,8 +959,8 @@ export function AdminCommunicationPage({
         description={
           confirmRemoveReport ? (
             <>
-              Remove the message reported by <strong>{confirmRemoveReport.reported_by}</strong> (reason:{' '}
-              “{confirmRemoveReport.reason}”)? This moderation action is recorded in the audit log.
+              Remove the message reported by <strong>{confirmRemoveReport.reporter_name ?? confirmRemoveReport.reported_by}</strong> (reason:{' '}
+              “{decodeChatText(confirmRemoveReport.reason)}”)? This moderation action is recorded in the audit log.
             </>
           ) : null
         }
