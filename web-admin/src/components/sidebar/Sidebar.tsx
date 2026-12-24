@@ -52,9 +52,9 @@ export function SidebarCollapseButton({
       type="button"
       className="sidebar-pin-btn"
       onClick={onToggle}
-      title={pinned ? 'Collapse sidebar' : 'Pin sidebar open'}
-      aria-label={pinned ? 'Collapse sidebar' : 'Pin sidebar open'}
-      aria-pressed={pinned}
+      title={pinned ? 'Collapse sidebar' : 'Expand sidebar'}
+      aria-label={pinned ? 'Collapse sidebar' : 'Expand sidebar'}
+      aria-pressed={!pinned}
     >
       {pinned ? <ChevronLeft size={14} strokeWidth={2} /> : <ChevronRight size={14} strokeWidth={2} />}
     </button>
@@ -73,7 +73,7 @@ export function SidebarHeader({
   return (
     <div className="sidebar-brand">
       <img src={logoSrc} alt={title} className="brand-logo" />
-      <div>
+      <div className="sidebar-brand-text">
         <strong>{title}</strong>
         <small>{subtitle}</small>
       </div>
@@ -103,7 +103,7 @@ export function SidebarSubMenuItem({
       onClick={() => onSelect(item.id)}
       title={item.label}
     >
-      <Icon size={15} strokeWidth={1.85} />
+      <Icon size={15} strokeWidth={1.85} aria-hidden="true" />
       <span>{item.label}</span>
     </button>
   );
@@ -127,30 +127,63 @@ export function SidebarSubMenu({
   const Icon = item.icon;
   const children = item.children ?? [];
   const hasActiveChild = children.some((c) => c.id === activeRoute);
-  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const popoverOpen = collapsed && (hoverOpen || pinnedOpen);
+  const [popoverTop, setPopoverTop] = useState<number>(120);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  const updatePopoverPosition = () => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const estimatedHeight = Math.min(360, children.length * 36 + 44);
+    const maxTop = Math.max(12, window.innerHeight - estimatedHeight - 12);
+    setPopoverTop(Math.max(12, Math.min(rect.top, maxTop)));
+  };
+
   useEffect(() => {
-    if (!collapsed) setPopoverOpen(false);
+    if (!collapsed) {
+      setHoverOpen(false);
+      setPinnedOpen(false);
+    }
   }, [collapsed]);
 
   useEffect(() => {
     if (!popoverOpen) return;
+    updatePopoverPosition();
     function handleOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setPopoverOpen(false);
+        setHoverOpen(false);
+        setPinnedOpen(false);
+      }
+    }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setHoverOpen(false);
+        setPinnedOpen(false);
       }
     }
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', updatePopoverPosition);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', updatePopoverPosition);
+    };
   }, [popoverOpen]);
 
   return (
     <div
       ref={containerRef}
       className="sidebar-submenu-wrapper"
-      onMouseEnter={() => { if (collapsed) setPopoverOpen(true); }}
-      onMouseLeave={() => { if (collapsed) setPopoverOpen(false); }}
+      onMouseEnter={() => {
+        if (collapsed) {
+          updatePopoverPosition();
+          setHoverOpen(true);
+        }
+      }}
+      onMouseLeave={() => { if (collapsed) setHoverOpen(false); }}
     >
       <button
         type="button"
@@ -160,14 +193,20 @@ export function SidebarSubMenu({
         title={item.label}
         onClick={() => {
           if (collapsed) {
-            setPopoverOpen((prev) => !prev);
+            updatePopoverPosition();
+            if (pinnedOpen) {
+              setPinnedOpen(false);
+              setHoverOpen(false);
+            } else {
+              setPinnedOpen(true);
+            }
           } else {
             onToggle();
           }
         }}
       >
         <span className="nav-item-main">
-          <Icon size={17} strokeWidth={1.85} />
+          <Icon size={17} strokeWidth={1.85} aria-hidden="true" />
           <span>{item.label}</span>
         </span>
         <span className="nav-item-chevron" aria-hidden="true">
@@ -188,8 +227,13 @@ export function SidebarSubMenu({
         </div>
       )}
 
-      {collapsed && popoverOpen && (
-        <div className="sidebar-popover" role="menu" aria-label={item.label}>
+      {popoverOpen && (
+        <div
+          className="sidebar-popover"
+          role="menu"
+          aria-label={item.label}
+          style={{ top: popoverTop }}
+        >
           <div className="sidebar-popover-title">{item.label}</div>
           {children.map((child) => {
             const ChildIcon = child.icon;
@@ -199,13 +243,16 @@ export function SidebarSubMenu({
                 key={child.id}
                 type="button"
                 role="menuitem"
+                aria-current={active ? 'page' : undefined}
+                title={child.label}
                 className={`sidebar-popover-item ${active ? 'active' : ''}`}
                 onClick={() => {
                   onSelect(child.id);
-                  setPopoverOpen(false);
+                  setHoverOpen(false);
+                  setPinnedOpen(false);
                 }}
               >
-                <ChildIcon size={14} strokeWidth={1.85} />
+                <ChildIcon size={14} strokeWidth={1.85} aria-hidden="true" />
                 <span>{child.label}</span>
               </button>
             );
@@ -219,22 +266,35 @@ export function SidebarSubMenu({
 export function SidebarMenuItem({
   item,
   active,
+  collapsed,
   onSelect,
+  onTooltip,
 }: {
   item: NavItemConfig;
   active: boolean;
+  collapsed?: boolean;
   onSelect: (route: AdminRoute) => void;
+  onTooltip?: (tip: { label: string; top: number } | null) => void;
 }) {
   const Icon = item.icon;
+  const showTip = (el: HTMLElement) => {
+    if (!collapsed || !onTooltip) return;
+    const rect = el.getBoundingClientRect();
+    onTooltip({ label: item.label, top: rect.top + rect.height / 2 });
+  };
   return (
     <button
       type="button"
       className={`nav-item ${active ? 'active' : ''}`}
       aria-current={active ? 'page' : undefined}
       title={item.label}
+      onMouseEnter={(e) => showTip(e.currentTarget)}
+      onMouseLeave={() => onTooltip?.(null)}
+      onFocus={(e) => showTip(e.currentTarget)}
+      onBlur={() => onTooltip?.(null)}
       onClick={() => onSelect(item.id)}
     >
-      <Icon size={17} strokeWidth={1.85} />
+      <Icon size={17} strokeWidth={1.85} aria-hidden="true" />
       <span>{item.label}</span>
     </button>
   );
@@ -247,6 +307,7 @@ export function SidebarGroup({
   collapsed,
   onToggleGroup,
   onSelectRoute,
+  onTooltip,
 }: {
   group: NavGroupConfig;
   activeRoute: AdminRoute;
@@ -254,6 +315,7 @@ export function SidebarGroup({
   collapsed: boolean;
   onToggleGroup: (groupId: string) => void;
   onSelectRoute: (route: AdminRoute) => void;
+  onTooltip?: (tip: { label: string; top: number } | null) => void;
 }) {
   return (
     <div className="sidebar-group">
@@ -278,7 +340,9 @@ export function SidebarGroup({
               key={item.id}
               item={item}
               active={activeRoute === item.id}
+              collapsed={collapsed}
               onSelect={onSelectRoute}
+              onTooltip={onTooltip}
             />
           );
         })}
@@ -310,9 +374,10 @@ export function SidebarFooter({
         onClick={onToggleTheme}
         aria-label="Toggle color theme"
         title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+        data-tooltip={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
       >
         <span className="theme-switch-label">
-          {theme === 'dark' ? <Moon size={15} strokeWidth={1.85} /> : <Sun size={15} strokeWidth={1.85} />}
+          {theme === 'dark' ? <Moon size={15} strokeWidth={1.85} aria-hidden="true" /> : <Sun size={15} strokeWidth={1.85} aria-hidden="true" />}
           <span>{theme === 'dark' ? 'Dark theme' : 'Light theme'}</span>
         </span>
         <span className="muted" style={{ fontSize: 11 }}>Switch</span>
@@ -320,8 +385,8 @@ export function SidebarFooter({
 
       <div className="account-card">
         <div className="account-meta">
-          <strong>{userName}</strong>
-          <small>{userEmail}</small>
+          <strong title={userName}>{userName}</strong>
+          <small title={userEmail}>{userEmail}</small>
         </div>
         <button
           type="button"
@@ -329,8 +394,10 @@ export function SidebarFooter({
           onClick={onLogout}
           disabled={busy}
           title="Sign out"
+          aria-label="Sign out"
+          data-tooltip="Sign out"
         >
-          <LogOut size={14} strokeWidth={1.85} />
+          <LogOut size={14} strokeWidth={1.85} aria-hidden="true" />
           <span>Sign out</span>
         </button>
       </div>
@@ -361,8 +428,8 @@ export function Sidebar({
   header,
   footer,
 }: SidebarProps) {
-  const [hovered, setHovered] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(readExpandedGroups);
+  const [tooltip, setTooltip] = useState<{ label: string; top: number } | null>(null);
 
   // Auto-expand parent submenu when a child route becomes active
   useEffect(() => {
@@ -389,30 +456,34 @@ export function Sidebar({
   };
 
   const handleSelectRoute = (route: AdminRoute) => {
+    setTooltip(null);
     onSelectRoute(route);
     onCloseMobile();
   };
 
-  const isVisuallyCollapsed = !pinned && !hovered && !mobileOpen;
+  const isVisuallyCollapsed = !pinned && !mobileOpen;
+
+  useEffect(() => {
+    if (!isVisuallyCollapsed) setTooltip(null);
+  }, [isVisuallyCollapsed]);
 
   return (
     <>
       {mobileOpen && <div className="sidebar-backdrop" onClick={onCloseMobile} />}
       <aside
         id="workspace-sidebar"
-        className={`sidebar ${mobileOpen ? 'open' : ''} ${!pinned && !mobileOpen ? 'collapsed' : ''} ${!pinned && hovered ? 'hover-open' : ''}`}
-        onMouseEnter={() => { if (!pinned) setHovered(true); }}
-        onMouseLeave={() => setHovered(false)}
+        className={`sidebar ${mobileOpen ? 'open' : ''} ${isVisuallyCollapsed ? 'collapsed' : ''}`.trim()}
       >
         <SidebarCollapseButton
           pinned={pinned}
-          onToggle={() => {
-            onTogglePinned();
-            if (pinned) setHovered(false);
-          }}
+          onToggle={onTogglePinned}
         />
         {header}
-        <nav className="sidebar-nav" aria-label="Primary navigation">
+        <nav
+          className="sidebar-nav"
+          aria-label="Primary navigation"
+          onScroll={() => setTooltip(null)}
+        >
           {groups.map((group) => (
             <SidebarGroup
               key={group.id}
@@ -422,11 +493,21 @@ export function Sidebar({
               collapsed={isVisuallyCollapsed}
               onToggleGroup={handleToggleGroup}
               onSelectRoute={handleSelectRoute}
+              onTooltip={setTooltip}
             />
           ))}
         </nav>
         {footer}
       </aside>
+      {isVisuallyCollapsed && tooltip && (
+        <div
+          className="sidebar-tooltip"
+          role="tooltip"
+          style={{ top: tooltip.top }}
+        >
+          {tooltip.label}
+        </div>
+      )}
     </>
   );
 }

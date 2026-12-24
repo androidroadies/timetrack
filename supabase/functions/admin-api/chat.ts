@@ -269,6 +269,19 @@ async function requireActiveMembership(
   return { conv, member }
 }
 
+function sanitizeHttpsUrl(value: unknown, maxLen = 500): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > maxLen) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:') return null
+    return parsed.toString().slice(0, maxLen)
+  } catch {
+    return null
+  }
+}
+
 async function signAttachmentUrl(ctx: ChatHelpers, storagePath: string): Promise<string | null> {
   try {
     const res = await ctx.db.storage.from('chat-attachments').createSignedUrl(storagePath, 3600)
@@ -276,6 +289,32 @@ async function signAttachmentUrl(ctx: ChatHelpers, storagePath: string): Promise
   } catch {
     return null
   }
+}
+
+async function signAttachmentUrlsBatch(ctx: ChatHelpers, storagePaths: string[]): Promise<Map<string, string | null>> {
+  const uniquePaths = [...new Set(storagePaths.filter(Boolean))]
+  const result = new Map<string, string | null>()
+  if (uniquePaths.length === 0) return result
+  const bucket = ctx.db.storage.from('chat-attachments')
+  if (typeof bucket.createSignedUrls === 'function') {
+    try {
+      const batchRes = await bucket.createSignedUrls(uniquePaths, 3600)
+      if (Array.isArray(batchRes?.data)) {
+        for (const item of batchRes.data) {
+          if (item?.path) result.set(String(item.path), item.signedUrl ?? null)
+        }
+        return result
+      }
+    } catch {
+      // Fall back to individual signing
+    }
+  }
+  await Promise.all(
+    uniquePaths.map(async (p) => {
+      result.set(p, await signAttachmentUrl(ctx, p))
+    }),
+  )
+  return result
 }
 
 export async function handleDesktopChat(
@@ -359,6 +398,19 @@ export async function handleDesktopChat(
       }>
 
       const myMemMap = new Map(myMemberships.map((m) => [String(m.conversation_id), m]))
+      const membersByConv = new Map<string, Array<Record<string, unknown>>>()
+      for (const m of allMembers) {
+        const cid = String(m.conversation_id)
+        const list = membersByConv.get(cid)
+        if (list) list.push(m)
+        else membersByConv.set(cid, [m])
+      }
+      const msgsByConv = new Map<string, typeof recentMsgs>()
+      for (const msg of recentMsgs) {
+        const list = msgsByConv.get(msg.conversation_id)
+        if (list) list.push(msg)
+        else msgsByConv.set(msg.conversation_id, [msg])
+      }
       const nowMs = Date.now()
 
       conversations = convRows
@@ -367,18 +419,18 @@ export async function handleDesktopChat(
           const myMem = myMemMap.get(cid)
           const lastReadMs = myMem?.last_read_at ? Date.parse(String(myMem.last_read_at)) : 0
           const joinedMs = myMem?.joined_at ? Date.parse(String(myMem.joined_at)) : 0
-          const unreadFromMsgs = recentMsgs.filter((msg) => {
-            if (msg.conversation_id !== cid) return false
-            if (normEmail(msg.sender_email) === actorEmail) return false
+          const convMsgs = msgsByConv.get(cid) ?? []
+          let unreadFromMsgs = 0
+          for (const msg of convMsgs) {
+            if (normEmail(msg.sender_email) === actorEmail) continue
             const createdMs = Date.parse(msg.created_at)
-            if (c.type === 'group' && myMem?.role !== 'owner' && createdMs < joinedMs) return false
-            return createdMs > lastReadMs
-          }).length
+            if (c.type === 'group' && myMem?.role !== 'owner' && createdMs < joinedMs) continue
+            if (createdMs > lastReadMs) unreadFromMsgs += 1
+          }
           const unreadCount = myMem?.mark_unread ? Math.max(1, unreadFromMsgs) : unreadFromMsgs
           totalUnread += unreadCount
 
-          const members = allMembers
-            .filter((m) => String(m.conversation_id) === cid)
+          const members = (membersByConv.get(cid) ?? [])
             .map((m) => {
               const em = normEmail(String(m.employee_email))
               return {
@@ -548,6 +600,13 @@ export async function handleDesktopChat(
       if (found.email !== actorEmail) validEmails.add(found.email)
     }
 
+    const safeAvatar = body.avatarUrl !== undefined && body.avatarUrl !== null && String(body.avatarUrl).trim() !== ''
+      ? sanitizeHttpsUrl(body.avatarUrl, 500)
+      : null
+    if (body.avatarUrl !== undefined && body.avatarUrl !== null && String(body.avatarUrl).trim() !== '' && !safeAvatar) {
+      ctx.fail(400, 'Group avatar URL must be a valid HTTPS URL')
+    }
+
     const created = ctx.checked(
       await ctx.db
         .from('chat_conversations')
@@ -556,7 +615,7 @@ export async function handleDesktopChat(
           type: 'group',
           name,
           description: description || null,
-          avatar_url: typeof body.avatarUrl === 'string' && body.avatarUrl.trim() ? body.avatarUrl.trim().slice(0, 500) : null,
+          avatar_url: safeAvatar,
           created_by: actorEmail,
         })
         .select('*')
@@ -621,6 +680,21 @@ export async function handleDesktopChat(
     if (conv.type !== 'group') ctx.fail(400, 'Not a group conversation')
 
     if (actionType === 'leave') {
+      if (member.role === 'owner') {
+        const others = (ctx.checked(
+          await ctx.db
+            .from('chat_conversation_members')
+            .select('employee_email')
+            .eq('conversation_id', conversationId)
+            .eq('organization_id', orgId)
+            .neq('employee_email', actorEmail)
+            .is('removed_at', null)
+            .limit(1),
+        ) ?? []) as Array<{ employee_email: string }>
+        if (others.length > 0) {
+          ctx.fail(400, 'Transfer group ownership before leaving')
+        }
+      }
       ctx.checked(
         await ctx.db
           .from('chat_conversation_members')
@@ -700,6 +774,17 @@ export async function handleDesktopChat(
 
     if (actionType === 'transfer_owner') {
       if (member.role !== 'owner') ctx.fail(403, 'Only the group owner can transfer ownership')
+      const targetMem = ctx.checked(
+        await ctx.db
+          .from('chat_conversation_members')
+          .select('id')
+          .eq('conversation_id', conversationId)
+          .eq('organization_id', orgId)
+          .eq('employee_email', target.email)
+          .is('removed_at', null)
+          .maybeSingle(),
+      )
+      if (!targetMem) ctx.fail(400, 'Target employee must be an active member of the group')
       ctx.checked(
         await ctx.db
           .from('chat_conversation_members')
@@ -798,14 +883,36 @@ export async function handleDesktopChat(
       }
     }
 
-    // Generate signed download URLs for attachments
-    const signedUrlMap = new Map<string, string | null>()
-    await Promise.all(
-      attachments.map(async (att) => {
-        const url = await signAttachmentUrl(ctx, String(att.storage_path))
-        signedUrlMap.set(String(att.id), url)
-      }),
+    // Batch-generate signed download URLs for attachments (avoids N+1 Storage calls)
+    const signedByPath = await signAttachmentUrlsBatch(
+      ctx,
+      attachments.map((att) => String(att.storage_path)),
     )
+    const attachmentsByMsg = new Map<string, Array<Record<string, unknown>>>()
+    for (const a of attachments) {
+      const mid = String(a.message_id)
+      const list = attachmentsByMsg.get(mid) ?? []
+      list.push({
+        ...a,
+        uploader_id: normEmail(String(a.uploader_email)),
+        signed_url: signedByPath.get(String(a.storage_path)) ?? null,
+      })
+      attachmentsByMsg.set(mid, list)
+    }
+    const reactionsByMsg = new Map<string, Array<Record<string, unknown>>>()
+    for (const r of reactions) {
+      const mid = String(r.message_id)
+      const list = reactionsByMsg.get(mid) ?? []
+      list.push({ ...r, employee_id: normEmail(String(r.employee_email)) })
+      reactionsByMsg.set(mid, list)
+    }
+    const receiptsByMsg = new Map<string, Array<Record<string, unknown>>>()
+    for (const r of receipts) {
+      const mid = String(r.message_id)
+      const list = receiptsByMsg.get(mid) ?? []
+      list.push({ ...r, employee_id: normEmail(String(r.employee_email)) })
+      receiptsByMsg.set(mid, list)
+    }
 
     const enriched = rawMessages.map((m) => {
       const mid = String(m.id)
@@ -821,19 +928,9 @@ export async function handleDesktopChat(
           organization_id: orgId,
           status: 'active',
         },
-        attachments: attachments
-          .filter((a) => String(a.message_id) === mid)
-          .map((a) => ({
-            ...a,
-            uploader_id: normEmail(String(a.uploader_email)),
-            signed_url: signedUrlMap.get(String(a.id)) ?? null,
-          })),
-        reactions: reactions
-          .filter((r) => String(r.message_id) === mid)
-          .map((r) => ({ ...r, employee_id: normEmail(String(r.employee_email)) })),
-        receipts: receipts
-          .filter((r) => String(r.message_id) === mid)
-          .map((r) => ({ ...r, employee_id: normEmail(String(r.employee_email)) })),
+        attachments: attachmentsByMsg.get(mid) ?? [],
+        reactions: reactionsByMsg.get(mid) ?? [],
+        receipts: receiptsByMsg.get(mid) ?? [],
       }
     })
 

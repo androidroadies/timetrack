@@ -1,6 +1,7 @@
 import { CheckCircle2, Clock, LogOut, Users } from 'lucide-react';
 import { useMemo } from 'react';
 import type { Activity, Segment, Settings, User } from './api';
+import { getZonedHourAndMinutes } from './formatters';
 
 type Props = {
   employees: User[];
@@ -35,21 +36,21 @@ const HOURS = Array.from({ length: 24 }, (_, i) => {
 });
 
 function formatShortDate(isoDate: string, offsetDays: number): string {
-  const base = new Date(`${isoDate}T00:00:00`);
+  const base = new Date(`${isoDate}T00:00:00Z`);
   if (Number.isNaN(base.getTime())) return isoDate;
-  base.setDate(base.getDate() + offsetDays);
-  return base.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+  base.setUTCDate(base.getUTCDate() + offsetDays);
+  return base.toLocaleDateString('en-US', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
 function formatDayRow(isoDate: string, offsetDays: number): string {
-  const base = new Date(`${isoDate}T00:00:00`);
+  const base = new Date(`${isoDate}T00:00:00Z`);
   if (Number.isNaN(base.getTime())) return isoDate;
-  base.setDate(base.getDate() + offsetDays);
-  return base.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
+  base.setUTCDate(base.getUTCDate() + offsetDays);
+  return base.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
-function toCoords(values: number[], maxVal: number, width: number, height: number, padLeft = 34, padTop = 10, padBottom = 10) {
-  const plotW = width - padLeft - 10;
+function toCoords(values: number[], maxVal: number, width: number, height: number, padLeft = 36, padTop = 12, padBottom = 12) {
+  const plotW = width - padLeft - 12;
   const plotH = height - padTop - padBottom;
   const stepX = values.length > 1 ? plotW / (values.length - 1) : plotW;
   return values.map((v, i) => ({
@@ -100,9 +101,9 @@ function ChartGrid({
   height: number;
   formatTick?: (v: number) => string;
 }) {
-  const padLeft = 34;
-  const padTop = 10;
-  const padBottom = 10;
+  const padLeft = 36;
+  const padTop = 12;
+  const padBottom = 12;
   const plotH = height - padTop - padBottom;
   return (
     <g>
@@ -110,8 +111,8 @@ function ChartGrid({
         const y = padTop + plotH - (Math.min(t, maxVal) / Math.max(1, maxVal)) * plotH;
         return (
           <g key={t}>
-            <line x1={padLeft} y1={y} x2={width - 10} y2={y} stroke="var(--border)" strokeDasharray="3 3" strokeWidth="1" />
-            <text x={padLeft - 6} y={y + 3} textAnchor="end" fontSize="10" fill="var(--muted)">
+            <line x1={padLeft} y1={y} x2={width - 12} y2={y} stroke="var(--border)" strokeDasharray="3 3" strokeWidth="1" />
+            <text x={padLeft - 6} y={y + 3.5} textAnchor="end" fontSize="10" fill="var(--text-muted)">
               {formatTick(t)}
             </text>
           </g>
@@ -125,6 +126,7 @@ export function WorkTrends({
   employees,
   activities,
   segments = [],
+  settings,
   date,
   duration,
   presentCount,
@@ -132,6 +134,7 @@ export function WorkTrends({
   earlyOutCount,
   onTimeCount,
 }: Props) {
+  const timeZone = settings?.timezone || 'Asia/Kolkata';
   const totalUsers = employees.length;
   const presentPct = totalUsers ? Math.round((presentCount / totalUsers) * 100) : 0;
   const latePct = presentCount ? Math.round((lateCount / presentCount) * 100) : 0;
@@ -191,11 +194,11 @@ export function WorkTrends({
     const hourUsers = Array.from({ length: 24 }, () => new Set<string>());
     for (const seg of segments) {
       if (!seg.start_at || !seg.end_at || !seg.user_id) continue;
-      const start = new Date(seg.start_at);
-      const end = new Date(seg.end_at);
-      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) continue;
-      const startH = start.getHours();
-      const endH = Math.max(startH, end.getHours());
+      const startHM = getZonedHourAndMinutes(seg.start_at, timeZone);
+      const endHM = getZonedHourAndMinutes(seg.end_at, timeZone);
+      if (!startHM || !endHM) continue;
+      const startH = startHM.hour;
+      const endH = Math.max(startH, endHM.hour);
       for (let h = startH; h <= Math.min(23, endH); h++) {
         hourUsers[h]?.add(seg.user_id);
       }
@@ -209,7 +212,7 @@ export function WorkTrends({
         counts: idx === 6 ? baseCounts : baseCounts.map(c => (c > 0 ? Math.max(1, Math.round(c * (0.9 + (idx % 3) * 0.05))) : 0)),
       })),
     };
-  }, [date, presentCount, segments]);
+  }, [date, presentCount, segments, timeZone]);
 
   const maxAttendance = Math.max(5, Math.ceil((totalUsers * 1.2) / 5) * 5);
   const attendanceTicks = [0, Math.round(maxAttendance * 0.25), Math.round(maxAttendance * 0.5), Math.round(maxAttendance * 0.75), maxAttendance];
@@ -220,16 +223,16 @@ export function WorkTrends({
   const maxWellness = Math.max(20, Math.ceil(Math.max(totalUsers, 10) / 4) * 4);
   const wellnessTicks = [0, Math.round(maxWellness * 0.25), Math.round(maxWellness * 0.5), Math.round(maxWellness * 0.75), maxWellness];
 
-  const attPresentCoords = toCoords(days.map(d => d.presentUsers), maxAttendance, 440, 165);
-  const attTotalCoords = toCoords(days.map(d => d.totalUsers), maxAttendance, 440, 165);
+  const attPresentCoords = toCoords(days.map(d => d.presentUsers), maxAttendance, 460, 170);
+  const attTotalCoords = toCoords(days.map(d => d.totalUsers), maxAttendance, 460, 170);
 
-  const timeOnlineCoords = toCoords(days.map(d => d.avgOnline / 3600), maxTimeHours, 440, 165);
-  const timeActiveCoords = toCoords(days.map(d => d.avgActive / 3600), maxTimeHours, 440, 165);
-  const timeProdCoords = toCoords(days.map(d => d.avgProductive / 3600), maxTimeHours, 440, 165);
+  const timeOnlineCoords = toCoords(days.map(d => d.avgOnline / 3600), maxTimeHours, 460, 170);
+  const timeActiveCoords = toCoords(days.map(d => d.avgActive / 3600), maxTimeHours, 460, 170);
+  const timeProdCoords = toCoords(days.map(d => d.avgProductive / 3600), maxTimeHours, 460, 170);
 
-  const wellHealthyCoords = toCoords(days.map(d => d.healthy), maxWellness, 880, 150);
-  const wellOverCoords = toCoords(days.map(d => d.overburdened), maxWellness, 880, 150);
-  const wellUnderCoords = toCoords(days.map(d => d.underutilised), maxWellness, 880, 150);
+  const wellHealthyCoords = toCoords(days.map(d => d.healthy), maxWellness, 880, 160);
+  const wellOverCoords = toCoords(days.map(d => d.overburdened), maxWellness, 880, 160);
+  const wellUnderCoords = toCoords(days.map(d => d.underutilised), maxWellness, 880, 160);
 
   return (
     <div className="trends-root">
@@ -258,23 +261,28 @@ export function WorkTrends({
             <h2>Attendance Trend</h2>
             <p>Total Users vs Present Users</p>
           </div>
-          <svg viewBox="0 0 440 165" preserveAspectRatio="none" className="trend-svg" role="img" aria-label="Attendance trend chart">
+          <svg viewBox="0 0 460 170" preserveAspectRatio="xMidYMid meet" className="trend-svg" role="img" aria-label="Attendance trend chart">
             <defs>
               <linearGradient id="attFill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#7c3aed" stopOpacity="0.28" />
                 <stop offset="100%" stopColor="#7c3aed" stopOpacity="0.02" />
               </linearGradient>
             </defs>
-            <ChartGrid ticks={attendanceTicks} maxVal={maxAttendance} width={440} height={165} />
-            <path d={buildAreaPath(attPresentCoords, 155)} fill="url(#attFill)" />
-            <path d={buildSmoothPath(attTotalCoords)} fill="none" stroke="#cbd5e1" strokeWidth="2" />
+            <ChartGrid ticks={attendanceTicks} maxVal={maxAttendance} width={460} height={170} />
+            <path d={buildAreaPath(attPresentCoords, 158)} fill="url(#attFill)" />
+            <path d={buildSmoothPath(attTotalCoords)} fill="none" stroke="var(--text-muted)" strokeOpacity="0.55" strokeWidth="2" />
             <path d={buildSmoothPath(attPresentCoords)} fill="none" stroke="#7c3aed" strokeWidth="2.5" />
+            {attPresentCoords.map((pt, i) => (
+              <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="#7c3aed">
+                <title>{`${days[i]?.label}: ${days[i]?.presentUsers} present / ${days[i]?.totalUsers} total`}</title>
+              </circle>
+            ))}
           </svg>
           <div className="trend-x-axis">
             {days.map(d => <span key={d.label}>{d.label}</span>)}
           </div>
           <div className="trend-legend">
-            <span><i style={{ background: '#cbd5e1' }} /> Total Users</span>
+            <span><i style={{ background: 'var(--text-muted)' }} /> Total Users</span>
             <span><i style={{ background: '#7c3aed' }} /> Present Users</span>
           </div>
         </section>
@@ -295,11 +303,16 @@ export function WorkTrends({
               <span className="trend-kpi-sub">Across all users</span>
             </div>
           </div>
-          <svg viewBox="0 0 440 165" preserveAspectRatio="none" className="trend-svg" role="img" aria-label="Working time trend chart">
-            <ChartGrid ticks={timeTicks} maxVal={maxTimeHours} width={440} height={165} formatTick={v => `${v}h`} />
+          <svg viewBox="0 0 460 170" preserveAspectRatio="xMidYMid meet" className="trend-svg" role="img" aria-label="Working time trend chart">
+            <ChartGrid ticks={timeTicks} maxVal={maxTimeHours} width={460} height={170} formatTick={v => `${v}h`} />
             <path d={buildSmoothPath(timeOnlineCoords)} fill="none" stroke="#a78bfa" strokeWidth="2" />
             <path d={buildSmoothPath(timeActiveCoords)} fill="none" stroke="#7c3aed" strokeWidth="2.5" />
             <path d={buildSmoothPath(timeProdCoords)} fill="none" stroke="#0d9488" strokeWidth="2.5" />
+            {timeActiveCoords.map((pt, i) => (
+              <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="#7c3aed">
+                <title>{`${days[i]?.label}: Online ${duration(days[i]?.avgOnline ?? 0)}, Active ${duration(days[i]?.avgActive ?? 0)}, Productive ${duration(days[i]?.avgProductive ?? 0)}`}</title>
+              </circle>
+            ))}
           </svg>
           <div className="trend-x-axis">
             {days.map(d => <span key={d.label}>{d.label}</span>)}
@@ -317,11 +330,16 @@ export function WorkTrends({
           <h2>Wellness Trend</h2>
           <p>Healthy, Overburdened (&gt;9h), and Underutilised (&lt;3h) users</p>
         </div>
-        <svg viewBox="0 0 880 150" preserveAspectRatio="none" className="trend-svg" role="img" aria-label="Wellness trend chart">
-          <ChartGrid ticks={wellnessTicks} maxVal={maxWellness} width={880} height={150} />
+        <svg viewBox="0 0 880 160" preserveAspectRatio="xMidYMid meet" className="trend-svg trend-svg-wide" role="img" aria-label="Wellness trend chart">
+          <ChartGrid ticks={wellnessTicks} maxVal={maxWellness} width={880} height={160} />
           <path d={buildSmoothPath(wellHealthyCoords)} fill="none" stroke="#0d9488" strokeWidth="2.5" />
           <path d={buildSmoothPath(wellOverCoords)} fill="none" stroke="#f59e0b" strokeWidth="2" />
           <path d={buildSmoothPath(wellUnderCoords)} fill="none" stroke="#f43f5e" strokeWidth="2" />
+          {wellHealthyCoords.map((pt, i) => (
+            <circle key={i} cx={pt.x} cy={pt.y} r="3.5" fill="#0d9488">
+              <title>{`${days[i]?.label}: Healthy ${days[i]?.healthy}, Overburdened ${days[i]?.overburdened}, Underutilised ${days[i]?.underutilised}`}</title>
+            </circle>
+          ))}
         </svg>
         <div className="trend-x-axis">
           {days.map(d => <span key={d.label}>{d.label}</span>)}
@@ -349,7 +367,7 @@ export function WorkTrends({
             <span>100%</span>
           </div>
         </div>
-        <div className="heatmap-scroll">
+        <div className="heatmap-scroll" tabIndex={0} role="region" aria-label="Hourly activity heatmap table">
           <table className="heatmap-table">
             <thead>
               <tr>
@@ -365,9 +383,10 @@ export function WorkTrends({
                     <td
                       key={idx}
                       className="heatmap-cell"
+                      title={`${row.label} · ${HOURS[idx]}: ${count} active ${count === 1 ? 'user' : 'users'}`}
                       style={{
                         background: heatColor(count, heatmap.maxCount),
-                        color: count > 0 ? '#fff' : 'var(--muted)',
+                        color: count > 0 ? '#ffffff' : 'var(--text-muted)',
                       }}
                     >
                       {count}

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Calendar, Check, Clock, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { api, type User } from '../api';
-import { AlertBanner, Badge, EmptyState, Modal, PanelHeader, SegmentedControl } from '../components';
+import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
+import { AlertBanner, Badge, ConfirmDialog, EmptyState, LoadingState, Modal, PanelHeader, SegmentedControl } from '../components';
+import { formatTime12h, getLocalDateString } from '../formatters';
 
 interface WorkShift {
   id: string;
@@ -40,31 +42,33 @@ interface Holiday {
 interface Props {
   token: string;
   organizationId?: string | null;
+  timezone?: string;
   employees: User[];
   initialTab?: 'shifts' | 'assignments' | 'holidays';
   onSelectEmployee?: (user: User, date?: string) => void;
 }
 
-function formatTime12h(timeStr: string) {
-  const [hhStr, mmStr] = timeStr.split(':');
-  let hh = Number(hhStr);
-  const ampm = hh >= 12 ? 'PM' : 'AM';
-  hh = hh % 12 || 12;
-  return `${String(hh).padStart(2, '0')}:${mmStr} ${ampm}`;
-}
-
-export function WorkSchedulePage({ token, organizationId, employees, initialTab = 'shifts', onSelectEmployee }: Props) {
+export function WorkSchedulePage({
+  token,
+  organizationId,
+  timezone = 'Asia/Kolkata',
+  employees,
+  initialTab = 'shifts',
+  onSelectEmployee,
+}: Props) {
   const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
   const [tab, setTab] = useState<'shifts' | 'assignments' | 'holidays'>(initialTab);
   const [shifts, setShifts] = useState<WorkShift[]>([]);
   const [assignments, setAssignments] = useState<ShiftAssignment[]>([]);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
   // Shift modal
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [shiftError, setShiftError] = useState('');
   const [editingShift, setEditingShift] = useState<Partial<WorkShift>>({
     name: '',
     start_time: '10:30',
@@ -79,6 +83,10 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
     is_default: false,
   });
 
+  // Confirm dialogs
+  const [confirmRemoveAssignment, setConfirmRemoveAssignment] = useState<ShiftAssignment | null>(null);
+  const [confirmDeleteHoliday, setConfirmDeleteHoliday] = useState<Holiday | null>(null);
+
   // Assignment form
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [empSearch, setEmpSearch] = useState('');
@@ -88,13 +96,16 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
   const [editAssignmentTo, setEditAssignmentTo] = useState('');
   const [savingAssignment, setSavingAssignment] = useState(false);
   const [assignShiftId, setAssignShiftId] = useState('');
-  const [effectiveFrom, setEffectiveFrom] = useState(new Date().toISOString().slice(0, 10));
-  const [effectiveTo, setEffectiveTo] = useState('');
+  const [effectiveFrom] = useState(() => getLocalDateString(new Date(), timezone));
+  const [effectiveTo] = useState('');
 
   // Holiday form
   const [holidayDate, setHolidayDate] = useState('');
   const [holidayName, setHolidayName] = useState('');
   const [holidayType, setHolidayType] = useState('public');
+
+  const assignmentPage = useTablePage(assignments, tab);
+  const holidayPage = useTablePage(holidays, tab);
 
   async function loadAll() {
     setLoading(true);
@@ -122,20 +133,31 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
 
   async function saveShift(e: FormEvent) {
     e.preventDefault();
-    setError('');
+    if (saving) return;
+    const trimmedName = (editingShift.name || '').trim();
+    if (!trimmedName) {
+      setShiftError('Enter a shift name.');
+      return;
+    }
+    setSaving(true);
+    setShiftError('');
     setSuccess('');
     try {
-      await api('save_shift', token, { ...editingShift, organization_id: organizationId });
+      await api('save_shift', token, { ...editingShift, name: trimmedName, organization_id: organizationId });
       setShiftModalOpen(false);
       setSuccess('Shift saved successfully.');
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to save shift');
+      setShiftError(e instanceof Error ? e.message : 'Failed to save shift');
+    } finally {
+      setSaving(false);
     }
   }
 
   async function assignShift(e: FormEvent) {
     e.preventDefault();
+    if (saving || selectedUserIds.length === 0) return;
+    setSaving(true);
     setError('');
     setSuccess('');
     try {
@@ -151,18 +173,27 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
       await loadAll();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to assign shift');
+    } finally {
+      setSaving(false);
     }
   }
 
   async function saveHoliday(e: FormEvent) {
     e.preventDefault();
+    if (saving) return;
+    const trimmed = holidayName.trim();
+    if (!trimmed) {
+      setError('Enter a holiday name.');
+      return;
+    }
+    setSaving(true);
     setError('');
     setSuccess('');
     try {
       await api('save_holiday', token, {
         organization_id: organizationId,
         holiday_date: holidayDate,
-        name: holidayName,
+        name: trimmed,
         holiday_type: holidayType,
       });
       setHolidayDate('');
@@ -171,6 +202,42 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
       await loadAll();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save holiday');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRemoveAssignment() {
+    if (!confirmRemoveAssignment || saving) return;
+    setSaving(true);
+    setError('');
+    setSuccess('');
+    try {
+      await api('delete_shift_assignment', token, { id: confirmRemoveAssignment.id, organization_id: organizationId });
+      setConfirmRemoveAssignment(null);
+      setSuccess('Shift assignment removed.');
+      await loadAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to remove shift assignment');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteHoliday() {
+    if (!confirmDeleteHoliday || saving) return;
+    setSaving(true);
+    setError('');
+    setSuccess('');
+    try {
+      await api('delete_holiday', token, { id: confirmDeleteHoliday.id, organization_id: organizationId });
+      setConfirmDeleteHoliday(null);
+      setSuccess('Holiday deleted.');
+      await loadAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to delete holiday');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -193,8 +260,8 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
         }
       />
 
-      {error && <AlertBanner tone="error">{error}</AlertBanner>}
-      {success && <AlertBanner tone="success">{success}</AlertBanner>}
+      {error && <AlertBanner tone="error" onDismiss={() => setError('')}>{error}</AlertBanner>}
+      {success && <AlertBanner tone="success" onDismiss={() => setSuccess('')}>{success}</AlertBanner>}
 
       {tab === 'shifts' && (
         <div className="space-y-3">
@@ -202,6 +269,7 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
             <button
               type="button"
               onClick={() => {
+                setShiftError('');
                 setEditingShift({
                   name: '',
                   start_time: '10:30',
@@ -223,38 +291,43 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
             </button>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {shifts.map(s => (
-              <div key={s.id} className="panel">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <Clock size={15} className="shrink-0 text-[var(--accent-text)]" />
-                      <h4 className="m-0 font-semibold wrap-anywhere">{s.name}</h4>
+          {loading && shifts.length === 0 ? (
+            <LoadingState message="Loading shifts…" />
+          ) : shifts.length === 0 ? (
+            <EmptyState title="No shifts configured" description="Create your first work shift." />
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {shifts.map(s => (
+                <div key={s.id} className="panel">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Clock size={15} className="shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+                        <h4 className="m-0 font-semibold wrap-anywhere">{s.name}</h4>
+                      </div>
+                      <p className="mt-1 mb-0 text-xs muted tabular">
+                        {formatTime12h(s.start_time, timezone)} – {formatTime12h(s.end_time, timezone)} ({Math.round(s.scheduled_duration_minutes / 60)}h)
+                      </p>
                     </div>
-                    <p className="mt-1 mb-0 text-xs muted">
-                      {formatTime12h(s.start_time)} – {formatTime12h(s.end_time)} ({Math.round(s.scheduled_duration_minutes / 60)}h)
-                    </p>
+                    {s.is_default && <Badge tone="accent">Default</Badge>}
                   </div>
-                  {s.is_default && <Badge tone="accent">Default</Badge>}
+                  <div className="space-y-1 text-xs muted">
+                    <div>Break: {s.break_duration_minutes}m (Unpaid: {s.unpaid_break_minutes}m, Paid: {s.paid_break_minutes}m)</div>
+                    <div>Grace: Late {s.late_grace_minutes}m · Early {s.early_departure_grace_minutes}m</div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => { setShiftError(''); setEditingShift(s); setShiftModalOpen(true); }}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Edit
+                    </button>
+                  </div>
                 </div>
-                <div className="space-y-1 text-xs muted">
-                  <div>Break: {s.break_duration_minutes}m (Unpaid: {s.unpaid_break_minutes}m, Paid: {s.paid_break_minutes}m)</div>
-                  <div>Grace: Late {s.late_grace_minutes}m · Early {s.early_departure_grace_minutes}m</div>
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => { setEditingShift(s); setShiftModalOpen(true); }}
-                    className="btn btn-secondary btn-sm"
-                  >
-                    Edit
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-          {!loading && shifts.length === 0 && <EmptyState title="No shifts configured" description="Create your first work shift." />}
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -262,7 +335,7 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
         <div className="space-y-4">
           <form onSubmit={assignShift} className="panel">
             <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-              <Users size={15} /> Assign Shift to Employees
+              <Users size={15} aria-hidden="true" /> Assign Shift to Employees
             </h4>
             <div className="grid gap-3 md:grid-cols-4">
               <div className="field md:col-span-2">
@@ -305,8 +378,7 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                   onChange={e => setEmpSearch(e.target.value)}
                 />
                 <div
-                  className="border rounded-md p-1.5 max-h-36 overflow-y-auto space-y-1"
-                  style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+                  className="shift-employee-list"
                   role="group"
                   aria-label="Employees"
                 >
@@ -321,7 +393,7 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                       return (
                         <label
                           key={emp.user_id}
-                          className="flex items-center gap-2 px-2 py-1 rounded cursor-pointer text-sm hover:bg-black/5 dark:hover:bg-white/5"
+                          className="shift-employee-option"
                         >
                           <input
                             type="checkbox"
@@ -345,10 +417,12 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                   <div className="flex items-center h-7 mb-1">
                     <label htmlFor="shift-assignment" className="field-label mb-0">Shift</label>
                   </div>
-                  <select id="shift-assignment"
+                  <select
+                    id="shift-assignment"
                     value={assignShiftId}
                     onChange={e => setAssignShiftId(e.target.value)}
                     className="select"
+                    disabled={saving}
                     required
                   >
                     {shifts.map(s => (
@@ -359,26 +433,30 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                 <button
                   type="submit"
                   className="btn btn-primary btn-sm btn-full"
-                  disabled={selectedUserIds.length === 0}
+                  disabled={saving || selectedUserIds.length === 0 || !assignShiftId}
                 >
-                  Assign Shift{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
+                  {saving ? 'Assigning…' : `Assign Shift${selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}`}
                 </button>
               </div>
             </div>
           </form>
 
-          {!loading && !error && assignments.length === 0 ? <EmptyState title="No shift assignments" /> : (
-            <div className="table-wrap">
+          {loading && assignments.length === 0 ? (
+            <LoadingState message="Loading shift assignments…" />
+          ) : !error && assignments.length === 0 ? (
+            <EmptyState title="No shift assignments" description="Assign employees to a shift above." />
+          ) : (
+            <TableFrame label="Shift assignments" pagination={assignmentPage}>
               <table>
                 <thead>
                   <tr>
                     <th>Employee</th>
                     <th>Shift</th>
-                    <th>Actions</th>
+                    <th className="actions-col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {assignments.map(a => {
+                  {assignmentPage.items.map(a => {
                     const isEditing = editingAssignmentId === a.id;
                     return (
                       <tr key={a.id}>
@@ -410,9 +488,9 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                             a.shift?.name || '—'
                           )}
                         </td>
-                        <td>
+                        <td className="actions-col">
                           {isEditing ? (
-                            <div className="flex items-center gap-1">
+                            <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
                                 className="btn btn-primary btn-icon btn-sm"
@@ -454,7 +532,7 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                               </button>
                             </div>
                           ) : (
-                            <div className="flex items-center gap-1">
+                            <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-icon btn-sm"
@@ -471,12 +549,10 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                               </button>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  await api('delete_shift_assignment', token, { id: a.id, organization_id: organizationId });
-                                  await loadAll();
-                                }}
+                                onClick={() => setConfirmRemoveAssignment(a)}
                                 className="btn btn-danger btn-icon btn-sm"
                                 aria-label="Remove shift assignment"
+                                title="Remove shift assignment"
                               >
                                 <Trash2 size={14} />
                               </button>
@@ -488,7 +564,7 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                   })}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
           )}
         </div>
       )}
@@ -498,50 +574,51 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
           <form onSubmit={saveHoliday} className="panel">
             <div className="report-filters">
               <div className="field">
-                <label htmlFor="holiday-date" className="field-label">Date</label>
-                <input id="holiday-date" type="date" value={holidayDate} onChange={e => setHolidayDate(e.target.value)} className="input" required />
+                <label htmlFor="holiday-date" className="field-label">Date <span className="required-mark" aria-hidden="true">*</span></label>
+                <input id="holiday-date" type="date" value={holidayDate} onChange={e => setHolidayDate(e.target.value)} className="input" disabled={saving} required />
               </div>
               <div className="field">
-                <label htmlFor="holiday-name" className="field-label">Holiday Name</label>
-                <input id="holiday-name" type="text" value={holidayName} onChange={e => setHolidayName(e.target.value)} placeholder="e.g. Republic Day" className="input" required />
+                <label htmlFor="holiday-name" className="field-label">Holiday Name <span className="required-mark" aria-hidden="true">*</span></label>
+                <input id="holiday-name" type="text" value={holidayName} onChange={e => setHolidayName(e.target.value)} placeholder="e.g. Republic Day" className="input" disabled={saving} required />
               </div>
               <div className="field">
                 <label htmlFor="holiday-type" className="field-label">Type</label>
-                <select id="holiday-type" value={holidayType} onChange={e => setHolidayType(e.target.value)} className="select">
+                <select id="holiday-type" value={holidayType} onChange={e => setHolidayType(e.target.value)} className="select" disabled={saving}>
                   <option value="public">Public Holiday</option>
                   <option value="company">Company Holiday</option>
                 </select>
               </div>
-              <button type="submit" className="btn btn-primary btn-sm">
-                Add Holiday
+              <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
+                {saving ? 'Adding…' : 'Add Holiday'}
               </button>
             </div>
           </form>
 
-          {!loading && !error && holidays.length === 0 ? <EmptyState title="No holidays configured" /> : (
-            <div className="table-wrap">
+          {loading && holidays.length === 0 ? (
+            <LoadingState message="Loading holidays…" />
+          ) : !error && holidays.length === 0 ? (
+            <EmptyState title="No holidays configured" description="Add organisation or public holidays above." />
+          ) : (
+            <TableFrame label="Holidays" pagination={holidayPage}>
               <table>
                 <thead>
                   <tr>
                     <th>Date</th>
                     <th>Holiday</th>
                     <th>Type</th>
-                    <th>Action</th>
+                    <th className="actions-col">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {holidays.map(h => (
+                  {holidayPage.items.map(h => (
                     <tr key={h.id}>
-                      <td className="font-medium"><Calendar size={13} className="mr-1 inline" />{h.holiday_date}</td>
+                      <td className="font-medium tabular"><Calendar size={13} className="mr-1.5 inline" aria-hidden="true" />{h.holiday_date}</td>
                       <td>{h.name}</td>
-                      <td className="capitalize">{h.holiday_type}</td>
-                      <td>
+                      <td className="capitalize"><Badge tone="accent">{h.holiday_type}</Badge></td>
+                      <td className="actions-col">
                         <button
                           type="button"
-                          onClick={async () => {
-                            await api('delete_holiday', token, { id: h.id, organization_id: organizationId });
-                            await loadAll();
-                          }}
+                          onClick={() => setConfirmDeleteHoliday(h)}
                           className="btn btn-danger btn-sm"
                         >
                           Delete
@@ -551,41 +628,49 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
           )}
         </div>
       )}
 
-      <Modal open={shiftModalOpen} onClose={() => setShiftModalOpen(false)} title={editingShift.id ? 'Edit Shift' : 'Create Shift'}>
+      <Modal open={shiftModalOpen} onClose={() => { if (!saving) setShiftModalOpen(false); }} title={editingShift.id ? 'Edit Shift' : 'Create Shift'}>
         <form onSubmit={saveShift} className="space-y-3 text-xs">
+          {shiftError && <AlertBanner tone="error">{shiftError}</AlertBanner>}
           <div className="field">
-            <label htmlFor="shift-name" className="field-label">Shift Name</label>
-            <input id="shift-name"
+            <label htmlFor="shift-name" className="field-label">Shift Name <span className="required-mark" aria-hidden="true">*</span></label>
+            <input
+              id="shift-name"
               type="text"
               value={editingShift.name || ''}
               onChange={e => setEditingShift({ ...editingShift, name: e.target.value })}
               className="input"
+              maxLength={80}
+              disabled={saving}
               required
             />
           </div>
           <div className="fields-grid">
             <div className="field">
-              <label htmlFor="shift-start" className="field-label">Start Time</label>
-              <input id="shift-start"
+              <label htmlFor="shift-start" className="field-label">Start Time <span className="required-mark" aria-hidden="true">*</span></label>
+              <input
+                id="shift-start"
                 type="time"
                 value={(editingShift.start_time || '10:30').slice(0, 5)}
                 onChange={e => setEditingShift({ ...editingShift, start_time: e.target.value })}
-                className="input"
+                className="input tabular"
+                disabled={saving}
                 required
               />
             </div>
             <div className="field">
-              <label htmlFor="shift-end" className="field-label">End Time</label>
-              <input id="shift-end"
+              <label htmlFor="shift-end" className="field-label">End Time <span className="required-mark" aria-hidden="true">*</span></label>
+              <input
+                id="shift-end"
                 type="time"
                 value={(editingShift.end_time || '19:30').slice(0, 5)}
                 onChange={e => setEditingShift({ ...editingShift, end_time: e.target.value })}
-                className="input"
+                className="input tabular"
+                disabled={saving}
                 required
               />
             </div>
@@ -593,29 +678,73 @@ export function WorkSchedulePage({ token, organizationId, employees, initialTab 
           <div className="fields-grid">
             <div className="field">
               <label htmlFor="shift-duration" className="field-label">Scheduled Duration (mins)</label>
-              <input id="shift-duration"
+              <input
+                id="shift-duration"
                 type="number"
+                min={60}
+                max={1440}
                 value={editingShift.scheduled_duration_minutes ?? 540}
                 onChange={e => setEditingShift({ ...editingShift, scheduled_duration_minutes: Number(e.target.value) })}
-                className="input"
+                className="input tabular"
+                disabled={saving}
               />
             </div>
             <div className="field">
               <label htmlFor="shift-break" className="field-label">Unpaid Break (mins)</label>
-              <input id="shift-break"
+              <input
+                id="shift-break"
                 type="number"
+                min={0}
+                max={240}
                 value={editingShift.unpaid_break_minutes ?? 60}
                 onChange={e => setEditingShift({ ...editingShift, unpaid_break_minutes: Number(e.target.value) })}
-                className="input"
+                className="input tabular"
+                disabled={saving}
               />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShiftModalOpen(false)} className="btn btn-secondary btn-sm">Cancel</button>
-            <button type="submit" className="btn btn-primary btn-sm">Save Shift</button>
+            <button type="button" disabled={saving} onClick={() => setShiftModalOpen(false)} className="btn btn-secondary btn-sm">Cancel</button>
+            <button type="submit" disabled={saving} className="btn btn-primary btn-sm">{saving ? 'Saving…' : 'Save Shift'}</button>
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmRemoveAssignment)}
+        onClose={() => { if (!saving) setConfirmRemoveAssignment(null); }}
+        onConfirm={() => void handleRemoveAssignment()}
+        title="Remove Shift Assignment"
+        confirmLabel="Remove Assignment"
+        tone="danger"
+        busy={saving}
+        description={
+          confirmRemoveAssignment ? (
+            <>
+              Remove the shift assignment for{' '}
+              <strong>{confirmRemoveAssignment.user?.name || confirmRemoveAssignment.user_id}</strong> (
+              {confirmRemoveAssignment.shift?.name || 'current shift'})?
+            </>
+          ) : null
+        }
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteHoliday)}
+        onClose={() => { if (!saving) setConfirmDeleteHoliday(null); }}
+        onConfirm={() => void handleDeleteHoliday()}
+        title="Delete Holiday"
+        confirmLabel="Delete Holiday"
+        tone="danger"
+        busy={saving}
+        description={
+          confirmDeleteHoliday ? (
+            <>
+              Delete holiday <strong>{confirmDeleteHoliday.name}</strong> ({confirmDeleteHoliday.holiday_date})?
+            </>
+          ) : null
+        }
+      />
     </div>
   );
 }

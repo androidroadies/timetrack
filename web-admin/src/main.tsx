@@ -1,18 +1,39 @@
 import { auditDevice, auditDeviceKey, filterAuditLogs, formatActionLabel } from './audit';
-import { AlertsPage } from './AlertsPage';
 import { DailyOverview } from './DailyOverview';
-import { DevicesPage } from './DevicesPage';
-import { EmployeeDetailDrawer } from './EmployeeDetailDrawer';
-import { ReportPage } from './ReportPage';
-import { WorkSchedulePage } from './attendance/WorkSchedulePage';
-import { AttendanceReportsPage } from './attendance/AttendanceReportsPage';
-import { BreakManagementPage } from './attendance/BreakManagementPage';
-import { LeaveManagementPage } from './attendance/LeaveManagementPage';
-import { AttendanceSettingsPage } from './attendance/AttendanceSettingsPage';
-import { AdminCommunicationPage } from './communication/AdminCommunicationPage';
-import { SuperAdminPage } from './SuperAdminPage';
-import { TimelinePage } from './TimelinePage';
-import { Pagination, SearchInput, SegmentedControl } from './components';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { createRoot } from 'react-dom/client';
+
+const AlertsPage = lazy(() => import('./AlertsPage').then(m => ({ default: m.AlertsPage })));
+const DevicesPage = lazy(() => import('./DevicesPage').then(m => ({ default: m.DevicesPage })));
+const EmployeeDetailDrawer = lazy(() => import('./EmployeeDetailDrawer').then(m => ({ default: m.EmployeeDetailDrawer })));
+const ReportPage = lazy(() => import('./ReportPage').then(m => ({ default: m.ReportPage })));
+const WorkSchedulePage = lazy(() => import('./attendance/WorkSchedulePage').then(m => ({ default: m.WorkSchedulePage })));
+const AttendanceReportsPage = lazy(() => import('./attendance/AttendanceReportsPage').then(m => ({ default: m.AttendanceReportsPage })));
+const BreakManagementPage = lazy(() => import('./attendance/BreakManagementPage').then(m => ({ default: m.BreakManagementPage })));
+const LeaveManagementPage = lazy(() => import('./attendance/LeaveManagementPage').then(m => ({ default: m.LeaveManagementPage })));
+const AttendanceSettingsPage = lazy(() => import('./attendance/AttendanceSettingsPage').then(m => ({ default: m.AttendanceSettingsPage })));
+const AdminCommunicationPage = lazy(() => import('./communication/AdminCommunicationPage').then(m => ({ default: m.AdminCommunicationPage })));
+const SuperAdminPage = lazy(() => import('./SuperAdminPage').then(m => ({ default: m.SuperAdminPage })));
+const TimelinePage = lazy(() => import('./TimelinePage').then(m => ({ default: m.TimelinePage })));
+import {
+  AlertBanner,
+  Badge,
+  type BadgeTone,
+  EmptyState,
+  LoadingState,
+  Modal,
+  Pagination,
+  PanelHeader,
+  SearchInput,
+  SegmentedControl,
+} from './components';
+import {
+  formatDurationSeconds,
+  formatTimeOnly,
+  formatTimestamp,
+  getInitials,
+  getLocalDateString,
+} from './formatters';
 import {
   ADMIN_NAV_GROUPS,
   filterNavGroups,
@@ -25,13 +46,9 @@ import { ZoomableScreenshot } from './ZoomableScreenshot';
 import { macWebsiteBlockProfile } from './macWebsiteBlockProfile';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import { loginErrorMessage } from '../../src/shared/loginError';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import {
   Activity as ActivityIcon,
-  AlertCircle,
   ArrowRight,
-  Bell,
   Camera,
   CheckCircle2,
   ChevronLeft,
@@ -40,19 +57,14 @@ import {
   Download,
   ExternalLink,
   Eye,
-  FileText,
   Flag,
   Images,
-  Menu,
-  LayoutDashboard,
   LockKeyhole,
-  LogOut,
+  Menu,
   Monitor,
   Moon,
   Pencil,
   RefreshCw,
-  Search,
-  Settings as SettingsIcon,
   ShieldCheck,
   Sun,
   UserPlus,
@@ -169,14 +181,7 @@ function readTheme(): Theme {
 }
 
 function dateKey(zone = 'Asia/Kolkata') {
-  const parts = new Intl.DateTimeFormat('en', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-  const part = (type: string) => parts.find(p => p.type === type)?.value;
-  return [part('year'), part('month'), part('day')].join('-');
+  return getLocalDateString(new Date(), zone);
 }
 
 function shiftDate(ymd: string, deltaDays: number): string {
@@ -187,10 +192,7 @@ function shiftDate(ymd: string, deltaDays: number): string {
 }
 
 function duration(seconds: number) {
-  const safe = Math.max(0, Math.floor(seconds));
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  return `${h}h ${String(m).padStart(2, '0')}m`;
+  return formatDurationSeconds(seconds);
 }
 
 function activityPercent(activeInput: number, monitored: number, idle: number) {
@@ -200,37 +202,15 @@ function activityPercent(activeInput: number, monitored: number, idle: number) {
 }
 
 function stamp(value: string | null | undefined, zone: string) {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString(undefined, {
-    timeZone: zone,
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatTimestamp(value, zone);
 }
 
 function timeOnly(value: string | null | undefined, zone: string) {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleTimeString(undefined, {
-    timeZone: zone,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  return formatTimeOnly(value, zone, true);
 }
 
 function initials(name: string) {
-  return name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map(part => part.charAt(0).toUpperCase())
-    .join('') || '?';
+  return getInitials(name);
 }
 
 function deviceStatusInfo(device: Device, onlineWindowMs: number) {
@@ -270,17 +250,6 @@ function auditActionTone(action: string): BadgeTone {
   return 'neutral';
 }
 
-type BadgeTone = 'positive' | 'warning' | 'danger' | 'accent' | 'neutral';
-
-function Badge({ tone = 'neutral', dot = false, children }: { tone?: BadgeTone; dot?: boolean; children: ReactNode }) {
-  return (
-    <span className={`badge ${tone === 'neutral' ? '' : tone}`}>
-      {dot && <span className="badge-dot" aria-hidden="true" />}
-      {children}
-    </span>
-  );
-}
-
 function slugifyOrgName(value: string) {
   return value
     .toLowerCase()
@@ -303,7 +272,11 @@ function App() {
   useEffect(() => {
     const restoreRoute = () => setTab(readAdminRoute());
     window.addEventListener('hashchange', restoreRoute);
-    return () => window.removeEventListener('hashchange', restoreRoute);
+    window.addEventListener('popstate', restoreRoute);
+    return () => {
+      window.removeEventListener('hashchange', restoreRoute);
+      window.removeEventListener('popstate', restoreRoute);
+    };
   }, []);
   const [panelUser, setPanelUser] = useState<{ user: User; date?: string } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -353,8 +326,10 @@ function App() {
   const [shots, setShots] = useState<Shot[]>([]);
   const [page, setPage] = useState(0);
   const [count, setCount] = useState(0);
-  const [segments, setSegments] = useState<Segment[]>([]);
+  const [galleryAdminId, setGalleryAdminId] = useState<string | null>(null);
   const [galleryActivities, setGalleryActivities] = useState<Activity[]>([]);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [lightboxShots, setLightboxShots] = useState<Shot[] | null>(null);
 const GALLERY_AVATAR_COLORS = [
   '#e11d48',
   '#d97706',
@@ -365,13 +340,6 @@ const GALLERY_AVATAR_COLORS = [
   '#0d9488',
   '#ea580c',
 ];
-
-function getGalleryInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
-}
 
 function getGalleryAvatarColor(seed: string): string {
   let hash = 0;
@@ -636,22 +604,26 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     return () => clearInterval(timer);
   }, [token, autoRefresh, tab, refresh, loadingLogs]);
 
-  // Keyboard shortcuts for Lightbox & Modals
+  const activeLightboxShots = lightboxShots ?? shots;
+
+  // Keyboard shortcuts for Lightbox
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (previewIndex !== null) setPreviewIndex(null);
-        else if (editing) { setEditing(null); setError(''); }
+        if (previewIndex !== null) {
+          setPreviewIndex(null);
+          setLightboxShots(null);
+        }
         return;
       }
       if (previewIndex !== null) {
         if (e.key === 'ArrowLeft') setPreviewIndex(i => (i !== null && i > 0 ? i - 1 : i));
-        if (e.key === 'ArrowRight') setPreviewIndex(i => (i !== null && i < shots.length - 1 ? i + 1 : i));
+        if (e.key === 'ArrowRight') setPreviewIndex(i => (i !== null && i < activeLightboxShots.length - 1 ? i + 1 : i));
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [previewIndex, editing, shots.length]);
+  }, [previewIndex, activeLightboxShots.length]);
 
   function switchAuthMode(mode: 'login' | 'signup') {
     setAuthMode(mode);
@@ -719,8 +691,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   const resetGallery = useCallback(() => {
     galleryRequest.current++;
     setShots([]);
+    setLightboxShots(null);
     setCount(0);
-    setSegments([]);
     setGalleryActivities([]);
     setGalleryAppLogs([]);
     setGalleryLoaded(false);
@@ -741,9 +713,10 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
       });
       if (request !== galleryRequest.current) return;
       setShots(result.items);
+      setLightboxShots(null);
       setCount(result.count);
       setPage(nextPage);
-      setSegments(result.segments);
+      if (result.currentAdminId) setGalleryAdminId(result.currentAdminId);
       setGalleryActivities(result.activities ?? []);
       setGalleryAppLogs(result.applicationLogs ?? []);
       setGalleryLoaded(true);
@@ -758,6 +731,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     setError('');
     setNotice('');
     setPreviewIndex(null);
+    setLightboxShots(null);
   }
 
   function openEmployeeGallery(userId: string) {
@@ -810,6 +784,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     await run(async () => {
       await call('save_settings', { settings });
       await refresh();
+      setSettingsDirty(false);
       setNotice('Workspace settings updated.');
     });
   }
@@ -911,7 +886,6 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   const devicePage = useTablePage(filteredDevices, deviceQuery, deviceFilter);
   const activityPage = useTablePage(data?.segments ?? [], selectedOverviewDate);
   const userPage = useTablePage(filteredUsers, userQuery, userRoleFilter, userStatusFilter);
-  const segmentPage = useTablePage(segments, selected, date);
   const logPage = useTablePage(filteredLogs, logQuery, logActionFilter, logDeviceKey);
   const hasAuditFilters = Boolean(logQuery.trim() || logActionFilter !== 'all' || logDeviceKey);
 
@@ -927,18 +901,17 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
     );
   }, [galleryActivities]);
 
-  const totalSegmentSeconds = useMemo(
-    () => segments.reduce((sum, s) => sum + Math.max(0, s.duration_seconds ?? 0), 0),
-    [segments],
-  );
-
   if (session && session.user.role === 'super_admin' && !selectedOrg) {
     return (
-      <SuperAdminPage
-        session={session}
-        onSelectOrg={org => setSelectedOrg(org)}
-        onLogout={() => void logout()}
-      />
+      <Suspense fallback={<LoadingState message="Loading Super Admin…" />}>
+        <SuperAdminPage
+          session={session}
+          theme={theme}
+          onToggleTheme={() => setTheme(prev => (prev === 'dark' ? 'light' : 'dark'))}
+          onSelectOrg={org => setSelectedOrg(org)}
+          onLogout={() => void logout()}
+        />
+      </Suspense>
     );
   }
 
@@ -1053,14 +1026,14 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   : 'Sign in with your administrator credentials to manage your workspace.'}
               </p>
               {!configured && (
-                <div className="banner banner-error mb-[16px]">
-                  <span>Supabase configuration is missing. Set the web build environment variables.</span>
-                </div>
+                <AlertBanner tone="error" className="mb-[16px]">
+                  Supabase configuration is missing. Set the web build environment variables.
+                </AlertBanner>
               )}
               {error && (
-                <div className="banner banner-error mb-[16px]" role="alert">
-                  <span className="banner-content"><AlertCircle size={16} /> {loginErrorMessage(error)}</span>
-                </div>
+                <AlertBanner tone="error" className="mb-[16px]">
+                  {loginErrorMessage(error)}
+                </AlertBanner>
               )}
               {authMode === 'login' ? (
                 <form key="login" className="login-form" onSubmit={login}>
@@ -1249,7 +1222,11 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
   }
 
   const onlineCount = employees.filter(e => isUserOnline(e.user_id)).length;
-  const previewShot = previewIndex !== null ? shots[previewIndex] ?? null : null;
+  const previewShot = previewIndex !== null ? activeLightboxShots[previewIndex] ?? null : null;
+  const activeNavGroup = ADMIN_NAV_GROUPS.find(g =>
+    g.items.some(item => item.id === tab || item.children?.some(c => c.id === tab)),
+  );
+  const isNestedReport = tab.startsWith('Reports/');
   const downloadLinks = (
     <>
       <a
@@ -1351,7 +1328,21 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
         <div className="page-container">
           <header className="page-header">
             <div className="flex flex-col gap-[4px]">
-              {tab !== 'Timeline' && <p className="eyebrow">ADMIN WORKSPACE</p>}
+              {tab !== 'Timeline' && (
+                isNestedReport ? (
+                  <nav className="page-breadcrumb" aria-label="Breadcrumb">
+                    <span>{activeNavGroup?.label ?? 'REPORTS & AUDIT'}</span>
+                    <span aria-hidden="true">/</span>
+                    <button type="button" className="breadcrumb-link" onClick={() => navigate('Reports')}>
+                      Reports
+                    </button>
+                    <span aria-hidden="true">/</span>
+                    <span>{pageTitle}</span>
+                  </nav>
+                ) : (
+                  <p className="eyebrow">{activeNavGroup?.label ?? 'ADMIN WORKSPACE'}</p>
+                )
+              )}
               <h1>{pageTitle}</h1>
             </div>
 
@@ -1394,29 +1385,29 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             </div>
           </header>
 
-          {error && (
-            <div className="banner banner-error" role="alert">
-              <span className="banner-content"><AlertCircle size={16} /> {error}</span>
-              <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setError('')} aria-label="Dismiss error">
-                <X size={14} />
-              </button>
-            </div>
+          {error && !editing && (
+            <AlertBanner tone="error" onDismiss={() => setError('')} dismissLabel="Dismiss error">
+              {error}
+            </AlertBanner>
           )}
 
           {notice && (
-            <div className="banner banner-success" role="status">
-              <span className="banner-content"><CheckCircle2 size={16} /> {notice}</span>
-              <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setNotice('')} aria-label="Dismiss notice">
-                <X size={14} />
-              </button>
-            </div>
+            <AlertBanner tone="success" onDismiss={() => setNotice('')} dismissLabel="Dismiss notice">
+              {notice}
+            </AlertBanner>
           )}
 
           {!data && (
-            <div className="empty-state">
-              <strong>{busy ? 'Loading workspace…' : 'Workspace data unavailable'}</strong>
-              <p>{busy ? 'Fetching users, devices, and today’s activity metrics.' : 'Try clicking Refresh to reload workspace data.'}</p>
-            </div>
+            busy ? (
+              <section className="panel">
+                <LoadingState message="Loading workspace…" />
+              </section>
+            ) : (
+              <EmptyState
+                title="Workspace data unavailable"
+                description="Try clicking Refresh to reload workspace data."
+              />
+            )
           )}
 
           {data && tab === 'Overview' && (
@@ -1451,53 +1442,52 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   segments={data.segments} settings={data.settings}
                   date={selectedOverviewDate} view={overviewView} duration={duration}
                   initials={initials} openEmployee={openEmployee}
+                  onMetricClick={(metric) => {
+                    if (metric === 'present') setOverviewView('breakdown');
+                    else navigate('Attendance');
+                  }}
                 />
               )}
 
               {overviewView === 'devices' && (
               <section className="panel">
-                <div className="flex flex-wrap items-center justify-between gap-[12px]">
-                  <div className="panel-title">
-                    <h2>Device status</h2>
-                    <p>{onlineCount} employees synced recently · Live device data</p>
-                  </div>
-
-                  <div className="toolbar">
-                    <div className="input-with-icon toolbar-grow">
-                      <Search size={15} />
-                      <input
-                        className="input"
-                        type="search"
-                        placeholder="Search employee, device, or OS…"
+                <PanelHeader
+                  title="Device status"
+                  subtitle={`${onlineCount} employees synced recently · Live device data`}
+                  actions={
+                    <div className="toolbar">
+                      <SearchInput
                         value={deviceQuery}
-                        onChange={e => setDeviceQuery(e.target.value)}
+                        onChange={setDeviceQuery}
+                        placeholder="Search employee, device, or OS…"
+                        className="toolbar-grow"
                       />
+                      <select
+                        className="select toolbar-select"
+                        aria-label="Filter device status"
+                        value={deviceFilter}
+                        onChange={e => setDeviceFilter(e.target.value)}
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="active">Active</option>
+                        <option value="idle">Idle</option>
+                        <option value="paused">Paused</option>
+                        <option value="checked_out">Checked out</option>
+                        <option value="offline">Offline</option>
+                      </select>
                     </div>
-                    <select
-                      className="select toolbar-select"
-                      aria-label="Filter device status"
-                      value={deviceFilter}
-                      onChange={e => setDeviceFilter(e.target.value)}
-                    >
-                      <option value="all">All statuses</option>
-                      <option value="active">Active</option>
-                      <option value="idle">Idle</option>
-                      <option value="paused">Paused</option>
-                      <option value="checked_out">Checked out</option>
-                      <option value="offline">Offline</option>
-                    </select>
-                  </div>
-                </div>
+                  }
+                />
 
                 {!filteredDevices.length ? (
-                  <div className="empty-state">
-                    <strong>{devices.length ? 'No matching devices' : 'No device activity synced yet'}</strong>
-                    <p>
-                      {devices.length
+                  <EmptyState
+                    title={devices.length ? 'No matching devices' : 'No device activity synced yet'}
+                    description={
+                      devices.length
                         ? 'Try clearing your search or status filter.'
-                        : 'Devices will appear here as employees sign in and check in from the Sky Track desktop app.'}
-                    </p>
-                  </div>
+                        : 'Devices will appear here as employees sign in and check in from the Sky Track desktop app.'
+                    }
+                  />
                 ) : (
                   <TableFrame label="Devices" pagination={devicePage}>
                     <table>
@@ -1584,18 +1574,16 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               )}
               {overviewView === 'log' && (!data.date || data.date === selectedOverviewDate) && (
               <section className="panel">
-                <div className="flex flex-wrap items-center justify-between gap-[12px]">
-                  <div className="panel-title">
-                    <h2>Activity &amp; idle log</h2>
-                    <p>Active sessions and inactivity periods synced for {selectedOverviewDate}.</p>
-                  </div>
-                </div>
+                <PanelHeader
+                  title="Activity & idle log"
+                  subtitle={`Active sessions and inactivity periods synced for ${selectedOverviewDate}.`}
+                />
 
                 {!(data.segments ?? []).length ? (
-                  <div className="empty-state">
-                    <strong>No activity or idle logs for this date</strong>
-                    <p>Active and idle segments will appear here automatically every minute while employees are checked in.</p>
-                  </div>
+                  <EmptyState
+                    title="No activity or idle logs for this date"
+                    description="Active and idle segments will appear here automatically every minute while employees are checked in."
+                  />
                 ) : (
                   <TableFrame label="Daily activity" pagination={activityPage}>
                     <table>
@@ -1637,11 +1625,13 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             </>
           )}
 
+          <Suspense fallback={<section className="panel"><LoadingState message="Loading module…" /></section>}>
           {data && tab === 'Devices' && (
             <DevicesPage
               devices={devices}
               users={users}
               onlineWindow={onlineWindow}
+              timezone={zone}
               deviceStatusInfo={deviceStatusInfo}
               onSelectEmployee={openEmployee}
             />
@@ -1649,6 +1639,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           {data && tab === 'Timeline' && (
             <TimelinePage
               today={today}
+              timezone={zone}
               users={users}
               loadGallery={loadEmployeeGallery}
               onFlagShot={(screenshotId, flagged) =>
@@ -1657,6 +1648,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               onOpenLightbox={(shot, list, appLogs, userId) => {
                 const nextShots = list && list.length > 0 ? list : [shot];
                 setShots(nextShots);
+                setLightboxShots(nextShots);
                 if (appLogs) setGalleryAppLogs(appLogs);
                 setLightboxUserId(userId ?? null);
                 const idx = nextShots.findIndex(s => s.id === shot.id);
@@ -1666,76 +1658,72 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
             />
           )}
           {data && tab === 'Attendance' && <AttendanceReportsPage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
-          {data && tab === 'Work Schedule' && <WorkSchedulePage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
-          {data && tab === 'Breaks' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Work Schedule' && <WorkSchedulePage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Breaks' && <BreakManagementPage timezone={zone} token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Leaves' && <LeaveManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Attendance Settings' && <AttendanceSettingsPage token={session.token} organizationId={attendanceOrganizationId} />}
-          {data && tab === 'Chat Overview' && <AdminCommunicationPage section="overview" token={session.token} organizationId={attendanceOrganizationId} />}
-          {data && tab === 'Groups' && <AdminCommunicationPage section="groups" token={session.token} organizationId={attendanceOrganizationId} />}
-          {data && tab === 'Shared Files' && <AdminCommunicationPage section="files" token={session.token} organizationId={attendanceOrganizationId} />}
-          {data && tab === 'Chat Settings' && <AdminCommunicationPage section="settings" token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Chat Overview' && <AdminCommunicationPage section="overview" timezone={zone} token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Groups' && <AdminCommunicationPage section="groups" timezone={zone} token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Shared Files' && <AdminCommunicationPage section="files" timezone={zone} token={session.token} organizationId={attendanceOrganizationId} />}
+          {data && tab === 'Chat Settings' && <AdminCommunicationPage section="settings" timezone={zone} token={session.token} organizationId={attendanceOrganizationId} />}
           {(data && (tab === 'Reports' || tab === 'Reports/Working Hours')) && <ReportPage today={today} users={users}
             load={async (startDate, endDate, userId) => (await call<{ rows: Activity[] }>('report', { startDate, endDate, userId })).rows}
             onSelectEmployee={openEmployee} />}
           {data && tab === 'Reports/Daily Attendance' && <AttendanceReportsPage timezone={zone} key="daily" token={session.token} organizationId={attendanceOrganizationId} initialView="daily" employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Reports/Monthly Attendance' && <AttendanceReportsPage timezone={zone} key="monthly" token={session.token} organizationId={attendanceOrganizationId} initialView="monthly" employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Reports/Check-In / Check-Out' && <AttendanceReportsPage timezone={zone} key="checkin" token={session.token} organizationId={attendanceOrganizationId} initialView="checkin" employees={users} onSelectEmployee={openEmployee} />}
-          {data && tab === 'Reports/Break Report' && <BreakManagementPage token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Reports/Break Report' && <BreakManagementPage timezone={zone} key="break-report" token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Reports/Leave Report' && <LeaveManagementPage key="leave-report" initialTab="report" token={session.token} organizationId={attendanceOrganizationId} employees={users} onSelectEmployee={openEmployee} />}
           {data && tab === 'Reports/Overtime Report' && <AttendanceReportsPage timezone={zone} key="overtime" token={session.token} organizationId={attendanceOrganizationId} initialView="overtime" employees={users} onSelectEmployee={openEmployee} />}
-          {data && tab === 'Alerts' && <AlertsPage users={users} today={today} call={call} onSelectEmployee={openEmployee} />}
+          {data && tab === 'Alerts' && <AlertsPage users={users} today={today} timezone={zone} call={call} onSelectEmployee={openEmployee} />}
+          </Suspense>
 
           {data && tab === 'Employees' && (
             <section className="panel">
-              <div className="flex flex-wrap items-center justify-between gap-[12px]">
-                <div className="panel-title">
-                  <h2>Workspace users</h2>
-                  <p>{users.length} total accounts · {employees.length} employees</p>
-                </div>
-
-                <div className="toolbar">
-                  <div className="input-with-icon toolbar-grow">
-                    <Search size={15} />
-                    <input
-                      className="input"
-                      type="search"
-                      placeholder="Search name or email…"
+              <PanelHeader
+                title="Workspace users"
+                subtitle={`${users.length} total accounts · ${employees.length} employees`}
+                actions={
+                  <div className="toolbar">
+                    <SearchInput
                       value={userQuery}
-                      onChange={e => setUserQuery(e.target.value)}
+                      onChange={setUserQuery}
+                      placeholder="Search name or email…"
+                      className="toolbar-grow"
                     />
+                    <select
+                      className="select toolbar-select"
+                      aria-label="Filter role"
+                      value={userRoleFilter}
+                      onChange={e => setUserRoleFilter(e.target.value)}
+                    >
+                      <option value="all">All roles</option>
+                      <option value="employee">Employee</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                    <select
+                      className="select toolbar-select"
+                      aria-label="Filter status"
+                      value={userStatusFilter}
+                      onChange={e => setUserStatusFilter(e.target.value)}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="suspended">Suspended</option>
+                    </select>
+                    <button type="button" className="btn btn-primary" onClick={() => { setError(''); setEditing('new'); }}>
+                      <UserPlus size={15} />
+                      <span>Add user</span>
+                    </button>
                   </div>
-                  <select
-                    className="select toolbar-select"
-                    aria-label="Filter role"
-                    value={userRoleFilter}
-                    onChange={e => setUserRoleFilter(e.target.value)}
-                  >
-                    <option value="all">All roles</option>
-                    <option value="employee">Employee</option>
-                    <option value="admin">Admin</option>
-                  </select>
-                  <select
-                    className="select toolbar-select"
-                    aria-label="Filter status"
-                    value={userStatusFilter}
-                    onChange={e => setUserStatusFilter(e.target.value)}
-                  >
-                    <option value="all">All statuses</option>
-                    <option value="active">Active</option>
-                    <option value="suspended">Suspended</option>
-                  </select>
-                  <button type="button" className="btn btn-primary" onClick={() => setEditing('new')}>
-                    <UserPlus size={15} />
-                    <span>Add user</span>
-                  </button>
-                </div>
-              </div>
+                }
+              />
 
               {!filteredUsers.length ? (
-                <div className="empty-state">
-                  <strong>No users match your filters</strong>
-                  <p>Adjust your search or filter selections, or add a new user account.</p>
-                </div>
+                <EmptyState
+                  title="No users match your filters"
+                  description="Adjust your search or filter selections, or add a new user account."
+                />
               ) : (
                 <TableFrame label="Users" pagination={userPage}>
                   <table>
@@ -1874,7 +1862,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                           }}
                         >
                           <span className="gallery-user-avatar" style={{ background: getGalleryAvatarColor(u.name || u.user_id) }}>
-                            {getGalleryInitials(u.name || u.user_id)}
+                            {initials(u.name || u.user_id)}
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-semibold" title={u.name}>{u.name}</span>
@@ -1885,19 +1873,10 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                     )}
                   </div>
                   {totalUserPages > 1 && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '6px 10px',
-                        borderTop: '1px solid var(--border, #e2e8f0)',
-                        fontSize: 12,
-                      }}
-                    >
+                    <div className="gallery-users-pager">
                       <button
                         type="button"
-                        className="btn btn-secondary btn-icon"
+                        className="btn btn-secondary btn-icon btn-sm"
                         disabled={safeUserPage <= 0}
                         onClick={() => setGalleryUserPage(p => Math.max(0, p - 1))}
                         aria-label="Previous users page"
@@ -1909,7 +1888,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       </span>
                       <button
                         type="button"
-                        className="btn btn-secondary btn-icon"
+                        className="btn btn-secondary btn-icon btn-sm"
                         disabled={safeUserPage >= totalUserPages - 1}
                         onClick={() => setGalleryUserPage(p => Math.min(totalUserPages - 1, p + 1))}
                         aria-label="Next users page"
@@ -2073,45 +2052,52 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
 
               {(() => {
+                const currentAdmin = galleryAdminId ?? session.user.user_id;
                 const filteredGalleryShots = shots.filter(s => {
                   if (galleryShotFilter === 'flagged') return Boolean(s.is_flagged);
                   if (galleryShotFilter === 'flagged_by_me') {
-                    return Boolean(s.is_flagged && s.flagged_by);
+                    return Boolean(s.is_flagged && currentAdmin && s.flagged_by === currentAdmin);
                   }
                   return true;
                 });
                 return filteredGalleryShots.length > 0 ? (
                 <div className="gallery-grid">
                   {filteredGalleryShots.map((s, idx) => (
-                    <button
-                      type="button"
-                      className="shot-card"
-                      key={s.id}
-                      onClick={() => setPreviewIndex(idx)}
-                      disabled={!s.url}
-                    >
-                      <div className="shot-thumb">
-                        {s.url ? (
-                          <img src={s.url} alt={`Screenshot from ${s.device_name}`} loading="lazy" />
-                        ) : (
-                          <span>Image unavailable</span>
-                        )}
-                      </div>
-                      <div className="shot-meta">
-                        <div>
-                          <div className="shot-time">{timeOnly(s.captured_at, zone)}</div>
-                          <div className="shot-sub">{s.device_name}</div>
+                    <article className={`shot-card${s.is_flagged ? ' is-flagged' : ''}`} key={s.id}>
+                      <button
+                        type="button"
+                        className="shot-thumb-btn"
+                        onClick={() => {
+                          setLightboxShots(filteredGalleryShots);
+                          setLightboxUserId(selected);
+                          setPreviewIndex(idx);
+                        }}
+                        disabled={!s.url}
+                        aria-label={`View screenshot captured at ${timeOnly(s.captured_at, zone)} from ${s.device_name}`}
+                      >
+                        <div className="shot-thumb">
+                          {s.url ? (
+                            <img src={s.url} alt={`Screenshot from ${s.device_name}`} loading="lazy" />
+                          ) : (
+                            <span>Image unavailable</span>
+                          )}
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      </button>
+                      <div className="shot-meta">
+                        <div className="min-w-0">
+                          <div className="shot-time">{timeOnly(s.captured_at, zone)}</div>
+                          <div className="shot-sub truncate" title={s.device_name}>{s.device_name}</div>
+                        </div>
+                        <div className="shot-card-actions">
                           <Badge tone="neutral">Display {s.monitor}</Badge>
-                          <span
-                            role="button"
-                            tabIndex={0}
+                          <button
+                            type="button"
                             title={s.is_flagged ? 'Flagged (protected from removal)' : 'Flag screenshot (never remove)'}
                             aria-label={s.is_flagged ? 'Unflag screenshot' : 'Flag screenshot'}
+                            aria-pressed={Boolean(s.is_flagged)}
+                            disabled={flaggingShotId === s.id}
                             className={`shot-action-btn${s.is_flagged ? ' flagged' : ''}`}
-                            onClick={e => {
-                              e.stopPropagation();
+                            onClick={() => {
                               if (flaggingShotId === s.id) return;
                               setFlaggingShotId(s.id);
                               void call<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>(
@@ -2119,78 +2105,56 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                                 { screenshotId: s.id, flagged: !s.is_flagged },
                               )
                                 .then(res => {
-                                  setShots(prev =>
-                                    prev.map(item =>
+                                  const updateList = (list: Shot[]) =>
+                                    list.map(item =>
                                       item.id === s.id
                                         ? { ...item, is_flagged: res.is_flagged, flagged_by: res.flagged_by }
                                         : item,
-                                    ),
-                                  );
+                                    );
+                                  setShots(updateList);
+                                  setLightboxShots(prev => (prev ? updateList(prev) : prev));
                                 })
                                 .catch(err => setError(err instanceof Error ? err.message : 'Failed to flag screenshot.'))
                                 .finally(() => setFlaggingShotId(null));
                             }}
-                            onKeyDown={e => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                (e.currentTarget as HTMLSpanElement).click();
-                              }
-                            }}
                           >
                             <Flag size={14} fill={s.is_flagged ? 'currentColor' : 'none'} />
-                          </span>
+                          </button>
                           {s.url && (
-                            <span
-                              role="button"
-                              tabIndex={0}
+                            <button
+                              type="button"
                               title="Download screenshot"
                               aria-label="Download screenshot"
-                              onClick={e => {
-                                e.stopPropagation();
+                              className="shot-action-btn"
+                              onClick={() => {
                                 if (s.url) void downloadImageUrl(s.url, `screenshot-${date}-${s.id}.png`);
-                              }}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  if (s.url) void downloadImageUrl(s.url, `screenshot-${date}-${s.id}.png`);
-                                }
-                              }}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                padding: 4,
-                                borderRadius: 6,
-                                cursor: 'pointer',
                               }}
                             >
                               <Download size={14} />
-                            </span>
+                            </button>
                           )}
                         </div>
                       </div>
-                    </button>
+                    </article>
                   ))}
                 </div>
               ) : (
-                <div className="empty-state">
-                  <strong>
-                    {galleryLoaded
+                <EmptyState
+                  title={
+                    galleryLoaded
                       ? galleryShotFilter === 'all'
                         ? 'No screenshots for this date'
                         : 'No flagged screenshots for this filter'
-                      : 'Select an employee and date'}
-                  </strong>
-                  <p>
-                    {galleryLoaded
+                      : 'Select an employee and date'
+                  }
+                  description={
+                    galleryLoaded
                       ? galleryShotFilter === 'all'
                         ? 'No uploaded screenshots were found for the selected employee and date.'
                         : 'Try switching back to All Screenshots.'
-                      : 'Choose an employee above to view their captured screenshots and daily activity timeline.'}
-                  </p>
-                </div>
+                      : 'Choose an employee above to view their captured screenshots and daily activity timeline.'
+                  }
+                />
               );
               })()}
 
@@ -2211,7 +2175,12 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           })()}
 
           {data && tab === 'Settings' && (
-            <form onSubmit={saveSettings} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <form
+              onSubmit={saveSettings}
+              onChange={() => setSettingsDirty(true)}
+              onReset={() => setSettingsDirty(false)}
+              className="flex flex-col gap-[16px]"
+            >
               <div className="settings-grid">
                 <section className="settings-card">
                   <div className="settings-card-head">
@@ -2329,7 +2298,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                         Enter up to 40 lines. A domain includes its subdomains. An HTTP(S) URL blocks the matching path prefix on that host.
                       </span>
                     </label>
-                    <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void downloadMacWebsiteBlockProfile()}>
+                    <button type="button" className="btn btn-secondary btn-sm self-start" disabled={busy} onClick={() => void downloadMacWebsiteBlockProfile()}>
                       <Download size={15} />
                       Download macOS profile
                     </button>
@@ -2346,7 +2315,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                     <h2>Monitoring schedule</h2>
                     <p>Desktop monitoring uses each employee’s active assigned shift, or the workspace’s default shift. The hours and days below apply when neither is available.</p>
                   </div>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('Work Schedule')}>
+                  <button type="button" className="btn btn-secondary btn-sm self-start" onClick={() => navigate('Work Schedule')}>
                     Manage attendance shifts
                   </button>
 
@@ -2405,7 +2374,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 </section>
               </div>
 
-              <div className="settings-footer sticky bottom-0 z-10 flex items-center justify-end gap-2 py-3 bg-[var(--bg-canvas)]/95 backdrop-blur border-t border-[var(--border)]">
+              <div className="settings-footer settings-footer-sticky">
+                {settingsDirty && <Badge tone="warning" dot className="mr-auto">Unsaved changes</Badge>}
                 <button type="reset" className="btn btn-secondary" disabled={busy}>
                   Reset
                 </button>
@@ -2419,77 +2389,67 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           {data && tab === 'Audit log' && (
             <section className="panel">
               {logs.some(l => !l.user_id) && (
-                <div className="banner banner-error" role="alert" style={{ marginBottom: 14 }}>
-                  <span className="banner-content">
-                    <AlertCircle size={16} />
-                    <span>
-                      The Supabase <code>admin-api</code> backend is still serving an older schema (admin access logs). Deploy the latest Supabase migration and Edge Function to see employee audit events.
-                    </span>
-                  </span>
-                </div>
+                <AlertBanner tone="error">
+                  The Supabase <code>admin-api</code> backend is still serving an older schema (admin access logs). Deploy the latest Supabase migration and Edge Function to see employee audit events.
+                </AlertBanner>
               )}
-              <div className="flex flex-wrap items-center justify-between gap-[12px]">
-                <div className="panel-title">
-                  <h2>Employee audit</h2>
-                  <p>Search covers the latest 500 entries for the selected event. {filteredLogs.length} matches across all pages.</p>
-                </div>
-
-                <div className="toolbar">
-                  <div className="input-with-icon toolbar-grow">
-                    <Search size={15} />
-                    <input
-                      className="input"
-                      type="search"
-                      placeholder="Filter by employee, device, action, or details…"
+              <PanelHeader
+                title="Employee audit"
+                subtitle={`Search covers the latest 500 entries for the selected event. ${filteredLogs.length} matches across all pages.`}
+                actions={
+                  <div className="toolbar">
+                    <SearchInput
                       value={logQuery}
-                      onChange={e => setLogQuery(e.target.value)}
+                      onChange={setLogQuery}
+                      placeholder="Filter by employee, device, action, or details…"
+                      className="toolbar-grow"
                     />
+                    <select
+                      className="select toolbar-select"
+                      aria-label="Filter audit event"
+                      value={logActionFilter}
+                      onChange={e => {
+                        setLogs([]);
+                        setLoadingLogs(true);
+                        setLogActionFilter(e.target.value);
+                      }}
+                    >
+                      <option value="all">All events</option>
+                      <option value="employee_active">Employee active</option>
+                      <option value="injected_mouse_detected">Injected mouse movement</option>
+                      <option value="idle_started">Idle started</option>
+                      <option value="activity_resumed">Activity resumed</option>
+                      <option value="check_in">Check in</option>
+                      <option value="check_out">Check out</option>
+                      <option value="sign_in">Sign in</option>
+                      <option value="sign_out">Sign out</option>
+                      <option value="manual_pause">Manual pause</option>
+                      <option value="system_pause">System pause</option>
+                    </select>
+                    <select
+                      className="select toolbar-select"
+                      aria-label="Filter audit device"
+                      value={logDeviceKey}
+                      onChange={e => {
+                        setLogDeviceFilter(logDeviceOptions.find(option => option.key === e.target.value) ?? null);
+                      }}
+                    >
+                      <option value="">All devices</option>
+                      {logDeviceOptions.map(({ key, displayLabel }) => (
+                        <option key={key} value={key}>{displayLabel}</option>
+                      ))}
+                    </select>
                   </div>
-                  <select
-                    className="select toolbar-select"
-                    aria-label="Filter audit event"
-                    value={logActionFilter}
-                    onChange={e => {
-                      setLogs([]);
-                      setLoadingLogs(true);
-                      setLogActionFilter(e.target.value);
-                    }}
-                  >
-                    <option value="all">All events</option>
-                    <option value="employee_active">Employee active</option>
-                    <option value="injected_mouse_detected">Injected mouse movement</option>
-                    <option value="idle_started">Idle started</option>
-                    <option value="activity_resumed">Activity resumed</option>
-                    <option value="check_in">Check in</option>
-                    <option value="check_out">Check out</option>
-                    <option value="sign_in">Sign in</option>
-                    <option value="sign_out">Sign out</option>
-                    <option value="manual_pause">Manual pause</option>
-                    <option value="system_pause">System pause</option>
-                  </select>
-                  <select
-                    className="select toolbar-select"
-                    aria-label="Filter audit device"
-                    value={logDeviceKey}
-                    onChange={e => {
-                      setLogDeviceFilter(logDeviceOptions.find(option => option.key === e.target.value) ?? null);
-                    }}
-                  >
-                    <option value="">All devices</option>
-                    {logDeviceOptions.map(({ key, displayLabel }) => (
-                      <option key={key} value={key}>{displayLabel}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                }
+              />
 
               {loadingLogs && !filteredLogs.length ? (
-                <div className="empty-state" role="status">Loading audit entries…</div>
+                <LoadingState message="Loading audit entries…" />
               ) : !filteredLogs.length ? (
-                <div className="empty-state">
-                  <strong>{hasAuditFilters ? 'No matching employee audit entries' : 'No employee audit entries yet'}</strong>
-                  <p>{hasAuditFilters ? 'Try adjusting your search or filters.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}</p>
-                </div>
+                <EmptyState
+                  title={hasAuditFilters ? 'No matching employee audit entries' : 'No employee audit entries yet'}
+                  description={hasAuditFilters ? 'Try adjusting your search or filters.' : 'Employee sign-ins, check-ins, active mouse/keyboard checks, idle periods, and check-outs will appear here.'}
+                />
               ) : (
                 <TableFrame label="Audit logs" pagination={logPage}>
                   <table>
@@ -2535,105 +2495,90 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
       </main>
 
       {editing && (
-        <div className="overlay" onClick={() => { setEditing(null); setError(''); }}>
-          <section
-            className="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={editing === 'new' ? 'Add user' : 'Edit user'}
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="dialog-head">
-              <h2>{editing === 'new' ? 'Add user' : 'Edit user'}</h2>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon btn-sm"
-                onClick={() => { setEditing(null); setError(''); }}
-                aria-label="Close dialog"
-              >
-                <X size={16} />
-              </button>
+        <Modal
+          open
+          size="sm"
+          title={editing === 'new' ? 'Add user' : 'Edit user'}
+          onClose={() => { if (!busy) { setEditing(null); setError(''); } }}
+        >
+          <form className="dialog-form" onSubmit={saveUser}>
+            <label className="field">
+              <span className="field-label">Full name <span className="required-mark" aria-hidden="true">*</span></span>
+              <input
+                className="input"
+                name="name"
+                required
+                maxLength={100}
+                disabled={busy}
+                defaultValue={editing === 'new' ? '' : editing.name}
+              />
+            </label>
+
+            <label className="field">
+              <span className="field-label">Email <span className="required-mark" aria-hidden="true">*</span></span>
+              <input
+                className="input"
+                name="email"
+                type="email"
+                required
+                disabled={busy}
+                defaultValue={editing === 'new' ? '' : editing.email}
+              />
+            </label>
+
+            <div className="fields-grid">
+              <label className="field">
+                <span className="field-label">Role</span>
+                <select className="select" name="role" disabled={busy} defaultValue={editing === 'new' ? 'employee' : editing.role}>
+                  <option value="employee">Employee</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </label>
+
+              <label className="field">
+                <span className="field-label">Status</span>
+                <select className="select" name="status" disabled={busy} defaultValue={editing === 'new' ? 'active' : editing.status}>
+                  <option value="active">Active</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+              </label>
             </div>
 
-            <form className="dialog-form" onSubmit={saveUser}>
-              <label className="field">
-                <span className="field-label">Full name</span>
-                <input
-                  className="input"
-                  name="name"
-                  required
-                  maxLength={100}
-                  defaultValue={editing === 'new' ? '' : editing.name}
-                />
-              </label>
+            <label className="field">
+              <span className="field-label">
+                {editing === 'new' ? <>Password <span className="required-mark" aria-hidden="true">*</span></> : 'New password (optional)'}
+              </span>
+              <input
+                className="input"
+                name="password"
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                maxLength={128}
+                disabled={busy}
+                required={editing === 'new'}
+                placeholder={editing === 'new' ? 'Minimum 12 characters' : 'Leave blank to keep current'}
+              />
+              <span className="field-hint">Must be 12–128 characters.</span>
+            </label>
 
-              <label className="field">
-                <span className="field-label">Email</span>
-                <input
-                  className="input"
-                  name="email"
-                  type="email"
-                  required
-                  defaultValue={editing === 'new' ? '' : editing.email}
-                />
-              </label>
+            {error && <AlertBanner tone="error">{error}</AlertBanner>}
 
-              <div className="fields-grid">
-                <label className="field">
-                  <span className="field-label">Role</span>
-                  <select className="select" name="role" defaultValue={editing === 'new' ? 'employee' : editing.role}>
-                    <option value="employee">Employee</option>
-                    <option value="admin">Admin</option>
-                  </select>
-                </label>
-
-                <label className="field">
-                  <span className="field-label">Status</span>
-                  <select className="select" name="status" defaultValue={editing === 'new' ? 'active' : editing.status}>
-                    <option value="active">Active</option>
-                    <option value="suspended">Suspended</option>
-                  </select>
-                </label>
-              </div>
-
-              <label className="field">
-                <span className="field-label">
-                  {editing === 'new' ? 'Password' : 'New password (optional)'}
-                </span>
-                <input
-                  className="input"
-                  name="password"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={12}
-                  maxLength={128}
-                  required={editing === 'new'}
-                  placeholder={editing === 'new' ? 'Minimum 12 characters' : 'Leave blank to keep current'}
-                />
-                <span className="field-hint">Must be 12–128 characters.</span>
-              </label>
-
-              {error && (
-                <div className="banner banner-error" role="alert">
-                  <span className="banner-content"><AlertCircle size={15} /> {error}</span>
-                </div>
-              )}
-
-              <div className="dialog-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => { setEditing(null); setError(''); }}
-                >
-                  Cancel
-                </button>
-                <button className="btn btn-primary" disabled={busy}>
-                  {busy ? 'Saving…' : 'Save user'}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => { setEditing(null); setError(''); }}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {busy ? 'Saving…' : 'Save user'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {previewShot && previewIndex !== null && (
@@ -2641,8 +2586,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
           ref={lightboxDialogRef}
           className="overlay"
           aria-label="Screenshot preview"
-          onCancel={e => { e.preventDefault(); setPreviewIndex(null); }}
-          onClick={e => { if (e.target === e.currentTarget) setPreviewIndex(null); }}
+          onCancel={e => { e.preventDefault(); setPreviewIndex(null); setLightboxShots(null); }}
+          onClick={e => { if (e.target === e.currentTarget) { setPreviewIndex(null); setLightboxShots(null); } }}
         >
           <section
             className="lightbox"
@@ -2657,7 +2602,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                   {stamp(previewShot.captured_at, zone)}
                 </h2>
                 <p className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>
-                  <Monitor size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                  <Monitor size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
                   {previewShot.device_name} · Display {previewShot.monitor}
                   {previewShot.width && previewShot.height ? ` · ${previewShot.width}×${previewShot.height}` : ''}
                 </p>
@@ -2676,13 +2621,14 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       { screenshotId: previewShot.id, flagged: !previewShot.is_flagged },
                     )
                       .then(res => {
-                        setShots(prev =>
-                          prev.map(item =>
+                        const updateList = (list: Shot[]) =>
+                          list.map(item =>
                             item.id === previewShot.id
                               ? { ...item, is_flagged: res.is_flagged, flagged_by: res.flagged_by }
                               : item,
-                          ),
-                        );
+                          );
+                        setShots(updateList);
+                        setLightboxShots(prev => (prev ? updateList(prev) : prev));
                       })
                       .catch(err => setError(err instanceof Error ? err.message : 'Failed to flag screenshot.'))
                       .finally(() => setFlaggingShotId(null));
@@ -2718,8 +2664,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  disabled={previewIndex >= shots.length - 1}
-                  onClick={() => setPreviewIndex(i => (i !== null && i < shots.length - 1 ? i + 1 : i))}
+                  disabled={previewIndex >= activeLightboxShots.length - 1}
+                  onClick={() => setPreviewIndex(i => (i !== null && i < activeLightboxShots.length - 1 ? i + 1 : i))}
                 >
                   <span>Next</span>
                   <ChevronRight size={14} />
@@ -2727,7 +2673,7 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => setPreviewIndex(null)}
+                  onClick={() => { setPreviewIndex(null); setLightboxShots(null); }}
                 >
                   <X size={14} />
                   <span>Close</span>
@@ -2735,15 +2681,8 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
               </div>
             </div>
 
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: 16,
-                alignItems: 'stretch',
-              }}
-            >
-              <div className="lightbox-stage" style={{ flex: 1, minWidth: 0 }}>
+            <div className="lightbox-body">
+              <div className="lightbox-stage">
                 {previewShot.url ? (
                   <ZoomableScreenshot src={previewShot.url} alt={`Screenshot from ${previewShot.device_name}`} />
                 ) : (
@@ -2751,30 +2690,11 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                 )}
               </div>
 
-              <aside
-                style={{
-                  width: 300,
-                  flexShrink: 0,
-                  border: '1px solid var(--border, #e2e8f0)',
-                  borderRadius: 10,
-                  background: 'var(--surface, #ffffff)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  maxHeight: 520,
-                  overflow: 'hidden',
-                }}
-              >
-                <div
-                  style={{
-                    padding: '10px 14px',
-                    borderBottom: '1px solid var(--border, #e2e8f0)',
-                    fontSize: 13,
-                    fontWeight: 700,
-                  }}
-                >
+              <aside className="lightbox-logs" aria-label="Application Logs">
+                <div className="lightbox-logs-head">
                   Application Logs
                 </div>
-                <div style={{ flex: 1, overflowY: 'auto', padding: '6px 0' }}>
+                <div className="lightbox-logs-list">
                   {(() => {
                     const shotMs = Date.parse(previewShot.captured_at);
                     const matching = galleryAppLogs.filter(log => {
@@ -2788,33 +2708,24 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
                       : galleryAppLogs.filter(log => log.device_id === previewShot.device_id).slice(0, 20);
                     if (list.length === 0) {
                       return (
-                        <div className="muted" style={{ padding: '20px 14px', fontSize: 12, textAlign: 'center' }}>
+                        <div className="lightbox-logs-empty">
                           No application logs for this window
                         </div>
                       );
                     }
                     return list.map(log => (
-                      <div
-                        key={log.id}
-                        style={{
-                          padding: '8px 14px',
-                          borderBottom: '1px solid var(--border, #f1f5f9)',
-                          fontSize: 12,
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <strong style={{ fontSize: 12.5 }}>{log.app_name}</strong>
-                          <span className="muted tabular" style={{ fontSize: 11 }}>
-                            {duration(log.duration_seconds)}
-                          </span>
+                      <div key={log.id} className="lightbox-log-item">
+                        <div className="lightbox-log-row">
+                          <strong>{log.app_name}</strong>
+                          <span className="muted tabular">{duration(log.duration_seconds)}</span>
                         </div>
                         {log.url && (
-                          <div className="muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <div className="lightbox-log-sub" title={log.url}>
                             {log.url}
                           </div>
                         )}
                         {log.window_title && (
-                          <div className="muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <div className="lightbox-log-sub" title={log.window_title}>
                             {log.window_title}
                           </div>
                         )}
@@ -2827,46 +2738,34 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
 
             <div className="lightbox-foot">
               <span className="tabular">
-                Screenshot {previewIndex + 1} of {shots.length} on this page
+                Screenshot {previewIndex + 1} of {activeLightboxShots.length} on this page
               </span>
               <span className="muted">Use ← / → arrow keys to navigate, Esc to close</span>
             </div>
 
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                padding: '12px 20px',
-                borderTop: '1px solid var(--border, #e2e8f0)',
-                background: 'var(--surface, #ffffff)',
-                fontSize: 12.5,
-              }}
-            >
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 16 }}>
+            <div className="lightbox-meta-bar">
+              <div className="lightbox-meta-items">
                 <span>
-                  <strong style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>Device: </strong>
+                  <span className="muted">Device: </span>
                   <strong>{previewShot.device_name}</strong>
                 </span>
                 <span>
-                  <strong style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>Display: </strong>
+                  <span className="muted">Display: </span>
                   <strong>{previewShot.monitor}</strong>
                 </span>
                 {previewShot.width && previewShot.height && (
                   <span>
-                    <strong style={{ color: 'var(--text-muted, #64748b)', fontWeight: 500 }}>Resolution: </strong>
-                    <strong>{previewShot.width}×{previewShot.height}</strong>
+                    <span className="muted">Resolution: </span>
+                    <strong className="tabular">{previewShot.width}×{previewShot.height}</strong>
                   </span>
                 )}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Badge tone={previewShot.is_flagged ? 'warning' : 'neutral'}>
+              <div className="lightbox-meta-status">
+                <Badge tone={previewShot.is_flagged ? 'warning' : 'neutral'} dot={Boolean(previewShot.is_flagged)}>
                   {previewShot.is_flagged ? 'Flagged (Protected)' : 'Standard'}
                 </Badge>
                 <span className="muted tabular">
-                  {previewIndex + 1} / {shots.length}
+                  {previewIndex + 1} / {activeLightboxShots.length}
                 </span>
               </div>
             </div>
@@ -2874,16 +2773,20 @@ async function downloadImageUrl(url: string, fileName: string): Promise<void> {
         </dialog>
       )}
       {panelUser && data && (
-        <EmployeeDetailDrawer
-          key={JSON.stringify([data.settings.organization_id, panelUser.user.user_id, panelUser.date ?? selectedOverviewDate])}
-          user={panelUser.user}
-          date={panelUser.date ?? selectedOverviewDate}
-          devices={devices}
-          activities={data.activities}
-          loadGallery={loadEmployeeGallery}
-          liveScreenCall={call}
-          onClose={() => setPanelUser(null)}
-        />
+        <Suspense fallback={null}>
+          <EmployeeDetailDrawer
+            key={JSON.stringify([data.settings.organization_id, panelUser.user.user_id, panelUser.date ?? selectedOverviewDate])}
+            user={panelUser.user}
+            date={panelUser.date ?? selectedOverviewDate}
+            timezone={zone}
+            onlineWindow={onlineWindow}
+            devices={devices}
+            activities={data.activities}
+            loadGallery={loadEmployeeGallery}
+            liveScreenCall={call}
+            onClose={() => setPanelUser(null)}
+          />
+        </Suspense>
       )}
       </div>
     </>

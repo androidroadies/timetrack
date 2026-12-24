@@ -1,21 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
-import { Modal, SegmentedControl } from './components';
+import { Modal, SearchInput, SegmentedControl } from './components';
+import { formatTimeOnly, getZonedHourAndMinutes } from './formatters';
 import {
   Camera,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Download,
   Flag,
   RefreshCw,
-  Search,
-  X,
 } from 'lucide-react';
 import type { ApplicationLog, GalleryResponse, Segment, Shot, User } from './api';
 
 type TimelinePageProps = {
   today: string;
+  timezone?: string;
   users: User[];
   loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
   onFlagShot?: (screenshotId: string, flagged: boolean) => Promise<{ ok: boolean; id: string; is_flagged: boolean; flagged_by: string | null }>;
@@ -38,6 +37,7 @@ type SelectedCell = {
 };
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
+const MAX_CONCURRENT_REQUESTS = 6;
 
 function formatHourShort(hour: number): string {
   if (hour === 0) return '12a';
@@ -57,62 +57,32 @@ function formatHourRange(hour: number): string {
   return `${fmt(hour)} – ${fmt(hour + 1)}`;
 }
 
-function formatTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-}
-
-function formatDuration(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${rem}s`;
-  return `${rem}s`;
-}
-
-function summarizeUsage(logs: ApplicationLog[]) {
-  const usage = new Map<string, { name: string; type: 'App' | 'Website'; seconds: number }>();
-  for (const log of logs) {
-    let website = log.url;
-    if (website && /^https?:\/\//i.test(website)) {
-      try {
-        website = new URL(website).hostname;
-      } catch {
-        website = null;
-      }
-    }
-    const name = website || log.app_name;
-    const type = website ? 'Website' : 'App';
-    const key = `${type}:${name.toLowerCase()}`;
-    const entry = usage.get(key);
-    if (entry) entry.seconds += log.duration_seconds;
-    else usage.set(key, { name, type, seconds: log.duration_seconds });
-  }
-  return [...usage.entries()].sort(([, a], [, b]) => b.seconds - a.seconds || a.name.localeCompare(b.name));
-}
-
 function shiftDate(dateStr: string, deltaDays: number): string {
   const ms = Date.parse(`${dateStr}T00:00:00Z`);
   if (Number.isNaN(ms)) return dateStr;
   return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
 }
 
-function getHourBounds(dateStr: string, hour: number): { startMs: number; endMs: number } {
-  const start = new Date(`${dateStr}T00:00:00`);
-  start.setHours(hour, 0, 0, 0);
-  const startMs = start.getTime();
-  return { startMs, endMs: startMs + 3600 * 1000 };
-}
-
-function segmentOverlapSeconds(seg: Segment, startMs: number, endMs: number): number {
-  const segStart = Date.parse(seg.start_at);
-  const segEnd = seg.end_at ? Date.parse(seg.end_at) : Date.now();
-  if (Number.isNaN(segStart) || Number.isNaN(segEnd)) return 0;
-  const overlap = Math.min(segEnd, endMs) - Math.max(segStart, startMs);
-  return overlap > 0 ? overlap / 1000 : 0;
+function segmentOverlapHours(seg: Segment, timeZone: string): Map<number, number> {
+  const map = new Map<number, number>();
+  const startMs = Date.parse(seg.start_at);
+  const endMs = seg.end_at ? Date.parse(seg.end_at) : Date.now();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return map;
+  const startHM = getZonedHourAndMinutes(seg.start_at, timeZone);
+  if (!startHM) return map;
+  const totalSec = Math.min(86400, (endMs - startMs) / 1000);
+  let remaining = totalSec;
+  let hour = startHM.hour;
+  let offsetInHour = startHM.minute * 60;
+  while (remaining > 0 && hour < 24) {
+    const capacity = Math.max(60, 3600 - offsetInHour);
+    const slice = Math.min(remaining, capacity);
+    map.set(hour, (map.get(hour) ?? 0) + slice);
+    remaining -= slice;
+    hour += 1;
+    offsetInHour = 0;
+  }
+  return map;
 }
 
 function segmentLabel(type: string): string {
@@ -140,17 +110,25 @@ function segmentTone(type: string): 'active' | 'idle' | 'paused' {
   return 'paused';
 }
 
-export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLightbox, onSelectEmployee }: TimelinePageProps) {
+export function TimelinePage({
+  today,
+  timezone = 'Asia/Kolkata',
+  users,
+  loadGallery,
+  onFlagShot,
+  onOpenLightbox,
+  onSelectEmployee,
+}: TimelinePageProps) {
   const [date, setDate] = useState(today);
   const [search, setSearch] = useState('');
   const [dayData, setDayData] = useState<Record<string, EmployeeDayData>>({});
   const [selectedCell, setSelectedCell] = useState<SelectedCell | null>(null);
-  const [usagePeriod, setUsagePeriod] = useState<'hour' | 'day'>('hour');
   const [shotFilter, setShotFilter] = useState<'all' | 'flagged' | 'flagged_by_me'>('all');
   const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
   const [flaggingId, setFlaggingId] = useState<string | null>(null);
   const [previewShot, setPreviewShot] = useState<Shot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const batchCounter = useRef(0);
 
   const activeUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -161,7 +139,12 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
   }, [users, search]);
 
   const fetchAllForDate = useCallback(async (targetDate: string, targetUsers: User[]) => {
-    if (targetUsers.length === 0) return;
+    const requestId = ++batchCounter.current;
+    if (targetUsers.length === 0) {
+      setDayData({});
+      setRefreshing(false);
+      return;
+    }
     setRefreshing(true);
     const initial: Record<string, EmployeeDayData> = {};
     for (const u of targetUsers) {
@@ -169,10 +152,14 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
     }
     setDayData(initial);
 
-    await Promise.all(
-      targetUsers.map(async u => {
+    let cursor = 0;
+    async function worker() {
+      while (cursor < targetUsers.length) {
+        if (requestId !== batchCounter.current) return;
+        const u = targetUsers[cursor++]!;
         try {
           const res = await loadGallery(u.user_id, targetDate);
+          if (requestId !== batchCounter.current) return;
           if (res.currentAdminId) setCurrentAdminId(res.currentAdminId);
           setDayData(prev => ({
             ...prev,
@@ -185,6 +172,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
             },
           }));
         } catch (err) {
+          if (requestId !== batchCounter.current) return;
           setDayData(prev => ({
             ...prev,
             [u.user_id]: {
@@ -197,9 +185,12 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
             },
           }));
         }
-      }),
-    );
-    setRefreshing(false);
+      }
+    }
+
+    const workers = Array.from({ length: Math.min(MAX_CONCURRENT_REQUESTS, targetUsers.length) }, () => worker());
+    await Promise.all(workers);
+    if (requestId === batchCounter.current) setRefreshing(false);
   }, [loadGallery]);
 
   useEffect(() => {
@@ -207,42 +198,45 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
     void fetchAllForDate(date, list);
   }, [date, users, fetchAllForDate]);
 
+  // Precompute hourly buckets per employee once per data update for snappy rendering
+  const hourlySummaries = useMemo(() => {
+    const byUser = new Map<string, Array<{ activeSec: number; idleSec: number; pausedSec: number; shotCount: number }>>();
+    for (const [userId, emp] of Object.entries(dayData)) {
+      const buckets = HOURS.map(() => ({ activeSec: 0, idleSec: 0, pausedSec: 0, shotCount: 0 }));
+      for (const seg of emp.segments) {
+        const tone = segmentTone(seg.type);
+        for (const [h, sec] of segmentOverlapHours(seg, timezone).entries()) {
+          const b = buckets[h];
+          if (!b) continue;
+          if (tone === 'active') b.activeSec += sec;
+          else if (tone === 'idle') b.idleSec += sec;
+          else b.pausedSec += sec;
+        }
+      }
+      for (const shot of emp.shots) {
+        const hm = getZonedHourAndMinutes(shot.captured_at, timezone);
+        if (hm && buckets[hm.hour]) buckets[hm.hour]!.shotCount += 1;
+      }
+      byUser.set(userId, buckets);
+    }
+    return byUser;
+  }, [dayData, timezone]);
+
   const modalDetails = useMemo(() => {
     if (!selectedCell) return null;
     const empData = dayData[selectedCell.user.user_id];
-    const { startMs, endMs } = getHourBounds(date, selectedCell.hour);
-
     const shots = (empData?.shots ?? []).filter(s => {
-      const t = Date.parse(s.captured_at);
-      return !Number.isNaN(t) && t >= startMs && t < endMs;
+      const hm = getZonedHourAndMinutes(s.captured_at, timezone);
+      return hm !== null && hm.hour === selectedCell.hour;
     });
-
-    const segments = (empData?.segments ?? [])
-      .map(seg => ({
-        seg,
-        overlapSec: segmentOverlapSeconds(seg, startMs, endMs),
-      }))
-      .filter(item => item.overlapSec > 0);
-
-    let activeSec = 0;
-    let idleSec = 0;
-    let pausedSec = 0;
-    for (const item of segments) {
-      const tone = segmentTone(item.seg.type);
-      if (tone === 'active') activeSec += item.overlapSec;
-      else if (tone === 'idle') idleSec += item.overlapSec;
-      else pausedSec += item.overlapSec;
-    }
-
-    const dayLogs = empData?.applicationLogs ?? [];
-    const appLogs = usagePeriod === 'day' ? dayLogs : dayLogs.filter(log => {
-      const s = Date.parse(log.window_start);
-      const e = Date.parse(log.window_end);
-      return !Number.isNaN(s) && !Number.isNaN(e) && e > startMs && s < endMs;
+    const appLogs = (empData?.applicationLogs ?? []).filter(log => {
+      const startHM = getZonedHourAndMinutes(log.window_start, timezone);
+      const endHM = getZonedHourAndMinutes(log.window_end, timezone);
+      if (!startHM || !endHM) return false;
+      return startHM.hour <= selectedCell.hour && endHM.hour >= selectedCell.hour;
     });
-
-    return { shots, segments, appLogs, usage: summarizeUsage(appLogs), activeSec, idleSec, pausedSec };
-  }, [selectedCell, dayData, date, usagePeriod]);
+    return { shots, appLogs };
+  }, [selectedCell, dayData, timezone]);
 
   return (
     <div className="timeline-page">
@@ -253,6 +247,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
             className="btn btn-secondary btn-sm btn-icon"
             onClick={() => setDate(d => shiftDate(d, -1))}
             title="Previous day"
+            aria-label="Previous day"
           >
             <ChevronLeft size={16} />
           </button>
@@ -272,6 +267,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
             onClick={() => setDate(d => (d < today ? shiftDate(d, 1) : d))}
             disabled={date >= today}
             title="Next day"
+            aria-label="Next day"
           >
             <ChevronRight size={16} />
           </button>
@@ -286,26 +282,14 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
         </div>
 
         <div className="timeline-search-controls">
-          <div className="search-input-wrap">
-            <Search size={14} />
-            <input
-              type="text"
-              className="input input-sm"
-              placeholder="Filter employees..."
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-            />
-            {search && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon btn-sm"
-                aria-label="Clear employee filter"
-                onClick={() => setSearch('')}
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="Filter employees..."
+            ariaLabel="Filter timeline employees"
+            iconSize={14}
+            className="timeline-search-input"
+          />
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -325,7 +309,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
         <span className="legend-hint">Click any hour block to view screenshots &amp; activity details</span>
       </div>
 
-      <div className="timeline-matrix-wrap">
+      <div className="timeline-matrix-wrap" tabIndex={0} role="region" aria-label="Employee hourly timeline">
         <table className="timeline-matrix">
           <thead>
             <tr>
@@ -347,6 +331,7 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
             ) : (
               activeUsers.map(user => {
                 const emp = dayData[user.user_id];
+                const buckets = hourlySummaries.get(user.user_id);
                 return (
                   <tr key={user.user_id}>
                     <td className="timeline-emp-cell">
@@ -360,26 +345,12 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
                       <div className="timeline-emp-email">{user.email}</div>
                     </td>
                     {HOURS.map(hour => {
-                      const { startMs, endMs } = getHourBounds(date, hour);
-                      const hourSegs = (emp?.segments ?? [])
-                        .map(seg => ({ seg, sec: segmentOverlapSeconds(seg, startMs, endMs) }))
-                        .filter(x => x.sec > 0);
-
-                      let activeSec = 0;
-                      let idleSec = 0;
-                      let pausedSec = 0;
-                      for (const x of hourSegs) {
-                        const tone = segmentTone(x.seg.type);
-                        if (tone === 'active') activeSec += x.sec;
-                        else if (tone === 'idle') idleSec += x.sec;
-                        else pausedSec += x.sec;
-                      }
-
+                      const b = buckets?.[hour];
+                      const activeSec = b?.activeSec ?? 0;
+                      const idleSec = b?.idleSec ?? 0;
+                      const pausedSec = b?.pausedSec ?? 0;
                       const totalSec = activeSec + idleSec + pausedSec;
-                      const hasActivity = totalSec > 0 || emp?.shots.some(shot => {
-                        const capturedAt = Date.parse(shot.captured_at);
-                        return capturedAt >= startMs && capturedAt < endMs;
-                      });
+                      const hasActivity = totalSec > 0 || (b?.shotCount ?? 0) > 0;
 
                       let cellTone = 'empty';
                       if (hasActivity) {
@@ -419,70 +390,65 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
           subtitle={`${date} · ${formatHourRange(selectedCell.hour)}`}
           size="lg"
         >
-            <div className="timeline-modal-body">
-
-              <section className="timeline-modal-section">
-                <div className="timeline-shots-header">
-                  <h4>Screenshots</h4>
-                  <SegmentedControl
-                    ariaLabel="Filter screenshots"
-                    options={[
-                      { value: 'all', label: 'All Screenshots' },
-                      { value: 'flagged', label: 'Flagged' },
-                      { value: 'flagged_by_me', label: 'Flagged By Me' },
-                    ]}
-                    value={shotFilter}
-                    onChange={setShotFilter}
-                  />
-                </div>
-                {(() => {
-                  const filteredShots = modalDetails.shots.filter(shot => {
-                    if (shotFilter === 'flagged') return Boolean(shot.is_flagged);
-                    if (shotFilter === 'flagged_by_me') {
-                      return Boolean(shot.is_flagged && currentAdminId && shot.flagged_by === currentAdminId);
-                    }
-                    return true;
-                  });
-                  if (filteredShots.length === 0) {
-                    return (
-                      <div className="empty-shots-box">
-                        <Camera size={24} />
-                        <span>
-                          {shotFilter === 'all'
-                            ? 'No screenshots captured during this hour.'
-                            : 'No flagged screenshots match this filter.'}
-                        </span>
-                      </div>
-                    );
+          <div className="timeline-modal-body">
+            <section className="timeline-modal-section">
+              <div className="timeline-shots-header">
+                <h4>Screenshots</h4>
+                <SegmentedControl
+                  ariaLabel="Filter screenshots"
+                  options={[
+                    { value: 'all', label: 'All Screenshots' },
+                    { value: 'flagged', label: 'Flagged' },
+                    { value: 'flagged_by_me', label: 'Flagged By Me' },
+                  ]}
+                  value={shotFilter}
+                  onChange={setShotFilter}
+                />
+              </div>
+              {(() => {
+                const filteredShots = modalDetails.shots.filter(shot => {
+                  if (shotFilter === 'flagged') return Boolean(shot.is_flagged);
+                  if (shotFilter === 'flagged_by_me') {
+                    return Boolean(shot.is_flagged && currentAdminId && shot.flagged_by === currentAdminId);
                   }
+                  return true;
+                });
+                if (filteredShots.length === 0) {
                   return (
-                    <div className="timeline-shots-grid">
-                      {filteredShots.map(shot => (
-                        <div
-                          key={shot.id}
-                          className={`timeline-shot-card${shot.is_flagged ? ' is-flagged' : ''}`}
-                          onClick={() => (onOpenLightbox ? onOpenLightbox(shot, filteredShots, modalDetails.appLogs, selectedCell?.user.user_id) : setPreviewShot(shot))}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              if (onOpenLightbox) onOpenLightbox(shot, filteredShots, modalDetails.appLogs, selectedCell?.user.user_id);
-                              else setPreviewShot(shot);
-                            }
-                          }}
-                        >
-                          {shot.url ? (
-                            <img src={shot.url} alt={`Screenshot at ${formatTime(shot.captured_at)}`} loading="lazy" />
-                          ) : (
-                            <div className="shot-placeholder">No preview</div>
-                          )}
+                    <div className="empty-shots-box">
+                      <Camera size={24} aria-hidden="true" />
+                      <span>
+                        {shotFilter === 'all'
+                          ? 'No screenshots captured during this hour.'
+                          : 'No flagged screenshots match this filter.'}
+                      </span>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="timeline-shots-grid">
+                    {filteredShots.map(shot => {
+                      const timeLabel = formatTimeOnly(shot.captured_at, timezone);
+                      return (
+                        <article key={shot.id} className={`timeline-shot-card${shot.is_flagged ? ' is-flagged' : ''}`}>
+                          <button
+                            type="button"
+                            className="timeline-shot-open"
+                            onClick={() => (onOpenLightbox ? onOpenLightbox(shot, filteredShots, modalDetails.appLogs, selectedCell.user.user_id) : setPreviewShot(shot))}
+                            aria-label={`Open screenshot captured at ${timeLabel} from ${shot.device_name}`}
+                          >
+                            {shot.url ? (
+                              <img src={shot.url} alt={`Screenshot at ${timeLabel}`} loading="lazy" />
+                            ) : (
+                              <div className="shot-placeholder">No preview</div>
+                            )}
+                          </button>
                           <div className="timeline-shot-meta">
                             <div className="timeline-shot-info">
-                              <span>{formatTime(shot.captured_at)}</span>
+                              <span className="tabular">{timeLabel}</span>
                               <span>{shot.device_name}</span>
                             </div>
-                            <div className="timeline-shot-actions" onClick={e => e.stopPropagation()}>
+                            <div className="timeline-shot-actions">
                               {onFlagShot && (
                                 <button
                                   type="button"
@@ -538,37 +504,35 @@ export function TimelinePage({ today, users, loadGallery, onFlagShot, onOpenLigh
                               )}
                             </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                  );
-                })()}
-              </section>
-            </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </section>
+          </div>
         </Modal>
       )}
 
       {previewShot && (
-        <div className="sa-modal-backdrop" onClick={() => setPreviewShot(null)}>
-          <div className="sa-modal" style={{ maxWidth: '920px' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <strong>{previewShot.device_name}</strong>
-                <div className="muted-text" style={{ fontSize: '12px' }}>{formatTime(previewShot.captured_at)}</div>
-              </div>
-              <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setPreviewShot(null)} aria-label="Close preview">
-                <X size={18} />
-              </button>
-            </div>
-            {previewShot.url && (
-              <ZoomableScreenshot
-                key={previewShot.id}
-                src={previewShot.url}
-                alt={`Screenshot at ${formatTime(previewShot.captured_at)}`}
-              />
-            )}
-          </div>
-        </div>
+        <Modal
+          open
+          onClose={() => setPreviewShot(null)}
+          title={previewShot.device_name}
+          subtitle={formatTimeOnly(previewShot.captured_at, timezone)}
+          size="lg"
+        >
+          {previewShot.url ? (
+            <ZoomableScreenshot
+              key={previewShot.id}
+              src={previewShot.url}
+              alt={`Screenshot at ${formatTimeOnly(previewShot.captured_at, timezone)}`}
+            />
+          ) : (
+            <p className="muted">Image unavailable</p>
+          )}
+        </Modal>
       )}
     </div>
   );

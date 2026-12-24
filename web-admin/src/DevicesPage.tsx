@@ -1,8 +1,9 @@
 import { Fragment, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Monitor } from 'lucide-react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
-import { type BadgeTone, EmptyState, PanelHeader, SearchInput } from './components';
+import { Badge, type BadgeTone, EmptyState, PanelHeader, SearchInput } from './components';
 import type { Device, User } from './api';
+import { formatDurationSeconds, formatTimestamp, getInitials } from './formatters';
 
 type DeviceStatus = {
   label: string;
@@ -15,6 +16,7 @@ type DevicesPageProps = {
   devices: Device[];
   users: User[];
   onlineWindow: number;
+  timezone?: string;
   deviceStatusInfo: (device: Device, onlineWindowMs: number) => DeviceStatus;
   onSelectEmployee?: (user: User) => void;
 };
@@ -28,32 +30,11 @@ type UserDeviceGroup = {
   lastSeenIso: string;
 };
 
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase() || '?';
-}
-
-function formatDuration(seconds: number): string {
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
-}
-
-function formatTime(iso: string): string {
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return '—';
-  return new Date(ms).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 export function DevicesPage({
   devices,
   users,
   onlineWindow,
+  timezone = 'Asia/Kolkata',
   deviceStatusInfo,
   onSelectEmployee,
 }: DevicesPageProps) {
@@ -150,7 +131,7 @@ export function DevicesPage({
               className="toolbar-grow"
             />
             <select
-              className="input"
+              className="select toolbar-select"
               aria-label="Filter by device status"
               value={statusFilter}
               onChange={e => setStatusFilter(e.target.value)}
@@ -176,7 +157,7 @@ export function DevicesPage({
         <EmptyState
           icon={<Monitor size={28} />}
           title="No devices found"
-          description="Try adjusting your search or status filter."
+          description={hasFilters ? 'Try adjusting your search or status filter.' : 'Devices will appear as employees sign in from the desktop client.'}
           action={
             hasFilters ? (
               <button
@@ -229,13 +210,16 @@ export function DevicesPage({
                       </td>
                       <td>
                         <div className="user-cell">
-                          <span className="avatar">{initials(displayName)}</span>
+                          <span className="avatar" aria-hidden="true">{getInitials(displayName)}</span>
                           <div className="user-cell-text">
                             {group.user && onSelectEmployee ? (
                               <button
                                 type="button"
                                 className="emp-link-btn user-cell-name"
-                                onClick={() => onSelectEmployee(group.user!)}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  onSelectEmployee(group.user!);
+                                }}
                               >
                                 {displayName}
                               </button>
@@ -249,12 +233,12 @@ export function DevicesPage({
                         </div>
                       </td>
                       <td>
-                        <span className="badge neutral">
+                        <Badge tone="neutral">
                           {group.devices.length} {group.devices.length === 1 ? 'device' : 'devices'}
                           {group.onlineCount > 0 ? ` · ${group.onlineCount} online` : ''}
-                        </span>
+                        </Badge>
                       </td>
-                      <td className="tabular">{formatTime(group.lastSeenIso)}</td>
+                      <td className="tabular">{formatTimestamp(group.lastSeenIso, timezone)}</td>
                     </tr>
 
                     {isExpanded && (
@@ -266,8 +250,8 @@ export function DevicesPage({
                                 <th>Device</th>
                                 <th>OS</th>
                                 <th>Status</th>
-                                <th>Monitored today</th>
-                                <th>Screenshots</th>
+                                <th className="num">Monitored today</th>
+                                <th className="num">Screenshots</th>
                                 <th>Last seen</th>
                               </tr>
                             </thead>
@@ -284,25 +268,21 @@ export function DevicesPage({
                                   </td>
                                   <td>{device.os || '—'}</td>
                                   <td>
-                                    <span
-                                      className={`badge ${status.tone}`}
-                                      title={status.reason ?? undefined}
-                                    >
-                                      <span className="badge-dot" />
+                                    <Badge tone={status.tone} dot title={status.reason ?? undefined}>
                                       {status.label}
-                                    </span>
+                                    </Badge>
                                   </td>
-                                  <td className="tabular">
+                                  <td className="num">
                                     {typeof device.monitored_seconds === 'number'
-                                      ? formatDuration(device.monitored_seconds)
+                                      ? formatDurationSeconds(device.monitored_seconds)
                                       : '—'}
                                   </td>
-                                  <td className="tabular">
+                                  <td className="num">
                                     {typeof device.screenshots_today === 'number'
                                       ? device.screenshots_today
                                       : '—'}
                                   </td>
-                                  <td className="tabular">{formatTime(device.last_seen)}</td>
+                                  <td className="tabular">{formatTimestamp(device.last_seen, timezone)}</td>
                                 </tr>
                               ))}
                             </tbody>

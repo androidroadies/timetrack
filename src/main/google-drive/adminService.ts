@@ -385,7 +385,8 @@ export class AdminDriveService {
 
   async getScreenshotDataUrl(fileId: string, targetUserId: string): Promise<string> {
     this.auth.requireAdmin();
-    const cached = this.imageCache.get(fileId);
+    const cacheKey = `${targetUserId}:${fileId}`;
+    const cached = this.imageCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < 10 * 60_000) {
       return cached.dataUrl;
     }
@@ -407,7 +408,7 @@ export class AdminDriveService {
       const oldestKey = this.imageCache.keys().next().value;
       if (oldestKey) this.imageCache.delete(oldestKey);
     }
-    this.imageCache.set(fileId, { dataUrl, cachedAt: Date.now() });
+    this.imageCache.set(cacheKey, { dataUrl, cachedAt: Date.now() });
 
     return dataUrl;
   }

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, Globe, RefreshCw, Usb } from 'lucide-react';
 import type { User } from './api';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
-import { AlertBanner, SearchInput, SegmentedControl, StatCard } from './components';
+import { AlertBanner, Badge, EmptyState, LoadingState, SearchInput, SegmentedControl, StatCard } from './components';
+import { formatTimestampWithSeconds } from './formatters';
 
 export interface AlertItem {
   id: string;
@@ -22,23 +23,12 @@ export interface AlertItem {
 interface AlertsPageProps {
   users: User[];
   today: string;
+  timezone?: string;
   call: <T>(action: string, body?: Record<string, unknown>) => Promise<T>;
   onSelectEmployee?: (user: User, date?: string) => void;
 }
 
-function formatAlertTime(iso: string) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageProps) {
+export function AlertsPage({ users, today, timezone = 'Asia/Kolkata', call, onSelectEmployee }: AlertsPageProps) {
   const userById = useMemo(() => new Map(users.map((u) => [u.user_id, u])), [users]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -77,14 +67,31 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
     return () => window.clearInterval(id);
   }, [autoRefresh, loadAlerts]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+  // Deduplicate alerts first so KPI totals, tab counters, and visible rows match accurately.
+  const deduplicatedAlerts = useMemo(() => {
     const seen = new Set<string>();
     return alerts.filter((item) => {
-      if (typeFilter !== 'all' && item.type !== typeFilter) return false;
       const key = `${item.userId}:${item.type}:${item.title.toLowerCase()}`;
       if (seen.has(key)) return false;
       seen.add(key);
+      return true;
+    });
+  }, [alerts]);
+
+  const counts = useMemo(() => {
+    let websites = 0;
+    let usb = 0;
+    for (const item of deduplicatedAlerts) {
+      if (item.type === 'new_website') websites++;
+      else if (item.type === 'usb_connected') usb++;
+    }
+    return { total: deduplicatedAlerts.length, websites, usb };
+  }, [deduplicatedAlerts]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return deduplicatedAlerts.filter((item) => {
+      if (typeFilter !== 'all' && item.type !== typeFilter) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -94,17 +101,7 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
         (item.url ?? '').toLowerCase().includes(q)
       );
     });
-  }, [alerts, search, typeFilter]);
-
-  const counts = useMemo(() => {
-    let websites = 0;
-    let usb = 0;
-    for (const item of alerts) {
-      if (item.type === 'new_website') websites++;
-      else if (item.type === 'usb_connected') usb++;
-    }
-    return { total: alerts.length, websites, usb };
-  }, [alerts]);
+  }, [deduplicatedAlerts, search, typeFilter]);
 
   const pagination = useTablePage(
     filtered,
@@ -114,6 +111,8 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
     search,
   );
 
+  const hasFilters = typeFilter !== 'all' || userFilter !== 'all' || dateFilter !== today || search !== '';
+
   return (
     <div className="flex flex-col gap-[12px]">
       <div className="grid grid-cols-1 gap-[10px] sm:grid-cols-3">
@@ -121,25 +120,25 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
           label="Total Alerts"
           value={counts.total}
           sublabel="Website & USB"
-          icon={<Bell size={14} className="muted" />}
+          icon={<Bell size={15} className="muted" />}
         />
         <StatCard
           label="New Websites"
           value={counts.websites}
           sublabel="Any browser"
-          icon={<Globe size={14} className="muted" />}
+          icon={<Globe size={15} className="muted" />}
         />
         <StatCard
           label="USB Connected"
           value={counts.usb}
           sublabel="New devices"
-          icon={<Usb size={14} className="muted" />}
+          icon={<Usb size={15} className="muted" />}
         />
       </div>
 
       <section className="panel">
         <div className="flex flex-wrap items-center justify-between gap-[12px]">
-          <div className="flex flex-wrap items-center gap-[8px]">
+          <div className="toolbar">
             <SegmentedControl
               ariaLabel="Filter alerts by type"
               value={typeFilter}
@@ -152,8 +151,7 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
             />
 
             <select
-              className="select"
-              style={{ width: 'auto', minWidth: 160 }}
+              className="select toolbar-select"
               value={userFilter}
               onChange={(e) => setUserFilter(e.target.value)}
               aria-label="Filter by employee"
@@ -168,8 +166,7 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
 
             <input
               type="date"
-              className="input"
-              style={{ width: 'auto' }}
+              className="input toolbar-select"
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
               aria-label="Filter by date"
@@ -181,24 +178,25 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-[8px]">
+          <div className="toolbar">
             <SearchInput
               value={search}
               onChange={setSearch}
               placeholder="Search URL, USB, employee..."
               iconSize={14}
+              className="toolbar-grow"
             />
 
-            <label className="flex items-center gap-[6px] text-[13px] cursor-pointer">
+            <label className="auto-refresh-toggle">
               <input
                 type="checkbox"
                 checked={autoRefresh}
                 onChange={(e) => setAutoRefresh(e.target.checked)}
               />
-              Live (30s)
+              <span>Live (30s)</span>
             </label>
 
-            {(typeFilter !== 'all' || userFilter !== 'all' || dateFilter !== today || search !== '') && (
+            {hasFilters && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -224,74 +222,94 @@ export function AlertsPage({ users, today, call, onSelectEmployee }: AlertsPageP
           </div>
         </div>
 
-        {error && <AlertBanner tone="error" className="mt-[12px]">{error}</AlertBanner>}
+        {error && (
+          <AlertBanner tone="error" onDismiss={() => setError(null)}>
+            {error}
+          </AlertBanner>
+        )}
 
-        <div className="mt-[14px]">
-          <TableFrame label="alerts" pagination={pagination}>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Time</th>
-                    <th>Type</th>
-                    <th>Employee</th>
-                    <th>Alert</th>
-                    <th>Details</th>
+        {loading && deduplicatedAlerts.length === 0 ? (
+          <LoadingState message="Loading alerts…" />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={<Bell size={24} />}
+            title="No matching alerts"
+            description="No website or USB alerts were recorded for the selected filters."
+            action={
+              hasFilters ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setTypeFilter('all');
+                    setUserFilter('all');
+                    setDateFilter(today);
+                    setSearch('');
+                  }}
+                >
+                  Reset filters
+                </button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <TableFrame label="Alerts" pagination={pagination}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Type</th>
+                  <th>Employee</th>
+                  <th>Alert</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pagination.items.map((item) => (
+                  <tr key={item.id}>
+                    <td className="tabular">{formatTimestampWithSeconds(item.timestamp, timezone)}</td>
+                    <td>
+                      <Badge tone={item.type === 'usb_connected' ? 'warning' : 'accent'}>
+                        {item.type === 'usb_connected' ? <Usb size={12} aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
+                        {item.type === 'usb_connected' ? 'USB Connected' : 'New Website'}
+                      </Badge>
+                    </td>
+                    <td>
+                      <div className="user-cell-text">
+                        {(() => {
+                          const user = userById.get(item.userId);
+                          return user && onSelectEmployee ? (
+                            <button
+                              type="button"
+                              className="emp-link-btn user-cell-name"
+                              onClick={() => onSelectEmployee(user, dateFilter || today)}
+                            >
+                              {item.employeeName}
+                            </button>
+                          ) : (
+                            <span className="user-cell-name">{item.employeeName}</span>
+                          );
+                        })()}
+                        {item.employeeEmail && (
+                          <span className="user-cell-sub">{item.employeeEmail}</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="table-wrap-cell">
+                      <strong>{item.title}</strong>
+                      {item.url && (
+                        <div className="muted text-[12px] break-all">
+                          {item.url}
+                        </div>
+                      )}
+                    </td>
+                    <td className="muted table-wrap-cell">{item.detail}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {filtered.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="muted py-[16px] text-center text-[13px]">
-                        {loading ? 'Loading alerts...' : 'No website or USB alerts found for the selected filters.'}
-                      </td>
-                    </tr>
-                  ) : (
-                    pagination.items.map((item) => (
-                      <tr key={item.id}>
-                        <td className="tabular" style={{ whiteSpace: 'nowrap' }}>{formatAlertTime(item.timestamp)}</td>
-                        <td>
-                          <span className={`badge ${item.type === 'usb_connected' ? 'badge-warning' : 'badge-accent'}`}>
-                            {item.type === 'usb_connected' ? <Usb size={12} /> : <Globe size={12} />}
-                            {item.type === 'usb_connected' ? 'USB Connected' : 'New Website'}
-                          </span>
-                        </td>
-                        <td>
-                          {(() => {
-                            const user = userById.get(item.userId);
-                            return user && onSelectEmployee ? (
-                              <button
-                                type="button"
-                                className="emp-link-btn user-cell-name"
-                                onClick={() => onSelectEmployee(user, dateFilter || today)}
-                              >
-                                {item.employeeName}
-                              </button>
-                            ) : (
-                              <div>{item.employeeName}</div>
-                            );
-                          })()}
-                          {item.employeeEmail && (
-                            <div className="muted text-[12px]">{item.employeeEmail}</div>
-                          )}
-                        </td>
-                        <td>
-                          <strong>{item.title}</strong>
-                          {item.url && (
-                            <div className="muted text-[12px]" style={{ wordBreak: 'break-all' }}>
-                              {item.url}
-                            </div>
-                          )}
-                        </td>
-                        <td className="muted">{item.detail}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </table>
           </TableFrame>
-        </div>
+        )}
       </section>
     </div>
   );

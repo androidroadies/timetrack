@@ -37,11 +37,57 @@ function sessionFor(role) {
       organization_id:'qa-org', organization_name:'QA Workspace' },
   };
 }
+const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAADklEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const nowIso = new Date().toISOString();
+const todayIso = nowIso.slice(0, 10);
+const adminChatFixture = {
+  settings: {
+    organization_id: 'qa-org',
+    chat_enabled: true,
+    allow_group_creation: true,
+    allow_file_sharing: true,
+    max_file_size_bytes: 26214400,
+    allowed_file_types: ['png', 'pdf', 'docx'],
+    message_retention_days: 365,
+    allow_after_hours: false,
+    notification_policy: 'all',
+    moderation_enabled: true,
+  },
+  stats: {
+    totalEmployees: 2,
+    chatEnabledEmployees: 2,
+    onlineEmployees: 1,
+    totalGroups: 2,
+    activeGroups: 1,
+    totalMessages: 42,
+    totalAttachments: 1,
+    totalStorageBytes: 2_340_000,
+    openReports: 1,
+  },
+  employees: [
+    { id: 'qa-employee', user_id: 'qa-employee', name: 'Synthetic Employee', email: 'employee@example.test', role: 'employee', status: 'active', presence: 'online', chat_enabled: true, can_create_groups: true, can_share_files: true },
+    { id: 'qa-long', user_id: 'qa-long', name: 'Priya Venkataramanan-Krishnamurthy', email: 'priya.long.email@enterprise-example.test', role: 'employee', status: 'active', presence: 'away', chat_enabled: true, can_create_groups: false, can_share_files: true },
+  ],
+  groups: [
+    { id: 'qa-group-1', name: 'Engineering Core', description: 'Daily standups and release checks', created_by: 'employee@example.test', archived_at: null, last_message_at: nowIso, created_at: nowIso, member_count: 8 },
+    { id: 'qa-group-2', name: 'Q4 Launch Planning & Operations Coordination', description: 'Archived coordination channel', created_by: 'admin@example.test', archived_at: nowIso, last_message_at: null, created_at: nowIso, member_count: 5 },
+  ],
+  sharedFiles: [
+    { id: 'qa-file-1', file_name: 'Q4-Attendance-Policy-Final-v3.pdf', file_size: 2_340_000, file_ext: 'pdf', mime_type: 'application/pdf', uploader_email: 'admin@example.test', uploader_name: 'QA Administrator', created_at: nowIso },
+  ],
+  reports: [
+    { id: 'qa-report-1', message_id: 'm1', conversation_id: 'qa-group-1', reported_by: 'employee@example.test', reason: 'Off-topic spam link', status: 'open', created_at: nowIso },
+  ],
+  auditEvents: [
+    { id: 'qa-audit-1', actor_email: 'admin@example.test', action: 'update_settings', target_type: 'organization', target_id: 'qa-org', created_at: nowIso },
+  ],
+};
 const fixture = {
   dashboard:{ users:[employee], devices:[], activities:[], settings },
   logout:{ ok:true },
   gallery:{ items:[], count:0, page:0, activities:[], segments:[] },
   logs:{ logs:[] }, alerts:{ alerts:[] }, report:{ rows:[] },
+  admin_chat: adminChatFixture,
   list_shifts:{ shifts }, list_shift_assignments:{ assignments:[] }, list_holidays:{ holidays:[] },
   list_break_types:{ breakTypes:[] }, daily_break_report:{ sessions:[] }, monthly_break_report:{ sessions:[] },
   list_leave_types:{ leaveTypes:[] }, list_leave_requests:{ requests:[] },
@@ -60,6 +106,10 @@ const fixture = {
   super_audit_logs:{ logs:[] },
 };
 function getFixture(body) {
+  if (body.action === 'admin_chat') {
+    if (body.operation === 'overview') return adminChatFixture;
+    return { ok: true };
+  }
   if (body.action === 'login') {
     assert.equal(body.email, 'admin@example.test');
     return sessionFor('admin');
@@ -442,6 +492,237 @@ await check('Super Admin organisation switched in the UI scopes attendance API r
   await superAdmin.getByRole('button', {name:/Audit Log/}).click();
 });
 await superAdmin.close();
+
+// Extended QA scenarios covering populated dashboards, dark-mode contrast, collapsed sidebar,
+// gallery lightbox filtering, alerts deduplication, employee drawer online count, active breaks,
+// leave multi-day & confirmations, communication responsiveness, and Super Admin theme toggle.
+const populatedPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+populatedPage.setDefaultNavigationTimeout(15000);
+populatedPage.setDefaultTimeout(5000);
+populatedPage.on('pageerror', error => errors.push(error.message));
+populatedPage.on('console', message => {
+  if (message.type() === 'error') errors.push(message.text());
+});
+const populatedUsers = [
+  { user_id: 'qa-admin-2', name: 'Admin First', email: 'admin-first@example.test', role: 'admin', status: 'active' },
+  { user_id: 'u-emp-1', name: 'Aarav Sharma', email: 'aarav@example.test', role: 'employee', status: 'active' },
+  { user_id: 'u-emp-2', name: 'Priya Venkataramanan-Krishnamurthy', email: 'priya.long.address@enterprise-example.test', role: 'employee', status: 'active' },
+];
+const populatedDevices = [
+  { user_id: 'u-emp-1', device_id: 'dev-1', device_name: 'Aarav-MacBook', os: 'macOS 15.2', status: 'monitoring', is_idle: false, local_date: todayIso, monitored_seconds: 18000, idle_seconds: 1200, active_input_seconds: 16200, screenshots_today: 24, last_seen: new Date().toISOString() },
+];
+const populatedActivities = [
+  { user_id: 'u-emp-1', device_id: 'dev-1', device_name: 'Aarav-MacBook', local_date: todayIso, monitored_seconds: 18000, idle_seconds: 1200, active_input_seconds: 16200, manual_pause_seconds: 600, system_pause_seconds: 0, screenshots_count: 24 },
+];
+const populatedShots = [
+  { id: 'sh-1', device_id: 'dev-1', captured_at: `${todayIso}T06:00:00Z`, device_name: 'Aarav-MacBook', monitor: 1, width: 1920, height: 1080, url: samplePng, is_flagged: false, flagged_by: null },
+  { id: 'sh-2', device_id: 'dev-1', captured_at: `${todayIso}T06:15:00Z`, device_name: 'Aarav-MacBook', monitor: 1, width: 1920, height: 1080, url: samplePng, is_flagged: true, flagged_by: 'other-admin' },
+  { id: 'sh-3', device_id: 'dev-1', captured_at: `${todayIso}T06:30:00Z`, device_name: 'Aarav-MacBook', monitor: 2, width: 2560, height: 1440, url: samplePng, is_flagged: true, flagged_by: 'qa-user' },
+];
+await populatedPage.route('**/*', async route => {
+  const url = new URL(route.request().url());
+  if (url.pathname.endsWith('/functions/v1/admin-api')) {
+    const body = route.request().postDataJSON();
+    if (body.action === 'dashboard') {
+      return route.fulfill({
+        json: {
+          users: populatedUsers,
+          devices: populatedDevices,
+          activities: populatedActivities,
+          segments: [{ id: 'seg-1', user_id: 'u-emp-1', device_id: 'dev-1', type: 'monitoring', start_at: `${todayIso}T05:00:00Z`, end_at: `${todayIso}T09:00:00Z`, duration_seconds: 14400 }],
+          date: todayIso,
+          settings: { ...settings, timezone: 'Asia/Kolkata' },
+          usage: {
+            totalSeconds: 10800,
+            websiteSeconds: 3600,
+            apps: [{ label: 'VS Code', seconds: 7200 }, { label: 'Chrome', seconds: 3600 }],
+            sites: [{ label: 'github.com', seconds: 3600 }],
+          },
+        },
+      });
+    }
+    if (body.action === 'gallery') {
+      return route.fulfill({
+        json: {
+          items: populatedShots,
+          count: populatedShots.length,
+          page: 0,
+          currentAdminId: 'qa-user',
+          activities: populatedActivities,
+          segments: [],
+          applicationLogs: [{ id: 'al-1', user_id: 'u-emp-1', device_id: 'dev-1', local_date: todayIso, window_start: `${todayIso}T06:25:00Z`, window_end: `${todayIso}T06:35:00Z`, app_name: 'VS Code', window_title: 'main.tsx', url: null, duration_seconds: 600 }],
+        },
+      });
+    }
+    if (body.action === 'alerts') {
+      return route.fulfill({
+        json: {
+          alerts: [
+            { id: 'al-1', type: 'new_website', timestamp: nowIso, userId: 'u-emp-1', employeeName: 'Aarav Sharma', employeeEmail: 'aarav@example.test', title: 'reddit.com', detail: 'Chrome', appName: 'Chrome', url: 'https://reddit.com', driveLetter: null, deviceName: 'Aarav-MacBook' },
+            { id: 'al-2', type: 'new_website', timestamp: nowIso, userId: 'u-emp-1', employeeName: 'Aarav Sharma', employeeEmail: 'aarav@example.test', title: 'reddit.com', detail: 'Duplicate visit', appName: 'Chrome', url: 'https://reddit.com', driveLetter: null, deviceName: 'Aarav-MacBook' },
+            { id: 'al-3', type: 'usb_connected', timestamp: nowIso, userId: 'u-emp-2', employeeName: 'Priya Venkataramanan-Krishnamurthy', employeeEmail: 'priya.long.address@enterprise-example.test', title: 'SanDisk USB', detail: 'Drive E:', appName: null, url: null, driveLetter: 'E:', deviceName: 'Win-PC' },
+          ],
+        },
+      });
+    }
+    if (body.action === 'daily_break_report') {
+      return route.fulfill({
+        json: {
+          sessions: [
+            { id: 'br-1', user_id: 'u-emp-1', break_type_name: 'Lunch Break', is_paid: false, allowed_minutes: 60, start_at: new Date(Date.now() - 600_000).toISOString(), end_at: null, duration_minutes: 10, excess_minutes: 0, user: { name: 'Aarav Sharma', email: 'aarav@example.test' } },
+          ],
+        },
+      });
+    }
+    if (body.action === 'list_leave_types') {
+      return route.fulfill({ json: { leaveTypes: [{ id: 'lt-1', name: 'Annual Leave', code: 'AL', is_paid: true, default_annual_quota: 12 }] } });
+    }
+    if (body.action === 'list_leave_requests') {
+      return route.fulfill({
+        json: {
+          requests: [{ id: 'lr-1', user_id: 'u-emp-1', leave_type_name: 'Annual Leave', from_date: todayIso, to_date: todayIso, total_days: 1, reason: 'Family event', status: 'pending', created_at: nowIso, reviewed_at: null, remarks: null, user: { name: 'Aarav Sharma', email: 'aarav@example.test' } }],
+        },
+      });
+    }
+    if (body.action === 'admin_chat') return route.fulfill({ json: body.operation === 'overview' ? adminChatFixture : { ok: true } });
+    return route.fulfill({ json: getFixture(body) ?? { ok: true } });
+  }
+  if (url.origin === new URL(origin).origin) return route.continue();
+  if (route.request().resourceType() === 'stylesheet') return route.fulfill({ contentType: 'text/css', body: '' });
+  return route.fulfill({ json: {} });
+});
+await populatedPage.addInitScript(({ session }) => {
+  localStorage.setItem('skytrack.admin.theme', 'dark');
+  localStorage.setItem('skytrack.sidebarPinned', 'true');
+  sessionStorage.setItem('timetrack.admin.session', JSON.stringify(session));
+}, { session: sessionFor('admin') });
+await populatedPage.goto(origin);
+
+await check('Overview progress bars and Work Trends SVG Y-axis ticks remain visible in dark mode', async () => {
+  await populatedPage.getByRole('heading', { level: 1, name: 'Overview' }).waitFor();
+  const barColors = await populatedPage.evaluate(() => {
+    const presentBar = document.querySelector('.overview-green .overview-track > span');
+    const appsBar = document.querySelector('.overview-bars .overview-track > span');
+    return [
+      presentBar ? getComputedStyle(presentBar).backgroundColor : '',
+      appsBar ? getComputedStyle(appsBar).backgroundColor : '',
+    ];
+  });
+  assert.notEqual(barColors[0], 'rgba(0, 0, 0, 0)');
+  assert.notEqual(barColors[1], 'rgba(0, 0, 0, 0)');
+  await populatedPage.getByRole('tab', { name: 'Work trends' }).click();
+  await populatedPage.getByText('Attendance Trend').waitFor();
+  const tickFill = await populatedPage.evaluate(() => {
+    const text = document.querySelector('.trend-svg text');
+    return text ? getComputedStyle(text).fill : '';
+  });
+  assert.notEqual(tickFill, 'rgb(0, 0, 0)');
+});
+
+await check('Collapsed sidebar preserves main alignment, displays tooltips, and opens Reports popover', async () => {
+  await populatedPage.getByRole('button', { name: 'Collapse sidebar' }).click();
+  await populatedPage.waitForFunction(() => {
+    const el = document.querySelector('#workspace-sidebar');
+    return el && Math.round(el.getBoundingClientRect().width) === 68;
+  });
+  const sidebarWidth = await populatedPage.locator('#workspace-sidebar').evaluate(el => el.getBoundingClientRect().width);
+  assert.ok(sidebarWidth <= 72, 'Expected collapsed sidebar width <= 72, got ' + sidebarWidth);
+  await populatedPage.locator('#workspace-sidebar .nav-item[title="Employees"]').hover();
+  await populatedPage.getByRole('tooltip').getByText('Employees', { exact: true }).waitFor();
+  const widthAfterHover = await populatedPage.locator('#workspace-sidebar').evaluate(el => el.getBoundingClientRect().width);
+  assert.equal(Math.round(widthAfterHover), Math.round(sidebarWidth));
+  await populatedPage.locator('#workspace-sidebar .nav-item-parent[title="Reports"]').click();
+  const menu = populatedPage.getByRole('menu', { name: 'Reports' });
+  await menu.waitFor();
+  await menu.getByRole('menuitem', { name: 'Daily Attendance' }).click();
+  await populatedPage.getByRole('heading', { level: 1, name: 'Daily Attendance' }).waitFor();
+  await populatedPage.getByRole('navigation', { name: 'Breadcrumb' }).waitFor();
+  await populatedPage.getByRole('button', { name: 'Expand sidebar' }).click();
+});
+
+await check('Gallery Flagged By Me filter opens exact screenshot in dark-themed Lightbox', async () => {
+  await populatedPage.getByRole('button', { name: 'Gallery', exact: true }).click();
+  await populatedPage.locator('.gallery-user').filter({ hasText: 'Aarav Sharma' }).click();
+  await populatedPage.locator('.shot-card').first().waitFor();
+  await populatedPage.getByRole('tab', { name: 'Flagged By Me' }).click();
+  assert.equal(await populatedPage.locator('.shot-card').count(), 1);
+  // Ensure no nested buttons inside shot-thumb-btn
+  assert.equal(await populatedPage.locator('.shot-thumb-btn button').count(), 0);
+  await populatedPage.locator('.shot-thumb-btn').first().click();
+  const lightbox = populatedPage.locator('.lightbox');
+  await lightbox.waitFor();
+  await lightbox.getByText('Display 2').first().waitFor();
+  const [logsBg, metaBg] = await lightbox.evaluate(el => [
+    getComputedStyle(el.querySelector('.lightbox-logs')).backgroundColor,
+    getComputedStyle(el.querySelector('.lightbox-meta-bar')).backgroundColor,
+  ]);
+  assert.notEqual(logsBg, 'rgb(255, 255, 255)');
+  assert.notEqual(metaBg, 'rgb(255, 255, 255)');
+  await populatedPage.keyboard.press('Escape');
+});
+
+await check('Alerts deduplicates counts to match table rows and uses semantic badge styles', async () => {
+  await populatedPage.getByRole('button', { name: 'Alerts', exact: true }).click();
+  await populatedPage.getByText('SanDisk USB').waitFor();
+  assert.equal(await populatedPage.locator('tbody tr').count(), 2);
+  await populatedPage.getByRole('tab', { name: 'All (2)' }).waitFor();
+  assert.equal(await populatedPage.locator('.table-wrap .table-wrap').count(), 0);
+  const badgeClasses = await populatedPage.locator('tbody .badge').evaluateAll(els => els.map(e => e.className));
+  assert.ok(badgeClasses.some(c => c.includes('accent')) && badgeClasses.some(c => c.includes('warning')));
+});
+
+await check('Employee Detail Drawer reports active online devices accurately and Devices click stops propagation', async () => {
+  await populatedPage.getByRole('button', { name: 'Devices', exact: true }).click();
+  await populatedPage.getByRole('button', { name: 'Aarav Sharma', exact: true }).click();
+  const drawer = populatedPage.locator('.emp-drawer');
+  await drawer.waitFor();
+  await drawer.getByText('1 / 1').waitFor();
+  await populatedPage.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+  assert.equal(await populatedPage.locator('.devices-subrow').count(), 0);
+});
+
+await check('Breaks displays live active break timer and Leaves supports multi-day + Reject confirmation', async () => {
+  await populatedPage.getByRole('button', { name: 'Breaks', exact: true }).click();
+  await populatedPage.getByText('On Break', { exact: true }).waitFor();
+  await populatedPage.getByLabel('Active break timer').waitFor();
+  await populatedPage.getByRole('button', { name: 'Leaves', exact: true }).click();
+  await populatedPage.getByLabel('To Date').waitFor();
+  await populatedPage.getByRole('button', { name: 'Reject', exact: true }).click();
+  const confirm = populatedPage.getByRole('dialog', { name: 'Reject Leave Request' });
+  await confirm.waitFor();
+  await populatedPage.keyboard.press('Escape');
+  await confirm.waitFor({ state: 'hidden' });
+});
+
+await check('Communication module renders themed tables, accessible checkboxes, and Delete Group confirmation', async () => {
+  await populatedPage.getByRole('button', { name: 'Chat Overview', exact: true }).click();
+  await populatedPage.getByRole('checkbox', { name: 'Enable chat access for Synthetic Employee' }).waitFor();
+  await populatedPage.getByRole('button', { name: 'Groups', exact: true }).click();
+  await populatedPage.getByRole('button', { name: 'Delete', exact: true }).first().click();
+  const dialog = populatedPage.getByRole('dialog', { name: 'Delete Group' });
+  await dialog.waitFor();
+  await populatedPage.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+});
+
+await check('Settings sticky footer uses themed background and tracks unsaved changes', async () => {
+  await populatedPage.getByRole('button', { name: 'Settings', exact: true }).click();
+  const footerBg = await populatedPage.locator('.settings-footer-sticky').evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.notEqual(footerBg, 'rgba(0, 0, 0, 0)');
+  await populatedPage.locator('input[name="retention_days"]').fill('120');
+  await populatedPage.getByText('Unsaved changes').waitFor();
+});
+
+await check('Super Admin supports theme switching and accessible icon-only action buttons', async () => {
+  const sa = await setup('super_admin', 'dark', 1440, 900);
+  await sa.getByRole('button', { name: 'Toggle color theme' }).click();
+  assert.equal(await sa.locator('html').getAttribute('data-theme'), 'light');
+  await sa.getByRole('button', { name: /Edit Second QA Workspace/ }).waitFor();
+  await sa.close();
+});
+await populatedPage.close();
+
 await browser.close();
 await writeFile(resolve(output, 'results.json'), JSON.stringify({channel, origin, cases, errors:[...new Set(errors)], unexpected:[...unexpected]}, null, 2));
 console.log(channel, cases.length, 'cases,', cases.filter(item => item.status === 'fail').length, 'failed');

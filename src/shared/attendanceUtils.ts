@@ -48,34 +48,40 @@ export interface AttendanceCalculationResult {
   early_departure_minutes: number;
 }
 
-export function diffMinutes(startIso: string, endIso: string): number {
+export function diffSeconds(startIso: string, endIso: string): number {
   const start = Date.parse(startIso);
   const end = Date.parse(endIso);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
-  return Math.floor((end - start) / 60000);
+  return Math.floor((end - start) / 1000);
+}
+
+export function diffMinutes(startIso: string, endIso: string): number {
+  return Math.floor(diffSeconds(startIso, endIso) / 60);
 }
 
 export function calculateAttendanceMetrics(input: AttendanceCalculationInput): AttendanceCalculationResult {
   const expected_minutes = Math.max(0, input.scheduledDurationMinutes - input.scheduledUnpaidBreakMinutes);
 
-  let total_break_minutes = 0;
-  let paid_break_minutes = 0;
-  let unpaid_break_minutes = 0;
+  let total_break_seconds = 0;
+  let paid_break_seconds = 0;
+  let unpaid_break_seconds = 0;
 
   for (const b of input.breaks) {
     if (!b.end_at) continue;
-    const mins = diffMinutes(b.start_at, b.end_at);
-    total_break_minutes += mins;
-    if (b.is_paid) paid_break_minutes += mins;
-    else unpaid_break_minutes += mins;
+    const secs = diffSeconds(b.start_at, b.end_at);
+    total_break_seconds += secs;
+    if (b.is_paid) paid_break_seconds += secs;
+    else unpaid_break_seconds += secs;
   }
 
-  let gross_minutes = 0;
-  if (input.checkInAt && input.checkOutAt) {
-    gross_minutes = diffMinutes(input.checkInAt, input.checkOutAt);
-  }
+  const gross_seconds = input.checkInAt && input.checkOutAt ? diffSeconds(input.checkInAt, input.checkOutAt) : 0;
+  const net_seconds = Math.max(0, gross_seconds - unpaid_break_seconds);
 
-  const net_minutes = Math.max(0, gross_minutes - unpaid_break_minutes);
+  const total_break_minutes = Math.floor(total_break_seconds / 60);
+  const paid_break_minutes = Math.floor(paid_break_seconds / 60);
+  const unpaid_break_minutes = Math.floor(unpaid_break_seconds / 60);
+  const gross_minutes = Math.floor(gross_seconds / 60);
+  const net_minutes = Math.floor(net_seconds / 60);
 
   let is_late = false;
   let late_minutes = 0;
@@ -130,7 +136,6 @@ export function calculateLeaveDays(
   weeklyOffs: string[] = ['sun'],
   holidayDates: string[] = [],
 ): number {
-  if (isHalfDay) return 0.5;
   const start = new Date(`${fromDate}T00:00:00Z`);
   const end = new Date(`${toDate}T00:00:00Z`);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return 0;
@@ -138,6 +143,12 @@ export function calculateLeaveDays(
   const dayNames = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
   const holidaySet = new Set(holidayDates);
   const offSet = new Set(weeklyOffs.map(d => d.toLowerCase()));
+
+  if (isHalfDay) {
+    if (fromDate !== toDate) return 0;
+    const dayName = dayNames[start.getUTCDay()] ?? 'sun';
+    return offSet.has(dayName) || holidaySet.has(fromDate) ? 0 : 0.5;
+  }
 
   let count = 0;
   const cursor = new Date(start);

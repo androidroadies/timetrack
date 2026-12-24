@@ -3,6 +3,7 @@ import { Download, Printer, RotateCcw } from 'lucide-react';
 import { api, type User } from '../api';
 import { useTablePage } from '../../../src/shared/TableFrame';
 import { AlertBanner, Badge, EmptyState, LoadingState, Modal, Pagination, PanelHeader, SearchInput, SegmentedControl, StatCard } from '../components';
+import { formatMinutes, formatTime12h, getAttendanceStatusDisplay, getLocalDateString } from '../formatters';
 import { exportToCsv, exportToExcel, printReport } from './exportUtils';
 
 interface DailyRow {
@@ -82,30 +83,16 @@ const RECORD_STATUS: Partial<Record<string, keyof typeof MONTHLY_STATUS>> = {
 };
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
-function attendanceDate(timezone: string) {
-  const parts = new Intl.DateTimeFormat('en', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts();
-  return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value).join('-');
-}
-
-function fmtMins(m: number) {
-  const safe = Math.max(0, Math.round(m));
-  return `${Math.floor(safe / 60)}h ${String(safe % 60).padStart(2, '0')}m`;
-}
-
-function fmtTime(iso: string | null, timezone: string) {
-  if (!iso) return '—';
-  return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: timezone }).format(new Date(iso));
-}
-
 export function AttendanceReportsPage({ token, organizationId, timezone, initialView = 'daily', employees = [], onSelectEmployee }: Props) {
   const employeeById = useMemo(() => new Map(employees.map((e) => [e.user_id, e])), [employees]);
-  const today = attendanceDate(timezone);
+  const today = getLocalDateString(new Date(), timezone);
   const [view, setView] = useState<NonNullable<Props['initialView']>>(initialView);
   const [date, setDate] = useState(today);
   const [year, setYear] = useState(today.slice(0, 4));
   const [month, setMonth] = useState(today.slice(5, 7));
   const period = `${year}-${month}`;
   const [search, setSearch] = useState('');
+  const [monthlySearch, setMonthlySearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
 
   const [dailySummary, setDailySummary] = useState<DailySummary | null>(null);
@@ -138,8 +125,8 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
     async function load() {
       try {
         if (monthly) {
-          const [year, month] = dayOrPeriod.split('-').map(Number);
-          const result = await api<MonthlyData>('monthly_attendance_report', token, { organization_id: organizationId, year, month });
+          const [yNum, mNum] = dayOrPeriod.split('-').map(Number);
+          const result = await api<MonthlyData>('monthly_attendance_report', token, { organization_id: organizationId, year: yNum, month: mNum });
           if (active) setMonthlyData(result);
         } else {
           const result = await api<{ summary: DailySummary; rows: DailyRow[] }>('daily_attendance_report', token, { organization_id: organizationId, date: dayOrPeriod });
@@ -159,22 +146,36 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
   }, [monthly, dayOrPeriod, refresh, token, organizationId]);
 
   const filteredDaily = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return dailyRows.filter(r => {
       if (view === 'overtime' && r.overtime_minutes <= 0) return false;
-      if (search && !r.name.toLowerCase().includes(search.toLowerCase()) && !r.email.toLowerCase().includes(search.toLowerCase())) return false;
-      if (statusFilter && r.status !== statusFilter) return false;
+      if (q && !r.name.toLowerCase().includes(q) && !r.email.toLowerCase().includes(q) && !r.department.toLowerCase().includes(q)) return false;
+      if (statusFilter) {
+        if (statusFilter === 'on_break') return Boolean(r.on_break);
+        if (statusFilter === 'late') return Boolean(r.is_late);
+        if (r.status !== statusFilter) return false;
+      }
       return true;
     });
   }, [dailyRows, search, statusFilter, view]);
+
+  const filteredMonthlyEmployees = useMemo(() => {
+    const list = monthlyData?.employees ?? [];
+    const q = monthlySearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(emp => emp.name.toLowerCase().includes(q));
+  }, [monthlyData?.employees, monthlySearch]);
+
   const dailyPage = useTablePage(filteredDaily, search, statusFilter, view, date);
-  const monthlyPage = useTablePage(monthlyData?.employees ?? [], period);
+  const monthlyPage = useTablePage(filteredMonthlyEmployees, period, monthlySearch);
+
   const calendar = useMemo(() => {
     if (!monthlyData) return null;
     const days = Array.from({ length: monthlyData.daysInMonth }, (_, index) => {
       const number = index + 1;
-      const date = `${period}-${String(number).padStart(2, '0')}`;
-      const weeklyOff = monthlyData.weeklyOffs.includes(WEEKDAYS[new Date(date).getUTCDay()] ?? '');
-      return { number, date, weeklyOff };
+      const isoDate = `${period}-${String(number).padStart(2, '0')}`;
+      const weeklyOff = monthlyData.weeklyOffs.includes(WEEKDAYS[new Date(isoDate).getUTCDay()] ?? '');
+      return { number, date: isoDate, weeklyOff };
     });
     const records = new Map(monthlyData.records.map(record => [JSON.stringify([record.user_id, record.attendance_date]), record]));
     const holidays = new Set(monthlyData.holidays.map(holiday => holiday.holiday_date));
@@ -186,6 +187,21 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
     }
     return { days, records, holidays, leaves };
   }, [monthlyData, period]);
+
+  function getMonthlyCellCode(empId: string, day: { date: string; weeklyOff: boolean }): keyof typeof MONTHLY_STATUS {
+    if (!calendar) return '—';
+    const record = calendar.records.get(JSON.stringify([empId, day.date]));
+    const leave = calendar.leaves.get(empId)?.find(item => item.from_date <= day.date && item.to_date >= day.date);
+    if (record) {
+      return record.status === 'present' && record.check_in_at && !record.check_out_at && day.date < today
+        ? 'MC' : RECORD_STATUS[record.status] ?? '—';
+    }
+    if (calendar.holidays.has(day.date)) return 'H';
+    if (day.weeklyOff) return 'WO';
+    if (leave) return leave.is_half_day ? 'HD' : 'L';
+    if (day.date < today) return 'A';
+    return '—';
+  }
 
   async function submitOverride(e: FormEvent) {
     e.preventDefault();
@@ -223,17 +239,28 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
       r.name,
       r.department,
       r.shift_name,
-      fmtTime(r.check_in_at, timezone),
-      fmtTime(r.check_out_at, timezone),
-      fmtMins(r.gross_minutes),
-      fmtMins(r.total_break_minutes),
-      fmtMins(r.net_minutes),
-      r.is_late ? fmtMins(r.late_minutes) : '0m',
-      fmtMins(r.overtime_minutes),
+      formatTime12h(r.check_in_at, timezone),
+      formatTime12h(r.check_out_at, timezone),
+      formatMinutes(r.gross_minutes),
+      formatMinutes(r.total_break_minutes),
+      formatMinutes(r.net_minutes),
+      r.is_late ? formatMinutes(r.late_minutes) : '0h 00m',
+      formatMinutes(r.overtime_minutes),
       r.status,
     ]);
     if (type === 'csv') exportToCsv(`daily-attendance-${date}.csv`, headers, rows);
     else exportToExcel(`daily-attendance-${date}.xls`, `Daily Attendance Report (${date})`, headers, rows);
+  }
+
+  function handleMonthlyExport(type: 'csv' | 'excel') {
+    if (!calendar) return;
+    const headers = ['Employee', ...calendar.days.map(d => String(d.number))];
+    const rows = filteredMonthlyEmployees.map(emp => [
+      emp.name,
+      ...calendar.days.map(day => getMonthlyCellCode(emp.user_id, day)),
+    ]);
+    if (type === 'csv') exportToCsv(`monthly-attendance-${period}.csv`, headers, rows);
+    else exportToExcel(`monthly-attendance-${period}.xls`, `Monthly Attendance Report (${period})`, headers, rows);
   }
 
   return (
@@ -256,8 +283,8 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
         }
       />
 
-      {error && <AlertBanner tone="error">{error}</AlertBanner>}
-      {success && <AlertBanner tone="success">{success}</AlertBanner>}
+      {error && <AlertBanner tone="error" onDismiss={() => setError('')}>{error}</AlertBanner>}
+      {success && <AlertBanner tone="success" onDismiss={() => setSuccess('')}>{success}</AlertBanner>}
 
       {view !== 'monthly' && (
         <>
@@ -282,20 +309,23 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               <option value="">All Statuses</option>
               <option value="present">Present</option>
               <option value="absent">Absent</option>
-              <option value="leave">On Leave</option>
+              <option value="half_day">Half Day</option>
+              <option value="leave">Approved Leave</option>
+              <option value="on_break">On Break</option>
+              <option value="late">Late Arrival</option>
               <option value="missing_checkout">Missing Check-Out</option>
             </select>
             <button type="button" onClick={() => { setSearch(''); setStatusFilter(''); }} className="btn btn-secondary btn-sm">
               <RotateCcw size={13} /> Reset
             </button>
             <div className="ml-auto flex flex-wrap gap-2">
-              <button type="button" onClick={() => handleExport('csv')} className="btn btn-secondary btn-sm"><Download size={13} /> CSV</button>
-              <button type="button" onClick={() => handleExport('excel')} className="btn btn-secondary btn-sm"><Download size={13} /> Excel</button>
-              <button type="button" onClick={printReport} className="btn btn-secondary btn-sm"><Printer size={13} /> Print / PDF</button>
+              <button type="button" disabled={filteredDaily.length === 0} onClick={() => handleExport('csv')} className="btn btn-secondary btn-sm"><Download size={13} /> CSV</button>
+              <button type="button" disabled={filteredDaily.length === 0} onClick={() => handleExport('excel')} className="btn btn-secondary btn-sm"><Download size={13} /> Excel</button>
+              <button type="button" disabled={filteredDaily.length === 0} onClick={printReport} className="btn btn-secondary btn-sm"><Printer size={13} /> Print / PDF</button>
             </div>
           </div>
 
-          {dailySummary && (dailyPage.total === 0 ? <EmptyState title="No matching attendance records" /> : <>
+          {dailySummary && (dailyPage.total === 0 ? <EmptyState title="No matching attendance records" description="Try adjusting the selected date, search term, or status filter." /> : <>
           <div className="table-wrap">
             <table>
               <thead>
@@ -305,17 +335,24 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                   <th>Shift</th>
                   <th>Check-In</th>
                   <th>Check-Out</th>
-                  <th>Gross</th>
-                  <th>Break</th>
-                  <th>Net</th>
+                  <th className="num">Gross</th>
+                  <th className="num">Break</th>
+                  <th className="num">Net</th>
                   <th>Late / Early</th>
-                  <th>OT</th>
+                  <th className="num">OT</th>
                   <th>Status</th>
-                  <th>Actions</th>
+                  <th className="actions-col">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {dailyPage.items.map(r => (
+                {dailyPage.items.map(r => {
+                  const statusInfo = getAttendanceStatusDisplay(r.status, {
+                    onBreak: r.on_break,
+                    checkedIn: Boolean(r.check_in_at),
+                    checkedOut: Boolean(r.check_out_at),
+                    isToday: date === today,
+                  });
+                  return (
                   <tr key={r.user_id}>
                     <td className="font-medium">
                       {(() => {
@@ -329,25 +366,27 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                         );
                       })()}
                     </td>
-                    <td>{r.department}</td>
-                    <td>{r.shift_name}</td>
-                    <td>{fmtTime(r.check_in_at, timezone)}</td>
-                    <td>{fmtTime(r.check_out_at, timezone)}</td>
-                    <td>{fmtMins(r.gross_minutes)}</td>
-                    <td>{fmtMins(r.total_break_minutes)}</td>
-                    <td className="font-medium">{fmtMins(r.net_minutes)}</td>
+                    <td>{r.department || '—'}</td>
+                    <td>{r.shift_name || '—'}</td>
+                    <td className="tabular">{formatTime12h(r.check_in_at, timezone)}</td>
+                    <td className="tabular">{formatTime12h(r.check_out_at, timezone)}</td>
+                    <td className="num">{formatMinutes(r.gross_minutes)}</td>
+                    <td className="num">{formatMinutes(r.total_break_minutes)}</td>
+                    <td className="num font-medium">{formatMinutes(r.net_minutes)}</td>
                     <td>
-                      {r.is_late && <Badge tone="warning">LT {r.late_minutes}m</Badge>}
-                      {r.is_early_departure && <Badge tone="warning">ED {r.early_departure_minutes}m</Badge>}
-                      {!r.is_late && !r.is_early_departure && '—'}
+                      <div className="inline-flex items-center gap-[4px]">
+                        {r.is_late && <Badge tone="warning" title={`Late Arrival (${formatMinutes(r.late_minutes)})`}>Late {r.late_minutes}m</Badge>}
+                        {r.is_early_departure && <Badge tone="warning" title={`Early Departure (${formatMinutes(r.early_departure_minutes)})`}>Early {r.early_departure_minutes}m</Badge>}
+                        {!r.is_late && !r.is_early_departure && '—'}
+                      </div>
                     </td>
-                    <td>{fmtMins(r.overtime_minutes)}</td>
-                    <td className="capitalize">
-                      <Badge tone={r.status === 'present' ? 'positive' : r.status === 'absent' ? 'danger' : 'accent'}>
-                        {r.status.replace('_', ' ')}
+                    <td className="num">{formatMinutes(r.overtime_minutes)}</td>
+                    <td>
+                      <Badge tone={statusInfo.tone} dot>
+                        {statusInfo.label}
                       </Badge>
                     </td>
-                    <td>
+                    <td className="actions-col">
                       <button
                         type="button"
                         onClick={() => {
@@ -362,11 +401,12 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          <Pagination page={dailyPage.page} totalPages={dailyPage.pages} totalItems={dailyPage.total} onPageChange={dailyPage.goTo} />
+          <Pagination page={dailyPage.page} totalPages={dailyPage.pages} totalItems={dailyPage.total} itemLabel="employees" onPageChange={dailyPage.goTo} />
           </>)}
         </>
       )}
@@ -379,27 +419,47 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                 <option key={m} value={String(m).padStart(2, '0')}>{new Date(2000, m - 1, 1).toLocaleString('en-US', { month: 'long' })}</option>
               ))}
             </select>
-            <input aria-label="Attendance year" type="number" value={year} onChange={e => setYear(e.target.value)} className="input toolbar-select" />
-            <ul role="list" aria-label="Attendance status legend" className="m-0 flex list-none flex-wrap gap-2 p-0 text-xs">
-              {(Object.entries(MONTHLY_STATUS) as [keyof typeof MONTHLY_STATUS, string][]).map(([code, label]) => (
-                <li key={code} className="flex items-center gap-1.5">
-                  <span className={`inline-flex min-w-[26px] items-center justify-center rounded px-1.5 py-0.5 font-semibold ${MONTHLY_STATUS_CLASS[code]}`}>
-                    {code}
-                  </span>
-                  <span className="muted">{label}</span>
-                </li>
-              ))}
-            </ul>
+            <input
+              aria-label="Attendance year"
+              type="number"
+              min={2000}
+              max={2100}
+              value={year}
+              onChange={e => setYear(e.target.value)}
+              className="input toolbar-select"
+            />
+            <SearchInput
+              value={monthlySearch}
+              onChange={setMonthlySearch}
+              placeholder="Filter employees..."
+              ariaLabel="Filter monthly attendance employees"
+            />
+            <div className="ml-auto flex flex-wrap gap-2">
+              <button type="button" disabled={!calendar || filteredMonthlyEmployees.length === 0} onClick={() => handleMonthlyExport('csv')} className="btn btn-secondary btn-sm"><Download size={13} /> CSV</button>
+              <button type="button" disabled={!calendar || filteredMonthlyEmployees.length === 0} onClick={() => handleMonthlyExport('excel')} className="btn btn-secondary btn-sm"><Download size={13} /> Excel</button>
+              <button type="button" disabled={!calendar || filteredMonthlyEmployees.length === 0} onClick={printReport} className="btn btn-secondary btn-sm"><Printer size={13} /> Print / PDF</button>
+            </div>
           </div>
 
-          {calendar && (monthlyPage.total === 0 ? <EmptyState title="No employees in this report" /> : <>
-          <div tabIndex={0} role="region" aria-label="Monthly attendance calendar" className="table-wrap">
-            <table>
+          <ul role="list" aria-label="Attendance status legend" className="m-0 flex list-none flex-wrap gap-2 p-0 text-xs">
+            {(Object.entries(MONTHLY_STATUS) as [keyof typeof MONTHLY_STATUS, string][]).map(([code, label]) => (
+              <li key={code} className="flex items-center gap-1.5">
+                <span className={`inline-flex min-w-[26px] items-center justify-center rounded px-1.5 py-0.5 font-semibold ${MONTHLY_STATUS_CLASS[code]}`}>
+                  {code}
+                </span>
+                <span className="muted">{label}</span>
+              </li>
+            ))}
+          </ul>
+
+          {calendar && (monthlyPage.total === 0 ? <EmptyState title="No employees in this report" description={monthlySearch ? 'Try clearing your employee filter.' : undefined} /> : <>
+          <div tabIndex={0} role="region" aria-label="Monthly attendance calendar" className="table-wrap attendance-calendar-wrap">
+            <table className="attendance-calendar-table">
               <thead>
                 <tr>
-                  <th scope="col" className="sticky left-0 bg-[var(--bg-elevated)] p-2">Employee</th>
+                  <th scope="col" className="attendance-calendar-corner sticky top-0 left-0 bg-[var(--bg-elevated)] p-2">Employee</th>
                   {calendar.days.map(day => (
-                    <th scope="col" key={day.date} className="p-1.5 text-center">{day.number}</th>
+                    <th scope="col" key={day.date} className="sticky top-0 bg-[var(--bg-elevated)] p-1.5 text-center">{day.number}</th>
                   ))}
                 </tr>
               </thead>
@@ -410,18 +470,9 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
                       <span className="block w-24 sm:w-40">{emp.name}</span>
                     </th>
                     {calendar.days.map(day => {
-                      const record = calendar.records.get(JSON.stringify([emp.user_id, day.date]));
-                      const leave = calendar.leaves.get(emp.user_id)?.find(item => item.from_date <= day.date && item.to_date >= day.date);
-                      let code: keyof typeof MONTHLY_STATUS = '—';
-                      if (record) {
-                        code = record.status === 'present' && record.check_in_at && !record.check_out_at && day.date < today
-                          ? 'MC' : RECORD_STATUS[record.status] ?? '—';
-                      } else if (calendar.holidays.has(day.date)) code = 'H';
-                      else if (day.weeklyOff) code = 'WO';
-                      else if (leave) code = leave.is_half_day ? 'HD' : 'L';
-                      else if (day.date < today) code = 'A';
+                      const code = getMonthlyCellCode(emp.user_id, day);
                       return (
-                        <td key={day.date} aria-label={MONTHLY_STATUS[code]} title={MONTHLY_STATUS[code]} className="p-1 text-center">
+                        <td key={day.date} aria-label={MONTHLY_STATUS[code]} title={`${emp.name} · ${day.date}: ${MONTHLY_STATUS[code]}`} className="p-1 text-center">
                           <span className={`inline-flex min-w-[28px] items-center justify-center rounded px-1.5 py-0.5 text-xs font-semibold ${MONTHLY_STATUS_CLASS[code]}`}>
                             {code}
                           </span>
@@ -433,7 +484,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
               </tbody>
             </table>
           </div>
-          <Pagination page={monthlyPage.page} totalPages={monthlyPage.pages} totalItems={monthlyPage.total} onPageChange={monthlyPage.goTo} />
+          <Pagination page={monthlyPage.page} totalPages={monthlyPage.pages} totalItems={monthlyPage.total} itemLabel="employees" onPageChange={monthlyPage.goTo} />
           </>)}
         </div>
       )}
@@ -442,17 +493,17 @@ export function AttendanceReportsPage({ token, organizationId, timezone, initial
 
       <Modal open={Boolean(overrideRow)} onClose={() => { if (!saving) setOverrideRow(null); }} title={`Correct Attendance: ${overrideRow?.name || ''}`}>
         <form onSubmit={submitOverride} className="space-y-3 text-xs">
-          <div>
-            <label htmlFor="correction-status" className="mb-1 block font-medium">Status</label>
+          <div className="field">
+            <label htmlFor="correction-status" className="field-label">Status</label>
             <select id="correction-status" value={overrideStatus} onChange={e => setOverrideStatus(e.target.value)} disabled={saving} className="select">
               <option value="present">Present</option>
               <option value="half_day">Half Day</option>
               <option value="absent">Absent</option>
-              <option value="leave">Leave</option>
+              <option value="leave">Approved Leave</option>
             </select>
           </div>
-          <div>
-            <label htmlFor="correction-reason" className="mb-1 block font-medium">Mandatory Reason</label>
+          <div className="field">
+            <label htmlFor="correction-reason" className="field-label">Mandatory Reason <span className="required-mark" aria-hidden="true">*</span></label>
             <textarea
               id="correction-reason"
               value={overrideReason}

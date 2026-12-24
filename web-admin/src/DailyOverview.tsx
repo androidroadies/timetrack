@@ -1,7 +1,9 @@
-import { CheckCircle2, Clock, LogOut, Search, Users } from 'lucide-react';
+import { CheckCircle2, Clock, LogOut, Users } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import type { Activity as DailyActivity, DailyUsage, Segment, Settings, UsageEntry, User } from './api';
+import { EmptyState, SearchInput } from './components';
+import { formatTime12h, getLocalDateString, getZonedHourAndMinutes } from './formatters';
 import { employeeDailyActivity } from './reportUtils';
 import { WorkTrends } from './WorkTrends';
 
@@ -28,6 +30,7 @@ type Props = {
   duration: (seconds: number) => string;
   initials: (name: string) => string;
   openEmployee: (user: User, date: string) => void;
+  onMetricClick?: (metric: 'present' | 'late' | 'early' | 'ontime') => void;
 };
 
 const CATEGORY_COLORS = [
@@ -61,13 +64,6 @@ function parseTimeMinutes(hhmm?: string): number | null {
   return h * 60 + m;
 }
 
-function formatClock(iso?: string | null): string {
-  if (!iso) return '--';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '--';
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
 function UsageBars({ title, rows, duration, empty }: {
   title: string;
   rows: UsageEntry[];
@@ -82,8 +78,13 @@ function UsageBars({ title, rows, duration, empty }: {
         <ul className="overview-bars">
           {rows.map(row => (
             <li key={row.label}>
-              <div><span title={row.label}>{row.label}</span><strong>{duration(row.seconds)}</strong></div>
-              <span className="overview-track" aria-hidden="true"><span style={{ width: (row.seconds / max * 100) + '%' }} /></span>
+              <div>
+                <span className="truncate" title={row.label}>{row.label}</span>
+                <strong className="shrink-0 tabular">{duration(row.seconds)}</strong>
+              </div>
+              <span className="overview-track" aria-hidden="true">
+                <span style={{ width: `${Math.max(2, (row.seconds / max) * 100)}%` }} />
+              </span>
             </li>
           ))}
         </ul>
@@ -103,9 +104,11 @@ export function DailyOverview({
   duration,
   initials,
   openEmployee,
+  onMetricClick,
 }: Props) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: 'name', ascending: true });
+  const timeZone = settings?.timezone || 'Asia/Kolkata';
 
   const totalsByEmployee = useMemo(
     () => new Map(employeeDailyActivity(activities).map(row => [row.user_id, row])),
@@ -147,41 +150,41 @@ export function DailyOverview({
       total,
       punch_in: punch?.firstMs ?? null,
       punch_out: punch?.lastMs ?? null,
-      punch_in_str: formatClock(punch?.first),
-      punch_out_str: formatClock(punch?.last),
+      punch_in_iso: punch?.first ?? null,
+      punch_out_iso: punch?.last ?? null,
+      punch_in_str: punch?.first ? formatTime12h(punch.first, timeZone) : '—',
+      punch_out_str: punch?.last ? formatTime12h(punch.last, timeZone) : '—',
       working_seconds,
       online_seconds,
       monitored_seconds: total?.monitored_seconds ?? null,
       productive_seconds,
     };
-  }), [employees, punchByEmployee, totalsByEmployee]);
+  }), [employees, punchByEmployee, totalsByEmployee, timeZone]);
 
   const attendance = useMemo(() => {
-    const startMins = parseTimeMinutes(settings?.working_hours_start) ?? 10 * 60;
-    const endMins = parseTimeMinutes(settings?.working_hours_end) ?? 19 * 60;
+    const startMins = parseTimeMinutes(settings?.working_hours_start) ?? 10 * 60 + 30;
+    const endMins = parseTimeMinutes(settings?.working_hours_end) ?? 19 * 60 + 30;
     let present = 0;
     let late = 0;
     let earlyOut = 0;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateString(new Date(), timeZone);
     const isPastDate = date < todayStr;
 
     for (const row of rows) {
       if (!row.total && row.punch_in == null) continue;
       present++;
-      if (row.punch_in != null) {
-        const d = new Date(row.punch_in);
-        const mins = d.getHours() * 60 + d.getMinutes();
-        if (mins > startMins + 15) late++;
+      if (row.punch_in_iso) {
+        const hm = getZonedHourAndMinutes(row.punch_in_iso, timeZone);
+        if (hm && hm.hour * 60 + hm.minute > startMins + 15) late++;
       }
-      if (isPastDate && row.punch_out != null) {
-        const d = new Date(row.punch_out);
-        const mins = d.getHours() * 60 + d.getMinutes();
-        if (mins < endMins - 15) earlyOut++;
+      if (isPastDate && row.punch_out_iso) {
+        const hm = getZonedHourAndMinutes(row.punch_out_iso, timeZone);
+        if (hm && hm.hour * 60 + hm.minute < endMins - 15) earlyOut++;
       }
     }
     const onTime = Math.max(0, present - late);
     return { present, late, earlyOut, onTime };
-  }, [date, rows, settings]);
+  }, [date, rows, settings, timeZone]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -207,9 +210,21 @@ export function DailyOverview({
     }
     const entries = Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
     const total = Math.max(1, entries.reduce((s, [, sec]) => s + sec, 0));
+
+    // Largest-remainder rounding so displayed percentages sum cleanly to 100%
+    const rawPcts = entries.map(([, sec]) => (sec / total) * 100);
+    const floors = rawPcts.map((p) => Math.floor(p));
+    let remainder = 100 - floors.reduce((s, v) => s + v, 0);
+    const order = rawPcts
+      .map((p, i) => ({ i, frac: p - Math.floor(p) }))
+      .sort((a, b) => b.frac - a.frac);
+    for (let k = 0; k < remainder && k < order.length; k++) {
+      floors[order[k]!.i] = (floors[order[k]!.i] ?? 0) + 1;
+    }
+
     let acc = 0;
     return entries.map(([label, seconds], idx) => {
-      const pct = Math.round((seconds / total) * 100);
+      const pct = floors[idx] ?? 0;
       const start = acc;
       acc += (seconds / total) * 100;
       return {
@@ -245,10 +260,13 @@ export function DailyOverview({
       <section className="panel overview-breakdown">
         <div className="overview-breakdown-head">
           <div className="panel-title"><h2>Daily Breakdown</h2><p>{filtered.length} of {employees.length} employees</p></div>
-          <div className="input-with-icon">
-            <Search size={16} aria-hidden="true" />
-            <input className="input" type="search" aria-label="Search employees" placeholder="Search by name or email" value={query} onChange={event => setQuery(event.target.value)} />
-          </div>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            placeholder="Search by name or email"
+            ariaLabel="Search employees"
+            className="toolbar-grow"
+          />
         </div>
         {filtered.length ? (
           <TableFrame label="Daily Breakdown" pagination={page}>
@@ -277,16 +295,16 @@ export function DailyOverview({
                     </div></td>
                     <td className="num">{row.punch_in_str}</td>
                     <td className="num">{row.punch_out_str}</td>
-                    <td className="num">{row.working_seconds != null ? duration(row.working_seconds) : '--'}</td>
-                    <td className="num">{row.online_seconds != null ? duration(row.online_seconds) : '--'}</td>
-                    <td className="num">{row.monitored_seconds != null ? duration(row.monitored_seconds) : '--'}</td>
-                    <td className="num">{row.productive_seconds != null ? duration(row.productive_seconds) : '--'}</td>
+                    <td className="num">{row.working_seconds != null ? duration(row.working_seconds) : '—'}</td>
+                    <td className="num">{row.online_seconds != null ? duration(row.online_seconds) : '—'}</td>
+                    <td className="num">{row.monitored_seconds != null ? duration(row.monitored_seconds) : '—'}</td>
+                    <td className="num">{row.productive_seconds != null ? duration(row.productive_seconds) : '—'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </TableFrame>
-        ) : <div className="empty-state"><strong>{employees.length ? 'No matching employees' : 'No employees yet'}</strong></div>}
+        ) : <EmptyState title={employees.length ? 'No matching employees' : 'No employees yet'} />}
       </section>
     );
   }
@@ -312,7 +330,7 @@ export function DailyOverview({
 
   const donutGradient = categorySlices.length
     ? `conic-gradient(${categorySlices.map(s => `${s.color} ${s.start}% ${s.end}%`).join(', ')})`
-    : 'conic-gradient(var(--accent) 100%, #e2e8f0 0)';
+    : 'conic-gradient(var(--border) 100%, var(--border) 0)';
 
   const attendancePct = employees.length ? (attendance.present / employees.length) * 100 : 0;
   const latePct = attendance.present ? (attendance.late / attendance.present) * 100 : 0;
@@ -320,22 +338,48 @@ export function DailyOverview({
   const onTimePct = attendance.present ? (attendance.onTime / attendance.present) * 100 : 0;
   const usageEmpty = usage ? 'No usage recorded for this date.' : 'Usage data is unavailable.';
 
+  const metrics: Array<{
+    key: 'present' | 'late' | 'early' | 'ontime';
+    label: string;
+    value: string | number;
+    detail: string;
+    pct: number;
+    icon: typeof Users;
+    tone: 'green' | 'red' | 'amber' | 'blue';
+  }> = [
+    { key: 'present', label: 'Present', value: `${attendance.present} / ${employees.length}`, detail: `${attendancePct.toFixed(1)}% attendance`, pct: attendancePct, icon: Users, tone: 'green' },
+    { key: 'late', label: 'Late arrivals', value: attendance.late, detail: `${latePct.toFixed(1)}% of present`, pct: latePct, icon: Clock, tone: 'red' },
+    { key: 'early', label: 'Early out', value: attendance.earlyOut, detail: `${earlyOutPct.toFixed(1)}% of present`, pct: earlyOutPct, icon: LogOut, tone: 'amber' },
+    { key: 'ontime', label: 'On time', value: attendance.onTime, detail: `${onTimePct.toFixed(1)}% of present`, pct: onTimePct, icon: CheckCircle2, tone: 'blue' },
+  ];
+
   return (
     <>
       <section className="overview-metrics" aria-label="Selected day summary">
-        {[
-          { label: 'Present', value: `${attendance.present} / ${employees.length}`, detail: `${attendancePct.toFixed(1)}% attendance`, pct: attendancePct, icon: Users, tone: 'green' },
-          { label: 'Late arrivals', value: attendance.late, detail: `${latePct.toFixed(1)}% of present`, pct: latePct, icon: Clock, tone: 'red' },
-          { label: 'Early out', value: attendance.earlyOut, detail: `${earlyOutPct.toFixed(1)}% of present`, pct: earlyOutPct, icon: LogOut, tone: 'amber' },
-          { label: 'On time', value: attendance.onTime, detail: `${onTimePct.toFixed(1)}% of present`, pct: onTimePct, icon: CheckCircle2, tone: 'blue' },
-        ].map(({ label, value, detail, pct, icon: Icon, tone }) => (
-          <article className={`stat-card overview-metric overview-${tone}`} key={label}>
-            <div className="stat-top"><span className="stat-label">{label}</span><span className="stat-icon"><Icon size={17} aria-hidden="true" /></span></div>
-            <strong className="stat-value">{value}</strong>
-            <span className="stat-sub">{detail}</span>
-            <span className="overview-track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
-          </article>
-        ))}
+        {metrics.map(({ key, label, value, detail, pct, icon: Icon, tone }) => {
+          const content = (
+            <>
+              <div className="stat-top"><span className="stat-label">{label}</span><span className="stat-icon"><Icon size={17} aria-hidden="true" /></span></div>
+              <strong className="stat-value">{value}</strong>
+              <span className="stat-sub">{detail}</span>
+              <span className="overview-track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+            </>
+          );
+          return onMetricClick ? (
+            <button
+              type="button"
+              className={`stat-card overview-metric overview-metric-btn overview-${tone}`}
+              key={label}
+              onClick={() => onMetricClick(key)}
+            >
+              {content}
+            </button>
+          ) : (
+            <article className={`stat-card overview-metric overview-${tone}`} key={label}>
+              {content}
+            </article>
+          );
+        })}
       </section>
       <div className="overview-charts">
         <section className="panel overview-chart">
@@ -344,8 +388,8 @@ export function DailyOverview({
             <ul className="overview-bars">
               {timeRows.map(({ label, seconds, color }) => (
                 <li key={label}>
-                  <div><span>{label}</span><strong>{duration(seconds)}</strong></div>
-                  <span className="overview-track" aria-hidden="true"><span style={{ width: (seconds / maxTime * 100) + '%', background: color }} /></span>
+                  <div><span>{label}</span><strong className="tabular">{duration(seconds)}</strong></div>
+                  <span className="overview-track" aria-hidden="true"><span style={{ width: `${(seconds / maxTime) * 100}%`, background: color }} /></span>
                 </li>
               ))}
             </ul>
@@ -360,10 +404,10 @@ export function DailyOverview({
               </div>
               <ul className="overview-legend overview-legend-scroll">
                 {categorySlices.map(slice => (
-                  <li key={slice.label}>
+                  <li key={slice.label} title={`${slice.label}: ${duration(slice.seconds)} (${slice.pct}%)`}>
                     <i aria-hidden="true" style={{ background: slice.color }} />
                     <span>{slice.label}</span>
-                    <strong>{slice.pct}%</strong>
+                    <strong className="tabular">{slice.pct}%</strong>
                   </li>
                 ))}
               </ul>

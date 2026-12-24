@@ -2,11 +2,15 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { Activity as ActivityIcon, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Inbox, Info, Monitor, X } from 'lucide-react';
 import type { Activity, ApplicationLog, Device, GalleryResponse, User } from './api';
 import { AdminLiveScreen } from './AdminLiveScreen';
+import { Badge } from './components';
+import { formatDurationSeconds, formatTime12h, getInitials, getZonedHourAndMinutes } from './formatters';
 import { ZoomableScreenshot } from './ZoomableScreenshot';
 
 type Props = {
   user: User;
   date: string;
+  timezone?: string;
+  onlineWindow?: number;
   devices: Device[];
   activities: Activity[];
   loadGallery: (userId: string, date: string) => Promise<GalleryResponse>;
@@ -14,19 +18,13 @@ type Props = {
   onClose: () => void;
 };
 
-function formatDurationHMS(totalSeconds: number): string {
-  const s = Math.max(0, Math.round(totalSeconds));
-  const hrs = Math.floor(s / 3600);
-  const mins = Math.floor((s % 3600) / 60);
-  const secs = s % 60;
-  if (hrs > 0) {
-    return `${hrs}h:${String(mins).padStart(2, '0')}m`;
+function websiteHost(url: string | null): string | undefined {
+  if (!url || !/^https?:\/\//i.test(url)) return undefined;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return undefined;
   }
-  return `${String(mins).padStart(2, '0')}m:${String(secs).padStart(2, '0')}s`;
-}
-
-function websiteHost(url: string | null) {
-  return url && /^https?:\/\//i.test(url) ? URL.parse(url)?.hostname : undefined;
 }
 
 type UsageDetail = { label: string; context: string; seconds: number };
@@ -94,7 +92,7 @@ function UsageTable({ usage, emptyState }: { usage: ReturnType<typeof summarizeU
                     </button>
                   </td>
                   <td>{item.type}</td>
-                  <td>{formatDurationHMS(item.seconds)}</td>
+                  <td>{formatDurationSeconds(item.seconds, true)}</td>
                 </tr>
                 {details.map(([detailKey, { label, context, seconds }]) => (
                   <tr key={detailKey} className="emp-usage-detail">
@@ -102,7 +100,7 @@ function UsageTable({ usage, emptyState }: { usage: ReturnType<typeof summarizeU
                       <span>{label}</span>
                       {context && <span className="emp-usage-detail-context">{context}</span>}
                     </td>
-                    <td>{formatDurationHMS(seconds)}</td>
+                    <td>{formatDurationSeconds(seconds, true)}</td>
                   </tr>
                 ))}
               </Fragment>
@@ -112,13 +110,6 @@ function UsageTable({ usage, emptyState }: { usage: ReturnType<typeof summarizeU
       </tbody>
     </table>
   );
-}
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return (parts[0] ?? '').slice(0, 2).toUpperCase();
-  return ((parts[0]?.[0] ?? '') + (parts[parts.length - 1]?.[0] ?? '')).toUpperCase();
 }
 
 function DonutChart({
@@ -172,7 +163,7 @@ function DonutChart({
 
   return (
     <div className="emp-donut-wrap">
-      <svg width="148" height="148" viewBox="0 0 148 148" className="emp-donut-svg">
+      <svg width="148" height="148" viewBox="0 0 148 148" className="emp-donut-svg" aria-hidden="true">
         <circle
           cx="74"
           cy="74"
@@ -194,6 +185,8 @@ function DonutChart({
 export function EmployeeDetailDrawer({
   user,
   date,
+  timezone = 'Asia/Kolkata',
+  onlineWindow = 180_000,
   devices,
   activities,
   loadGallery,
@@ -313,7 +306,7 @@ export function EmployeeDetailDrawer({
     };
   }, [userActivities, userDevices, date]);
 
-  // Build 24 hourly blocks for the Hourly Break Down bar (using both segments and screenshots)
+  // Build 24 hourly blocks in the organization's configured timezone
   const hourlyBlocks = useMemo(() => {
     const blocks: {
       hour: number;
@@ -322,15 +315,14 @@ export function EmployeeDetailDrawer({
       firstShotIdx: number;
     }[] = [];
     for (let h = 0; h < 24; h++) {
-      const hourStart = new Date(`${date}T${String(h).padStart(2, '0')}:00:00`).getTime();
-      const hourEnd = hourStart + 3600_000;
       const matchingSegs = userSegments.filter((s) => {
-        const st = new Date(s.start_at).getTime();
-        const en = s.end_at ? new Date(s.end_at).getTime() : Date.now();
-        return st < hourEnd && en > hourStart;
+        const startHM = getZonedHourAndMinutes(s.start_at, timezone);
+        const endHM = s.end_at ? getZonedHourAndMinutes(s.end_at, timezone) : getZonedHourAndMinutes(new Date().toISOString(), timezone);
+        if (!startHM || !endHM) return false;
+        return startHM.hour <= h && endHM.hour >= h;
       });
-      const firstShotIdx = shots.findIndex((s) => new Date(s.captured_at).getHours() === h);
-      const shotCount = shots.filter((s) => new Date(s.captured_at).getHours() === h).length;
+      const firstShotIdx = shots.findIndex((s) => getZonedHourAndMinutes(s.captured_at, timezone)?.hour === h);
+      const shotCount = shots.filter((s) => getZonedHourAndMinutes(s.captured_at, timezone)?.hour === h).length;
 
       if (matchingSegs.length === 0 && shotCount === 0) {
         blocks.push({ hour: h, level: 'none', shotCount: 0, firstShotIdx: -1 });
@@ -349,18 +341,23 @@ export function EmployeeDetailDrawer({
       }
     }
     return blocks;
-  }, [date, userSegments, shots, stats.activityPct]);
+  }, [timezone, userSegments, shots, stats.activityPct]);
 
   const screenshotUsage = useMemo(() => summarizeUsage(shotUsage, true), [shotUsage]);
   const topUsage = useMemo(() => summarizeUsage(gallery?.applicationLogs ?? []), [gallery]);
 
   const deviceNameById = new Map(userDevices.map((d) => [d.device_id, d.device_name]));
-  const onlineCount = userDevices.filter((d) => d.status === 'online').length;
+  const onlineCount = userDevices.filter((d) => {
+    const seenMs = Date.parse(d.last_seen);
+    return Number.isFinite(seenMs) && Date.now() - seenMs < onlineWindow;
+  }).length;
 
   return (
     <div className="emp-drawer-backdrop" onClick={onClose}>
       <aside
         className="emp-drawer"
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         aria-label={`Employee details for ${user.name}`}
       >
@@ -368,7 +365,7 @@ export function EmployeeDetailDrawer({
         <div className="emp-drawer-topbar">
           <div className="emp-drawer-time">
             <span className="emp-drawer-time-icon">
-              <Clock size={14} />
+              <Clock size={14} aria-hidden="true" />
             </span>
             <span>{date} · Daily Activity</span>
           </div>
@@ -386,29 +383,31 @@ export function EmployeeDetailDrawer({
         {/* Employee header */}
         <div className="emp-drawer-header">
           <div className="emp-drawer-profile">
-            <div className="emp-drawer-avatar">{getInitials(user.name)}</div>
-            <div>
+            <div className="emp-drawer-avatar" aria-hidden="true">{getInitials(user.name)}</div>
+            <div className="min-w-0">
               <div className="emp-drawer-name-row">
-                <h3>{user.name}</h3>
-                <span className="emp-drawer-badge">{user.role}</span>
-                <span className={`emp-drawer-status emp-drawer-status-${user.status}`}>
-                  {user.status}
-                </span>
+                <h3 className="wrap-anywhere">{user.name}</h3>
+                <Badge tone={user.role === 'admin' ? 'accent' : 'neutral'}>
+                  {user.role === 'admin' ? 'Admin' : 'Employee'}
+                </Badge>
+                <Badge tone={user.status === 'active' ? 'positive' : 'danger'} dot>
+                  {user.status === 'active' ? 'Active' : 'Suspended'}
+                </Badge>
               </div>
-              <p className="emp-drawer-email">{user.email}</p>
+              <p className="emp-drawer-email wrap-anywhere">{user.email}</p>
             </div>
           </div>
 
           <div className="emp-drawer-kpis">
             <div className="emp-drawer-kpi">
-              <ActivityIcon size={16} className="emp-kpi-icon-green" />
+              <ActivityIcon size={16} className="emp-kpi-icon-green" aria-hidden="true" />
               <span>Input</span>
-              <strong>{stats.inputPct.toFixed(1)}%</strong>
+              <strong className="tabular">{stats.inputPct.toFixed(1)}%</strong>
             </div>
             <div className="emp-drawer-kpi">
-              <Monitor size={16} className="emp-kpi-icon-blue" />
+              <Monitor size={16} className="emp-kpi-icon-blue" aria-hidden="true" />
               <span>Activity</span>
-              <strong>{stats.activityPct.toFixed(2)}%</strong>
+              <strong className="tabular">{stats.activityPct.toFixed(2)}%</strong>
             </div>
           </div>
         </div>
@@ -418,12 +417,12 @@ export function EmployeeDetailDrawer({
           {user.role === 'employee' && user.status === 'active' && (
             <AdminLiveScreen employeeId={userId} devices={userDevices} call={liveScreenCall} />
           )}
-          {/* Minute / Hourly Break Down */}
+          {/* Hourly Break Down */}
           <section className="emp-card">
             <div className="emp-card-head">
               <h4>Hourly Break Down</h4>
-              <span className="emp-info-icon" title="24-hour activity breakdown for selected date">
-                <Info size={15} />
+              <span className="emp-info-icon" title={`24-hour activity breakdown for ${date} (${timezone})`}>
+                <Info size={15} aria-hidden="true" />
               </span>
             </div>
 
@@ -435,7 +434,7 @@ export function EmployeeDetailDrawer({
                   className={`emp-bar-block emp-bar-${b.level}`}
                   title={`${String(b.hour).padStart(2, '0')}:00 (${b.shotCount} screenshots)`}
                   disabled={b.firstShotIdx < 0}
-                  aria-label={String(b.hour).padStart(2, "0") + ":00, " + b.shotCount + " screenshots"}
+                  aria-label={`${String(b.hour).padStart(2, '0')}:00, ${b.shotCount} screenshots`}
                   onClick={() => setShotIndex(b.firstShotIdx)}
                 />
               ))}
@@ -464,12 +463,12 @@ export function EmployeeDetailDrawer({
               <div className="emp-card-head">
                 <h4>Overall Daily Activity</h4>
                 <span className="emp-info-icon" title="Active, idle, and break time">
-                  <Info size={15} />
+                  <Info size={15} aria-hidden="true" />
                 </span>
               </div>
               <div className="emp-donut-row">
                 <DonutChart
-                  totalLabel={formatDurationHMS(stats.totalTracked)}
+                  totalLabel={formatDurationSeconds(stats.totalTracked)}
                   segments={[
                     { value: stats.active, color: '#635bff' },
                     { value: stats.idle, color: '#c4b5fd' },
@@ -480,21 +479,21 @@ export function EmployeeDetailDrawer({
                   <div>
                     <i style={{ background: '#635bff' }} />
                     <div>
-                      <strong>{formatDurationHMS(stats.active)}</strong>
+                      <strong className="tabular">{formatDurationSeconds(stats.active)}</strong>
                       <span>Active time</span>
                     </div>
                   </div>
                   <div>
                     <i style={{ background: '#c4b5fd' }} />
                     <div>
-                      <strong>{formatDurationHMS(stats.idle)}</strong>
+                      <strong className="tabular">{formatDurationSeconds(stats.idle)}</strong>
                       <span>Idle time</span>
                     </div>
                   </div>
                   <div>
                     <i style={{ background: '#f59e0b' }} />
                     <div>
-                      <strong>{formatDurationHMS(stats.breakSec)}</strong>
+                      <strong className="tabular">{formatDurationSeconds(stats.breakSec)}</strong>
                       <span>Break time</span>
                     </div>
                   </div>
@@ -506,12 +505,12 @@ export function EmployeeDetailDrawer({
               <div className="emp-card-head">
                 <h4>Devices &amp; Input</h4>
                 <span className="emp-info-icon" title="Active input, captures, and device status">
-                  <Info size={15} />
+                  <Info size={15} aria-hidden="true" />
                 </span>
               </div>
               <div className="emp-donut-row">
                 <DonutChart
-                  totalLabel={formatDurationHMS(stats.monitored)}
+                  totalLabel={formatDurationSeconds(stats.monitored)}
                   segments={[
                     { value: stats.activeInput, color: '#10b981' },
                     { value: Math.max(0, stats.monitored - stats.activeInput), color: '#94a3b8' },
@@ -521,21 +520,21 @@ export function EmployeeDetailDrawer({
                   <div>
                     <i style={{ background: '#10b981' }} />
                     <div>
-                      <strong>{formatDurationHMS(stats.activeInput)}</strong>
+                      <strong className="tabular">{formatDurationSeconds(stats.activeInput)}</strong>
                       <span>Active input</span>
                     </div>
                   </div>
                   <div>
                     <i style={{ background: '#94a3b8' }} />
                     <div>
-                      <strong>{stats.screenshots}</strong>
+                      <strong className="tabular">{stats.screenshots}</strong>
                       <span>Screenshots</span>
                     </div>
                   </div>
                   <div>
                     <i style={{ background: '#3b82f6' }} />
                     <div>
-                      <strong>{onlineCount} / {userDevices.length}</strong>
+                      <strong className="tabular">{onlineCount} / {userDevices.length}</strong>
                       <span>Devices online</span>
                     </div>
                   </div>
@@ -549,7 +548,7 @@ export function EmployeeDetailDrawer({
             <div className="emp-card-head emp-table-head">
               <h4>Top apps and websites</h4>
               <span className="emp-info-icon" title="Most used applications and websites for selected date">
-                <Info size={15} />
+                <Info size={15} aria-hidden="true" />
               </span>
             </div>
             <UsageTable key={gallery ? 'loaded' : 'pending'} usage={topUsage.slice(0, 15)} emptyState={
@@ -557,7 +556,7 @@ export function EmployeeDetailDrawer({
                 {loadFailed ? (
                   <>
                     <span>Could not load activity for this day.</span>
-                    <button type="button" className="btn btn-secondary" onClick={() => setRetryCount((count) => count + 1)}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRetryCount((count) => count + 1)}>
                       Retry
                     </button>
                   </>
@@ -583,7 +582,7 @@ export function EmployeeDetailDrawer({
                   <tr>
                     <td colSpan={3}>
                       <div className="emp-empty-state">
-                        <Inbox size={32} />
+                        <Inbox size={32} aria-hidden="true" />
                         <span>{loadFailed ? 'Activity unavailable' : gallery ? 'No data' : 'Loading activity…'}</span>
                       </div>
                     </td>
@@ -593,13 +592,10 @@ export function EmployeeDetailDrawer({
                     <tr key={seg.id}>
                       <td>{seg.reason || seg.type}</td>
                       <td>{deviceNameById.get(seg.device_id) || seg.device_id}</td>
-                      <td>
-                        {new Date(seg.start_at).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                      <td className="tabular">
+                        {formatTime12h(seg.start_at, timezone)}
                         {seg.duration_seconds != null
-                          ? ` (${formatDurationHMS(seg.duration_seconds)})`
+                          ? ` (${formatDurationSeconds(seg.duration_seconds)})`
                           : ''}
                       </td>
                     </tr>
@@ -620,16 +616,12 @@ export function EmployeeDetailDrawer({
             setShotIndex(null);
           }}
         >
-          <div className="emp-shot-modal" role="dialog" aria-label="Screenshot details" onClick={(e) => e.stopPropagation()}>
+          <div className="emp-shot-modal" role="dialog" aria-modal="true" aria-label="Screenshot details" onClick={(e) => e.stopPropagation()}>
             <div className="emp-shot-modal-head">
               <div className="emp-shot-modal-title">
                 <strong>{user.name}</strong>
                 <span>
-                  {date}{' '}
-                  {new Date(selectedShot.captured_at).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+                  {date} {formatTime12h(selectedShot.captured_at, timezone)}
                 </span>
               </div>
               <div className="emp-shot-actions">
@@ -707,11 +699,11 @@ export function EmployeeDetailDrawer({
                   <div className="emp-shot-metrics">
                     <div>
                       <span>Monitored</span>
-                      <strong>{formatDurationHMS(stats.monitored)}</strong>
+                      <strong>{formatDurationSeconds(stats.monitored)}</strong>
                     </div>
                     <div>
                       <span>Active Input</span>
-                      <strong>{formatDurationHMS(stats.activeInput)}</strong>
+                      <strong>{formatDurationSeconds(stats.activeInput)}</strong>
                     </div>
                     <div>
                       <span>Device</span>
@@ -730,7 +722,6 @@ export function EmployeeDetailDrawer({
                   <p className="emp-shot-usage-empty">No app or website usage recorded for this screenshot.</p>
                 )}
               </section>
-
             </div>
           </div>
         </div>

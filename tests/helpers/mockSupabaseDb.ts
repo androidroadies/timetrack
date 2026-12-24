@@ -1,0 +1,674 @@
+import crypto from 'node:crypto';
+
+export type Row = Record<string, unknown>;
+
+interface UniqueSpec {
+  cols: string[];
+  where?: (row: Row) => boolean;
+}
+
+const TABLE_UNIQUES: Record<string, UniqueSpec[]> = {
+  organizations: [{ cols: ['id'] }, { cols: ['slug'] }],
+  workspace_settings: [{ cols: ['organization_id'] }],
+  organization_attendance_settings: [{ cols: ['organization_id'] }],
+  approved_users: [{ cols: ['user_id'] }, { cols: ['email'] }],
+  user_sessions: [{ cols: ['token_hash'] }],
+  attendance_records: [
+    { cols: ['organization_id', 'user_id', 'attendance_date'] },
+    { cols: ['organization_id', 'user_id', 'idempotency_key'], where: (r) => r.idempotency_key != null },
+  ],
+  break_sessions: [
+    { cols: ['organization_id', 'user_id'], where: (r) => r.end_at == null },
+  ],
+  break_types: [{ cols: ['organization_id', 'code'] }],
+  leave_types: [{ cols: ['organization_id', 'code'] }],
+  leave_balances: [{ cols: ['organization_id', 'user_id', 'leave_type_id', 'year'] }],
+  organization_holidays: [{ cols: ['organization_id', 'holiday_date'] }],
+  live_screen_sessions: [
+    { cols: ['organization_id', 'employee_id', 'device_id'], where: (r) => r.status === 'pending' || r.status === 'approved' },
+  ],
+  daily_activities: [{ cols: ['user_id', 'device_id', 'local_date'] }],
+  device_status: [{ cols: ['user_id', 'device_id'] }],
+  time_segments: [{ cols: ['id'] }],
+  screenshots: [{ cols: ['id'] }, { cols: ['storage_path'] }],
+  employee_audit_logs: [{ cols: ['id'] }],
+  usb_events: [{ cols: ['id'] }],
+  application_logs: [{ cols: ['id'] }],
+  chat_org_settings: [{ cols: ['organization_id'] }],
+  chat_user_presence: [{ cols: ['employee_email'] }],
+  chat_employee_permissions: [{ cols: ['employee_email'] }],
+  chat_conversations: [
+    { cols: ['organization_id', 'direct_pair_key'], where: (r) => r.type === 'direct' && r.direct_pair_key != null },
+  ],
+  chat_conversation_members: [{ cols: ['conversation_id', 'employee_email'] }],
+  chat_messages: [{ cols: ['conversation_id', 'sender_email', 'client_message_id'] }],
+};
+
+const DEFAULT_PK: Record<string, string[]> = {
+  organizations: ['id'],
+  workspace_settings: ['organization_id'],
+  organization_attendance_settings: ['organization_id'],
+  approved_users: ['user_id'],
+  user_sessions: ['token_hash'],
+  daily_activities: ['user_id', 'device_id', 'local_date'],
+  device_status: ['user_id', 'device_id'],
+  chat_org_settings: ['organization_id'],
+  chat_user_presence: ['employee_email'],
+  chat_employee_permissions: ['employee_email'],
+  internal_cron_config: ['key'],
+  admin_login_limits: ['key_hash'],
+};
+
+function matchesOrClause(row: Row, expr: string): boolean {
+  // Split top-level commas (outside parentheses)
+  const parts: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of expr) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    if (ch === ',' && depth === 0) {
+      parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+
+  return parts.some((part) => {
+    if (part.startsWith('and(') && part.endsWith(')')) {
+      const inner = part.slice(4, -1).split(',').map((s) => s.trim());
+      return inner.every((cond) => evalSingleCond(row, cond));
+    }
+    return evalSingleCond(row, part);
+  });
+}
+
+function evalSingleCond(row: Row, cond: string): boolean {
+  const m = /^([^.]+)\.([a-z]+)\.(.*)$/.exec(cond);
+  if (!m) return true;
+  const [, col, op, val] = m;
+  const rv = row[col];
+  if (op === 'is' && val === 'null') return rv === null || rv === undefined;
+  if (op === 'eq') return String(rv ?? '') === val;
+  if (op === 'neq') return String(rv ?? '') !== val;
+  if (op === 'gte') return rv != null && String(rv) >= val;
+  if (op === 'lte') return rv != null && String(rv) <= val;
+  if (op === 'gt') return rv != null && String(rv) > val;
+  if (op === 'lt') return rv != null && String(rv) < val;
+  return true;
+}
+
+export function createMockFullSupabase() {
+  const tables: Record<string, Row[]> = {
+    organizations: [],
+    workspace_settings: [],
+    organization_attendance_settings: [],
+    approved_users: [],
+    user_sessions: [],
+    admin_login_limits: [],
+    internal_cron_config: [{ key: 'retention_cleanup', secret_value: 'test-cron-secret-0123456789abcdef' }],
+    work_shifts: [],
+    employee_shift_assignments: [],
+    organization_holidays: [],
+    attendance_records: [],
+    attendance_audit_logs: [],
+    attendance_sessions: [],
+    break_types: [],
+    break_sessions: [],
+    leave_types: [],
+    leave_balances: [],
+    leave_requests: [],
+    device_status: [],
+    daily_activities: [],
+    time_segments: [],
+    screenshots: [],
+    employee_audit_logs: [],
+    admin_audit_logs: [],
+    retention_cleanup_logs: [],
+    usb_events: [],
+    application_logs: [],
+    live_screen_sessions: [],
+    chat_conversations: [],
+    chat_conversation_members: [],
+    chat_messages: [],
+    chat_message_attachments: [],
+    chat_message_reactions: [],
+    chat_message_receipts: [],
+    chat_user_presence: [],
+    chat_org_settings: [],
+    chat_employee_permissions: [],
+    chat_reported_messages: [],
+    chat_audit_events: [],
+  };
+
+  const storageFiles = new Map<string, { bucket: string; path: string; bytes: Uint8Array; contentType: string }>();
+  const queryCounts: Record<string, number> = {};
+
+  function ensureTable(name: string): Row[] {
+    if (!tables[name]) tables[name] = [];
+    return tables[name];
+  }
+
+  function checkUniqueViolation(table: string, candidate: Row, skipIndex = -1): boolean {
+    const specs = TABLE_UNIQUES[table] ?? [];
+    const list = ensureTable(table);
+    for (const spec of specs) {
+      if (spec.where && !spec.where(candidate)) continue;
+      for (let i = 0; i < list.length; i++) {
+        if (i === skipIndex) continue;
+        const row = list[i];
+        if (spec.where && !spec.where(row)) continue;
+        const allSame = spec.cols.every((c) => {
+          const a = row[c];
+          const b = candidate[c];
+          if (c === 'email' || c === 'slug') return String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+          return a === b;
+        });
+        if (allSame) return true;
+      }
+    }
+    return false;
+  }
+
+  function projectColumns(row: Row, selectExpr: string): Row {
+    const trimmed = selectExpr.trim();
+    if (!trimmed || trimmed === '*' || trimmed.startsWith('*,') || trimmed.includes('*, ')) {
+      return { ...row };
+    }
+    // Parse top-level comma-separated field names (ignoring nested join expressions with parens)
+    const cols: string[] = [];
+    let depth = 0;
+    let cur = '';
+    for (const ch of trimmed) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) {
+        if (cur.trim()) cols.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) cols.push(cur.trim());
+    if (cols.includes('*')) return { ...row };
+    const projected: Row = {};
+    for (const col of cols) {
+      if (col.includes(':') || col.includes('(')) continue;
+      if (Object.prototype.hasOwnProperty.call(row, col)) {
+        projected[col] = row[col];
+      }
+    }
+    return projected;
+  }
+
+  function hydrateSelect(table: string, row: Row, selectExpr: string): Row {
+    const copy: Row = projectColumns(row, selectExpr);
+    if (table === 'user_sessions' && selectExpr.includes('user:approved_users')) {
+      const user = ensureTable('approved_users').find((u) => u.user_id === row.user_id) ?? null;
+      if (user) {
+        const org = user.organization_id
+          ? ensureTable('organizations').find((o) => o.id === user.organization_id) ?? null
+          : null;
+        copy.user = { ...user, org: org ? { status: org.status } : null };
+      } else {
+        copy.user = null;
+      }
+    }
+    if (table === 'live_screen_sessions' && selectExpr.includes('admin:user_sessions')) {
+      const sess = ensureTable('user_sessions').find((s) => s.token_hash === row.admin_session) ?? null;
+      copy.admin = sess ? { user_id: sess.user_id, revoked_at: sess.revoked_at ?? null } : null;
+    }
+    if (table === 'employee_shift_assignments') {
+      if (selectExpr.includes('shift:work_shifts')) {
+        copy.shift = ensureTable('work_shifts').find((s) => s.id === row.shift_id) ?? null;
+      }
+      if (selectExpr.includes('user:approved_users')) {
+        const u = ensureTable('approved_users').find((x) => x.user_id === row.user_id) ?? null;
+        copy.user = u ? { user_id: u.user_id, name: u.name, email: u.email, department: u.department ?? null } : null;
+      }
+    }
+    if ((table === 'leave_balances' || table === 'leave_requests' || table === 'break_sessions') && selectExpr.includes('user:approved_users')) {
+      const u = ensureTable('approved_users').find((x) => x.user_id === row.user_id) ?? null;
+      copy.user = u ? { name: u.name, email: u.email, department: u.department ?? null } : null;
+    }
+    if (table === 'leave_balances' && selectExpr.includes('leave_type:leave_types')) {
+      copy.leave_type = ensureTable('leave_types').find((l) => l.id === row.leave_type_id) ?? null;
+    }
+    if (table === 'daily_activities' && selectExpr.includes('employee:approved_users')) {
+      const u = ensureTable('approved_users').find((x) => x.user_id === row.user_id) ?? null;
+      copy.employee = u ? { name: u.name, email: u.email } : null;
+    }
+    return copy;
+  }
+
+  function cascadeDeleteOrg(orgId: string) {
+    const orgScoped = [
+      'workspace_settings', 'organization_attendance_settings', 'approved_users', 'user_sessions',
+      'work_shifts', 'employee_shift_assignments', 'organization_holidays', 'attendance_records',
+      'attendance_audit_logs', 'attendance_sessions', 'break_types', 'break_sessions', 'leave_types',
+      'leave_balances', 'leave_requests', 'device_status', 'daily_activities', 'time_segments',
+      'screenshots', 'employee_audit_logs', 'usb_events', 'application_logs', 'live_screen_sessions',
+      'chat_conversations', 'chat_conversation_members', 'chat_messages', 'chat_message_attachments',
+      'chat_message_reactions', 'chat_message_receipts', 'chat_user_presence', 'chat_org_settings',
+      'chat_employee_permissions', 'chat_reported_messages', 'chat_audit_events',
+    ];
+    for (const t of orgScoped) {
+      tables[t] = ensureTable(t).filter((r) => r.organization_id !== orgId);
+    }
+    for (const log of ensureTable('admin_audit_logs')) {
+      if (log.organization_id === orgId) log.organization_id = null;
+    }
+  }
+
+  function makeQuery(table: string) {
+    let mode: 'select' | 'insert' | 'update' | 'upsert' | 'delete' = 'select';
+    let payload: unknown = null;
+    let onConflict: string | undefined;
+    let ignoreDuplicates = false;
+    let selectExpr = '*';
+    let selectOpts: { count?: string; head?: boolean } = {};
+    const filters: Array<(r: Row) => boolean> = [];
+    const orders: Array<{ col: string; asc: boolean }> = [];
+    let limitN: number | null = null;
+    let rangeBounds: [number, number] | null = null;
+    let expectSingle = false;
+    let expectMaybeSingle = false;
+
+    const api: Record<string, unknown> = {
+      select(cols = '*', opts?: { count?: string; head?: boolean }) {
+        selectExpr = cols;
+        if (opts) selectOpts = opts;
+        return api;
+      },
+      insert(data: Row | Row[]) {
+        mode = 'insert';
+        payload = data;
+        return api;
+      },
+      update(data: Row) {
+        mode = 'update';
+        payload = data;
+        return api;
+      },
+      upsert(data: Row | Row[], opts?: { onConflict?: string; ignoreDuplicates?: boolean }) {
+        mode = 'upsert';
+        payload = data;
+        onConflict = opts?.onConflict;
+        ignoreDuplicates = Boolean(opts?.ignoreDuplicates);
+        return api;
+      },
+      delete() {
+        mode = 'delete';
+        return api;
+      },
+      eq(col: string, val: unknown) {
+        filters.push((r) => {
+          if (table === 'approved_users' && col === 'email') {
+            return String(r[col] ?? '').toLowerCase() === String(val ?? '').toLowerCase();
+          }
+          return r[col] === val;
+        });
+        return api;
+      },
+      neq(col: string, val: unknown) {
+        filters.push((r) => r[col] !== val);
+        return api;
+      },
+      in(col: string, vals: unknown[]) {
+        filters.push((r) => vals.includes(r[col]));
+        return api;
+      },
+      is(col: string, val: unknown) {
+        filters.push((r) => (r[col] ?? null) === val);
+        return api;
+      },
+      not(col: string, op: string, val: unknown) {
+        if (op === 'is' && val === null) {
+          filters.push((r) => r[col] !== null && r[col] !== undefined);
+        } else {
+          filters.push((r) => r[col] !== val);
+        }
+        return api;
+      },
+      gt(col: string, val: string) {
+        filters.push((r) => r[col] != null && String(r[col]) > val);
+        return api;
+      },
+      gte(col: string, val: string) {
+        filters.push((r) => r[col] != null && String(r[col]) >= val);
+        return api;
+      },
+      lt(col: string, val: string) {
+        filters.push((r) => r[col] != null && String(r[col]) < val);
+        return api;
+      },
+      lte(col: string, val: string) {
+        filters.push((r) => r[col] != null && String(r[col]) <= val);
+        return api;
+      },
+      or(expr: string) {
+        filters.push((r) => matchesOrClause(r, expr));
+        return api;
+      },
+      match(obj: Record<string, unknown>) {
+        for (const [k, v] of Object.entries(obj)) {
+          filters.push((r) => r[k] === v);
+        }
+        return api;
+      },
+      order(col: string, opts?: { ascending?: boolean }) {
+        orders.push({ col, asc: opts?.ascending !== false });
+        return api;
+      },
+      limit(n: number) {
+        limitN = n;
+        return api;
+      },
+      range(from: number, to: number) {
+        rangeBounds = [from, to];
+        return api;
+      },
+      single() {
+        expectSingle = true;
+        return api;
+      },
+      maybeSingle() {
+        expectMaybeSingle = true;
+        return api;
+      },
+      overrideTypes() {
+        return api;
+      },
+      then(resolve: (val: unknown) => void, reject?: (err: unknown) => void) {
+        try {
+          queryCounts[table] = (queryCounts[table] ?? 0) + 1;
+          const list = ensureTable(table);
+          let resultRows: Row[] = [];
+          const now = new Date().toISOString();
+
+          if (mode === 'select') {
+            resultRows = list
+              .filter((r) => filters.every((fn) => fn(r)))
+              .map((r) => hydrateSelect(table, r, selectExpr));
+          } else if (mode === 'insert') {
+            const items = Array.isArray(payload) ? payload : [payload as Row];
+            for (const item of items) {
+              const row: Row = {
+                id: item.id ?? crypto.randomUUID(),
+                created_at: item.created_at ?? now,
+                updated_at: item.updated_at ?? now,
+                ...(table === 'screenshots' ? { is_flagged: item.is_flagged ?? false } : {}),
+                ...(table === 'work_shifts' ? { is_active: item.is_active ?? true } : {}),
+                ...(table === 'break_types' ? { is_active: item.is_active ?? true } : {}),
+                ...(table === 'leave_types' ? { is_active: item.is_active ?? true } : {}),
+                ...(table === 'live_screen_sessions' ? {
+                  status: item.status ?? 'pending',
+                  expires_at: item.expires_at ?? new Date(Date.now() + 120000).toISOString(),
+                } : {}),
+                ...(table === 'chat_conversation_members' ? { joined_at: item.joined_at ?? now, removed_at: item.removed_at ?? null } : {}),
+                ...item,
+              };
+              if (checkUniqueViolation(table, row)) {
+                resolve({ data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } });
+                return;
+              }
+              list.push(row);
+              resultRows.push(hydrateSelect(table, row, selectExpr));
+            }
+          } else if (mode === 'upsert') {
+            const items = Array.isArray(payload) ? payload : [payload as Row];
+            const conflictCols = onConflict
+              ? onConflict.split(',').map((s) => s.trim())
+              : (DEFAULT_PK[table] ?? ['id']);
+            for (const item of items) {
+              const existingIdx = list.findIndex((r) => conflictCols.every((c) => r[c] === item[c]));
+              if (existingIdx >= 0) {
+                if (!ignoreDuplicates) {
+                  list[existingIdx] = { ...list[existingIdx], ...item };
+                }
+                resultRows.push(hydrateSelect(table, list[existingIdx], selectExpr));
+              } else {
+                const row: Row = {
+                  id: item.id ?? crypto.randomUUID(),
+                  created_at: item.created_at ?? now,
+                  updated_at: item.updated_at ?? now,
+                  ...(table === 'screenshots' ? { is_flagged: item.is_flagged ?? false } : {}),
+                  ...(table === 'workspace_settings' ? {
+                    timezone: 'Asia/Kolkata',
+                    screenshot_interval_seconds: 300,
+                    screenshot_quality: 75,
+                    screenshot_max_width: 1920,
+                    sync_interval_seconds: 60,
+                    retention_days: 7,
+                    idle_timeout_seconds: 60,
+                    working_hours_start: '09:00',
+                    working_hours_end: '18:00',
+                    working_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+                    enforce_working_hours: false,
+                    blocked_urls: [],
+                  } : {}),
+                  ...(table === 'organization_attendance_settings' ? {
+                    timezone: 'Asia/Kolkata',
+                    weekly_offs: ['sun'],
+                    late_grace_minutes: 15,
+                    early_departure_grace_minutes: 15,
+                    overtime_enabled: true,
+                    overtime_min_minutes: 30,
+                    half_day_threshold_minutes: 240,
+                    auto_mark_missing_checkout_hours: 16,
+                  } : {}),
+                  ...item,
+                };
+                if (checkUniqueViolation(table, row)) {
+                  resolve({ data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } });
+                  return;
+                }
+                list.push(row);
+                resultRows.push(hydrateSelect(table, row, selectExpr));
+              }
+            }
+          } else if (mode === 'update') {
+            if (table === 'admin_audit_logs' || table === 'attendance_audit_logs' || table === 'chat_audit_events') {
+              resolve({ data: null, error: { message: 'Audit log records are immutable and cannot be modified' } });
+              return;
+            }
+            const patch = payload as Row;
+            for (let i = 0; i < list.length; i++) {
+              if (filters.every((fn) => fn(list[i]))) {
+                const candidate = { ...list[i], ...patch };
+                if (checkUniqueViolation(table, candidate, i)) {
+                  resolve({ data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } });
+                  return;
+                }
+                list[i] = candidate;
+                resultRows.push(hydrateSelect(table, list[i], selectExpr));
+              }
+            }
+          } else if (mode === 'delete') {
+            const kept: Row[] = [];
+            for (const r of list) {
+              if (filters.every((fn) => fn(r))) {
+                resultRows.push({ ...r });
+                if (table === 'organizations') cascadeDeleteOrg(String(r.id));
+              } else {
+                kept.push(r);
+              }
+            }
+            tables[table] = kept;
+          }
+
+          if (orders.length > 0) {
+            resultRows.sort((a, b) => {
+              for (const o of orders) {
+                const va = a[o.col];
+                const vb = b[o.col];
+                if (va === vb) continue;
+                if (va == null) return o.asc ? 1 : -1;
+                if (vb == null) return o.asc ? -1 : 1;
+                const cmp = typeof va === 'number' && typeof vb === 'number'
+                  ? va - vb
+                  : typeof va === 'boolean' && typeof vb === 'boolean'
+                    ? Number(va) - Number(vb)
+                    : String(va).localeCompare(String(vb));
+                if (cmp !== 0) return o.asc ? cmp : -cmp;
+              }
+              return 0;
+            });
+          }
+
+          const totalCount = resultRows.length;
+          if (rangeBounds) {
+            resultRows = resultRows.slice(rangeBounds[0], rangeBounds[1] + 1);
+          } else if (limitN !== null) {
+            resultRows = resultRows.slice(0, limitN);
+          }
+
+          if (selectOpts.head) {
+            resolve({ data: null, count: totalCount, error: null });
+          } else if (expectSingle) {
+            if (!resultRows[0]) resolve({ data: null, error: { message: 'Row not found' } });
+            else resolve({ data: resultRows[0], error: null });
+          } else if (expectMaybeSingle) {
+            resolve({ data: resultRows[0] ?? null, error: null });
+          } else {
+            resolve({ data: resultRows, count: totalCount, error: null });
+          }
+        } catch (err) {
+          if (reject) reject(err);
+          else throw err;
+        }
+      },
+    };
+    return api;
+  }
+
+  function consumeRateLimit(key: string, maxAttempts: number, windowMinutes: number): boolean {
+    const list = ensureTable('admin_login_limits');
+    const now = Date.now();
+    const winMs = windowMinutes * 60_000;
+    const existing = list.find((r) => r.key_hash === key);
+    if (!existing) {
+      list.push({ key_hash: key, window_started_at: new Date(now).toISOString(), attempts: 1 });
+      return 1 <= maxAttempts;
+    }
+    const startedMs = Date.parse(String(existing.window_started_at));
+    if (now - startedMs >= winMs) {
+      existing.window_started_at = new Date(now).toISOString();
+      existing.attempts = 1;
+    } else {
+      existing.attempts = Number(existing.attempts ?? 0) + 1;
+    }
+    return Number(existing.attempts) <= maxAttempts;
+  }
+
+  const db = {
+    from: (table: string) => makeQuery(table),
+    rpc: async (name: string, args: Record<string, unknown> = {}) => {
+      if (name === 'consume_admin_login_attempt') {
+        return { data: consumeRateLimit(String(args.p_key), 10, 15), error: null };
+      }
+      if (name === 'consume_rate_limit') {
+        return {
+          data: consumeRateLimit(
+            String(args.p_key),
+            Number(args.p_max_attempts ?? 10),
+            Number(args.p_window_minutes ?? 15),
+          ),
+          error: null,
+        };
+      }
+      if (name === 'cleanup_organization_history') {
+        const orgId = String(args.p_organization_id);
+        const cutoff = String(args.p_cutoff);
+        const cutoffDate = cutoff.slice(0, 10);
+        let deleted = 0;
+        const del = (t: string, pred: (r: Row) => boolean) => {
+          const prev = ensureTable(t).length;
+          tables[t] = ensureTable(t).filter((r) => !(r.organization_id === orgId && pred(r)));
+          deleted += prev - tables[t].length;
+        };
+        del('employee_audit_logs', (r) => String(r.timestamp ?? '') < cutoff);
+        del('time_segments', (r) => String(r.end_at ?? r.start_at ?? '') < cutoff);
+        del('daily_activities', (r) => String(r.local_date ?? '') < cutoffDate);
+        del('attendance_sessions', (r) => r.status === 'checked_out' && String(r.checked_out_at ?? '') < cutoff);
+        del('usb_events', (r) => String(r.timestamp ?? '') < cutoff);
+        del('application_logs', (r) => String(r.local_date ?? '') < cutoffDate);
+        return { data: deleted, error: null };
+      }
+      if (name === 'super_dashboard_snapshot') {
+        const orgs = ensureTable('organizations').map((org) => {
+          const users = ensureTable('approved_users').filter((u) => u.organization_id === org.id);
+          const employees = users.filter((u) => u.role === 'employee');
+          const admins = users.filter((u) => u.role === 'admin' && u.status === 'active')
+            .map((a) => ({ user_id: a.user_id, name: a.name, email: a.email }));
+          const shots = ensureTable('screenshots').filter((s) => s.organization_id === org.id && s.status === 'uploaded');
+          return {
+            ...org,
+            admins,
+            total_employees: employees.length,
+            active_employees: employees.filter((e) => e.status === 'active').length,
+            active_tracking_users: ensureTable('device_status').filter((d) => d.organization_id === org.id && d.status === 'monitoring').length,
+            screenshots_count: shots.length,
+            storage_bytes: shots.reduce((s, r) => s + Number(r.size_bytes ?? 0), 0),
+          };
+        });
+        return {
+          data: {
+            organizations: orgs,
+            summary: {
+              total_organizations: orgs.length,
+              active_organizations: orgs.filter((o) => o.status === 'active').length,
+              inactive_organizations: orgs.filter((o) => o.status === 'inactive').length,
+              total_employees: orgs.reduce((s, o) => s + o.total_employees, 0),
+              active_tracking_users: orgs.reduce((s, o) => s + o.active_tracking_users, 0),
+              total_storage_bytes: orgs.reduce((s, o) => s + o.storage_bytes, 0),
+            },
+          },
+          error: null,
+        };
+      }
+      if (name === 'admin_daily_usage') {
+        const orgId = String(args.p_organization_id);
+        const date = String(args.p_date);
+        const logs = ensureTable('application_logs').filter(
+          (l) => l.organization_id === orgId && l.local_date === date && Number(l.duration_seconds ?? 0) > 0,
+        );
+        const totalSeconds = logs.reduce((s, l) => s + Number(l.duration_seconds ?? 0), 0);
+        return { data: { totalSeconds, websiteSeconds: 0, apps: [], sites: [] }, error: null };
+      }
+      return { data: null, error: { message: `Unknown RPC: ${name}` } };
+    },
+    storage: {
+      from: (bucket: string) => ({
+        upload: async (filePath: string, bytes: Uint8Array, opts?: { contentType?: string }) => {
+          storageFiles.set(`${bucket}:${filePath}`, {
+            bucket,
+            path: filePath,
+            bytes,
+            contentType: opts?.contentType ?? 'application/octet-stream',
+          });
+          return { data: { path: filePath }, error: null };
+        },
+        remove: async (paths: string[]) => {
+          for (const p of paths) storageFiles.delete(`${bucket}:${p}`);
+          return { data: paths.map((p) => ({ name: p })), error: null };
+        },
+        createSignedUrl: async (filePath: string, ttl: number) => ({
+          data: { signedUrl: `https://signed.local/${bucket}/${encodeURIComponent(filePath)}?ttl=${ttl}` },
+          error: null,
+        }),
+        createSignedUrls: async (paths: string[], ttl: number) => ({
+          data: paths.map((p) => ({
+            path: p,
+            signedUrl: `https://signed.local/${bucket}/${encodeURIComponent(p)}?ttl=${ttl}`,
+          })),
+          error: null,
+        }),
+      }),
+    },
+  };
+
+  return { db, tables, storageFiles, queryCounts };
+}

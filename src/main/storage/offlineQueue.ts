@@ -68,26 +68,30 @@ export class OfflineQueueService {
       return null;
     }
 
-    const encrypted = await this.crypto.encryptBuffer(params.jpegBuffer);
-    const blobFile = `${params.item.id}.bin`;
-    const blobPath = path.join(this.blobsDir, blobFile);
-    await atomicWriteFile(blobPath, encrypted);
-
-    const queueEntry: OfflineQueueItem = {
-      ...params.item,
-      blob_file: blobFile,
-      attempts: 0,
-      next_retry_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
-    };
-
+    let inserted: OfflineQueueItem | null = null;
     await this.runSerialized(async () => {
+      if (this.hasUploadedOrQueued(params.item.id)) {
+        return;
+      }
+      const encrypted = await this.crypto.encryptBuffer(params.jpegBuffer);
+      const blobFile = `${params.item.id}.bin`;
+      const blobPath = path.join(this.blobsDir, blobFile);
+      await atomicWriteFile(blobPath, encrypted);
+
+      const queueEntry: OfflineQueueItem = {
+        ...params.item,
+        blob_file: blobFile,
+        attempts: 0,
+        next_retry_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      };
       this.items.push(queueEntry);
       await this.enforceRetentionAndQuotaInternal(params.maxStorageMb, params.retentionDays);
       await this.persistManifestInternal();
+      inserted = queueEntry;
     });
 
-    return queueEntry;
+    return inserted;
   }
 
   async enforceRetentionAndQuota(maxStorageMb: number, retentionDays: number): Promise<void> {
@@ -99,22 +103,59 @@ export class OfflineQueueService {
 
   /** Flush to a non-Drive transport using the same encrypted queue and retry ledger. */
   async flushTo(upload: (item: OfflineQueueItem, jpeg: Buffer) => Promise<void>): Promise<void> {
-    for (const item of [...this.items]) {
-      if (Date.parse(item.next_retry_at) > Date.now()) continue;
-      if (this.uploadedIds.has(item.id)) {
-        await this.removeItemAndBlob(item.id, item.blob_file);
-        continue;
-      }
-      try {
-        const encrypted = await fs.promises.readFile(path.join(this.blobsDir, item.blob_file));
-        const jpeg = await this.crypto.decryptBuffer(encrypted);
-        await upload(item, jpeg);
-        await this.markUploadedAndDeleteBlob(item.id, item.blob_file);
-      } catch (err) {
-        await this.markFailedAttempt(item.id, err instanceof Error ? err.message : 'Upload failed');
-        throw err;
-      }
+    if (this.flushPromise) {
+      await this.flushPromise;
+      return;
     }
+    let firstError: unknown;
+    const run = (async () => {
+      let uploaded = 0;
+      let failed = 0;
+      for (const item of [...this.items]) {
+        if (Date.parse(item.next_retry_at) > Date.now()) continue;
+        if (this.uploadedIds.has(item.id)) {
+          await this.removeItemAndBlob(item.id, item.blob_file);
+          continue;
+        }
+        let encrypted: Buffer;
+        try {
+          encrypted = await fs.promises.readFile(path.join(this.blobsDir, item.blob_file));
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            await this.removeItemAndBlob(item.id, item.blob_file);
+            continue;
+          }
+          failed += 1;
+          firstError ??= err;
+          await this.markFailedAttempt(item.id, err instanceof Error ? err.message : 'Blob read failed');
+          continue;
+        }
+        let jpeg: Buffer;
+        try {
+          jpeg = await this.crypto.decryptBuffer(encrypted);
+        } catch (err) {
+          failed += 1;
+          await this.markFailedAttempt(item.id, err instanceof Error ? err.message : 'Decrypt failed');
+          continue;
+        }
+        try {
+          await upload(item, jpeg);
+          await this.markUploadedAndDeleteBlob(item.id, item.blob_file);
+          uploaded += 1;
+        } catch (err) {
+          failed += 1;
+          await this.markFailedAttempt(item.id, err instanceof Error ? err.message : 'Upload failed');
+          firstError = err;
+          break;
+        }
+      }
+      return { uploaded, failed };
+    })();
+    this.flushPromise = run.finally(() => {
+      this.flushPromise = null;
+    });
+    await this.flushPromise;
+    if (firstError) throw firstError;
   }
 
   private async enforceRetentionAndQuotaInternal(

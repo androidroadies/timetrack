@@ -1,6 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FolderOpen, MessageSquare, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
 import type { ChatOrgSettings } from '../../../src/shared/chat';
+import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
 import { api } from '../api';
+import {
+  AlertBanner,
+  Badge,
+  ConfirmDialog,
+  EmptyState,
+  LoadingState,
+  PanelHeader,
+  SearchInput,
+  StatCard,
+} from '../components';
+import { formatBytes, formatTimestamp } from '../formatters';
 
 export type CommunicationSection = 'overview' | 'groups' | 'files' | 'settings';
 
@@ -68,29 +81,50 @@ type AdminChatOverview = {
   }>;
 };
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+function presenceTone(presence: string) {
+  const normalized = presence.toLowerCase();
+  if (normalized === 'online') return 'positive' as const;
+  if (normalized === 'away') return 'warning' as const;
+  return 'neutral' as const;
+}
+
+function reportTone(status: string) {
+  const normalized = status.toLowerCase();
+  if (normalized === 'open') return 'warning' as const;
+  if (normalized === 'action_taken') return 'danger' as const;
+  if (normalized === 'reviewed') return 'positive' as const;
+  return 'neutral' as const;
 }
 
 export function AdminCommunicationPage({
   section,
   token,
   organizationId,
+  timezone = 'Asia/Kolkata',
 }: {
   section: CommunicationSection;
   token: string;
   organizationId?: string | null;
+  timezone?: string;
 }) {
   const [data, setData] = useState<AdminChatOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
+  const [search, setSearch] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const [draftSettings, setDraftSettings] = useState<ChatOrgSettings | null>(null);
   const [allowedTypesText, setAllowedTypesText] = useState('');
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<AdminChatOverview['groups'][number] | null>(null);
+  const [confirmRemoveReport, setConfirmRemoveReport] = useState<AdminChatOverview['reports'][number] | null>(null);
+
+  useEffect(() => {
+    setSearch('');
+    setSavedNotice('');
+    setError('');
+  }, [section]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -114,8 +148,63 @@ export function AdminCommunicationPage({
     void load();
   }, [load]);
 
+  const filteredEmployees = useMemo(() => {
+    const list = data?.employees ?? [];
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (emp) => emp.name.toLowerCase().includes(q) || emp.email.toLowerCase().includes(q),
+    );
+  }, [data?.employees, search]);
+
+  const filteredGroups = useMemo(() => {
+    const list = data?.groups ?? [];
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (g) =>
+        (g.name ?? '').toLowerCase().includes(q) ||
+        (g.description ?? '').toLowerCase().includes(q) ||
+        (g.created_by ?? '').toLowerCase().includes(q),
+    );
+  }, [data?.groups, search]);
+
+  const filteredFiles = useMemo(() => {
+    const list = data?.sharedFiles ?? [];
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (f) =>
+        f.file_name.toLowerCase().includes(q) ||
+        f.file_ext.toLowerCase().includes(q) ||
+        f.uploader_name.toLowerCase().includes(q) ||
+        f.uploader_email.toLowerCase().includes(q),
+    );
+  }, [data?.sharedFiles, search]);
+
+  const employeePage = useTablePage(filteredEmployees, section, search);
+  const groupPage = useTablePage(filteredGroups, section, search);
+  const filePage = useTablePage(filteredFiles, section, search);
+  const reportPage = useTablePage(data?.reports ?? [], section);
+  const auditPage = useTablePage(data?.auditEvents ?? [], section);
+
+  const settingsDirty = useMemo(() => {
+    if (!data?.settings || !draftSettings) return false;
+    const currentAllowed = (data.settings.allowed_file_types ?? []).join(', ');
+    return (
+      draftSettings.chat_enabled !== data.settings.chat_enabled ||
+      draftSettings.allow_group_creation !== data.settings.allow_group_creation ||
+      draftSettings.allow_file_sharing !== data.settings.allow_file_sharing ||
+      draftSettings.allow_after_hours !== data.settings.allow_after_hours ||
+      draftSettings.max_file_size_bytes !== data.settings.max_file_size_bytes ||
+      draftSettings.message_retention_days !== data.settings.message_retention_days ||
+      draftSettings.notification_policy !== data.settings.notification_policy ||
+      allowedTypesText !== currentAllowed
+    );
+  }, [data?.settings, draftSettings, allowedTypesText]);
+
   async function saveSettings() {
-    if (!draftSettings) return;
+    if (!draftSettings || saving) return;
     setSaving(true);
     setError('');
     setSavedNotice('');
@@ -142,6 +231,8 @@ export function AdminCommunicationPage({
     email: string,
     patch: { chat_enabled?: boolean; can_create_groups?: boolean; can_share_files?: boolean },
   ) {
+    if (busyId) return;
+    setBusyId(email);
     setError('');
     try {
       await api('admin_chat', token, {
@@ -153,11 +244,16 @@ export function AdminCommunicationPage({
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update employee permissions');
+    } finally {
+      setBusyId(null);
     }
   }
 
   async function manageGroup(groupId: string, groupAction: 'archive' | 'unarchive' | 'delete') {
+    if (busyId) return;
+    setBusyId(groupId);
     setError('');
+    setSavedNotice('');
     try {
       await api('admin_chat', token, {
         operation: 'manage_group',
@@ -165,14 +261,27 @@ export function AdminCommunicationPage({
         groupId,
         groupAction,
       });
+      setConfirmDeleteGroup(null);
+      setSavedNotice(
+        groupAction === 'delete'
+          ? 'Group deleted.'
+          : groupAction === 'archive'
+            ? 'Group archived.'
+            : 'Group unarchived.',
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update group');
+    } finally {
+      setBusyId(null);
     }
   }
 
   async function reviewReport(reportId: string, status: 'reviewed' | 'dismissed' | 'action_taken', deleteMessage = false) {
+    if (busyId) return;
+    setBusyId(reportId);
     setError('');
+    setSavedNotice('');
     try {
       await api('admin_chat', token, {
         operation: 'review_report',
@@ -181,9 +290,13 @@ export function AdminCommunicationPage({
         status,
         deleteMessage,
       });
+      setConfirmRemoveReport(null);
+      setSavedNotice(deleteMessage ? 'Reported message removed.' : 'Report status updated.');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update report');
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -197,340 +310,457 @@ export function AdminCommunicationPage({
           : 'Chat Settings';
 
   return (
-    <section className="panel" style={{ display: 'grid', gap: '16px' }}>
-      <div className="panel-title">
-        <h2>Communication — {title}</h2>
-        <p>
-          Organisation-isolated messaging & file sharing controls. Private employee direct messages are never exposed
-          to administrators; all policy and moderation actions are logged.
-        </p>
-      </div>
+    <div className="space-y-4">
+      <PanelHeader
+        title={`Communication — ${title}`}
+        subtitle="Organisation-isolated messaging and file sharing controls. Private employee direct messages are never exposed to administrators; all policy and moderation actions are logged."
+      />
 
       {error && (
-        <div className="alert error" role="alert">
+        <AlertBanner tone="error" onDismiss={() => setError('')}>
           {error}
-        </div>
+        </AlertBanner>
       )}
-      {savedNotice && <div className="alert success">{savedNotice}</div>}
+      {savedNotice && (
+        <AlertBanner tone="success" onDismiss={() => setSavedNotice('')}>
+          {savedNotice}
+        </AlertBanner>
+      )}
 
       {loading && !data ? (
-        <p className="muted">Loading communication data…</p>
+        <section className="panel">
+          <LoadingState message="Loading communication data…" />
+        </section>
       ) : !data ? null : (
         <>
           {section === 'overview' && (
-            <div style={{ display: 'grid', gap: '16px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
-                <div className="card">
-                  <span className="muted">Chat-Enabled Employees</span>
-                  <strong style={{ display: 'block', fontSize: '20px', marginTop: '4px' }}>
-                    {data.stats.chatEnabledEmployees} / {data.stats.totalEmployees}
-                  </strong>
-                </div>
-                <div className="card">
-                  <span className="muted">Online in Chat</span>
-                  <strong style={{ display: 'block', fontSize: '20px', marginTop: '4px' }}>
-                    {data.stats.onlineEmployees}
-                  </strong>
-                </div>
-                <div className="card">
-                  <span className="muted">Active Groups</span>
-                  <strong style={{ display: 'block', fontSize: '20px', marginTop: '4px' }}>
-                    {data.stats.activeGroups} / {data.stats.totalGroups}
-                  </strong>
-                </div>
-                <div className="card">
-                  <span className="muted">Total Messages</span>
-                  <strong style={{ display: 'block', fontSize: '20px', marginTop: '4px' }}>
-                    {data.stats.totalMessages}
-                  </strong>
-                </div>
-                <div className="card">
-                  <span className="muted">Attachment Storage</span>
-                  <strong style={{ display: 'block', fontSize: '20px', marginTop: '4px' }}>
-                    {formatBytes(data.stats.totalStorageBytes)}
-                  </strong>
-                </div>
-                <div className="card">
-                  <span className="muted">Open Reports</span>
-                  <strong style={{ display: 'block', fontSize: '20px', marginTop: '4px' }}>
-                    {data.stats.openReports}
-                  </strong>
-                </div>
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <StatCard
+                  label="Chat-Enabled"
+                  value={`${data.stats.chatEnabledEmployees} / ${data.stats.totalEmployees}`}
+                  icon={<MessageSquare size={15} className="muted" />}
+                />
+                <StatCard label="Online in Chat" value={data.stats.onlineEmployees} />
+                <StatCard
+                  label="Active Groups"
+                  value={`${data.stats.activeGroups} / ${data.stats.totalGroups}`}
+                  icon={<UsersRound size={15} className="muted" />}
+                />
+                <StatCard label="Total Messages" value={data.stats.totalMessages} />
+                <StatCard
+                  label="Attachment Storage"
+                  value={formatBytes(data.stats.totalStorageBytes)}
+                  icon={<FolderOpen size={15} className="muted" />}
+                />
+                <StatCard
+                  label="Open Reports"
+                  value={data.stats.openReports}
+                  icon={<ShieldAlert size={15} className="muted" />}
+                />
               </div>
 
-              <div className="card">
-                <h3 style={{ marginBottom: '10px' }}>Employee Chat Access</h3>
-                <div style={{ overflowX: 'auto' }}>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>Employee</th>
-                        <th>Presence</th>
-                        <th>Chat Access</th>
-                        <th>Create Groups</th>
-                        <th>File Sharing</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.employees.map((emp) => (
-                        <tr key={emp.email}>
-                          <td>
-                            <strong>{emp.name}</strong>
-                            <div className="muted" style={{ fontSize: '12px' }}>{emp.email}</div>
-                          </td>
-                          <td style={{ textTransform: 'capitalize' }}>{emp.presence}</td>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={emp.chat_enabled}
-                              onChange={(e) => void toggleEmployeePerm(emp.email, { chat_enabled: e.target.checked })}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={emp.can_create_groups}
-                              onChange={(e) => void toggleEmployeePerm(emp.email, { can_create_groups: e.target.checked })}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={emp.can_share_files}
-                              onChange={(e) => void toggleEmployeePerm(emp.email, { can_share_files: e.target.checked })}
-                            />
-                          </td>
+              <section className="panel">
+                <PanelHeader
+                  title="Employee Chat Access"
+                  subtitle={`${filteredEmployees.length} of ${data.employees.length} employees`}
+                  actions={
+                    <SearchInput
+                      value={search}
+                      onChange={setSearch}
+                      placeholder="Search employees…"
+                      className="toolbar-grow"
+                    />
+                  }
+                />
+                {filteredEmployees.length === 0 ? (
+                  <EmptyState
+                    icon={<MessageSquare size={22} />}
+                    title={data.employees.length ? 'No matching employees' : 'No employees available'}
+                    description={data.employees.length ? 'Try adjusting your search query.' : undefined}
+                  />
+                ) : (
+                  <TableFrame label="Employee chat access" pagination={employeePage}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Employee</th>
+                          <th>Presence</th>
+                          <th>Chat Access</th>
+                          <th>Create Groups</th>
+                          <th>File Sharing</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                      </thead>
+                      <tbody>
+                        {employeePage.items.map((emp) => {
+                          const rowBusy = busyId === emp.email;
+                          return (
+                            <tr key={emp.email}>
+                              <td>
+                                <div className="user-cell-text">
+                                  <span className="user-cell-name">{emp.name}</span>
+                                  <span className="user-cell-sub">{emp.email}</span>
+                                </div>
+                              </td>
+                              <td className="capitalize">
+                                <Badge tone={presenceTone(emp.presence)} dot>{emp.presence}</Badge>
+                              </td>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={emp.chat_enabled}
+                                  disabled={rowBusy}
+                                  aria-label={`Enable chat access for ${emp.name}`}
+                                  onChange={(e) => void toggleEmployeePerm(emp.email, { chat_enabled: e.target.checked })}
+                                />
+                              </td>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={emp.can_create_groups}
+                                  disabled={rowBusy}
+                                  aria-label={`Allow group creation for ${emp.name}`}
+                                  onChange={(e) => void toggleEmployeePerm(emp.email, { can_create_groups: e.target.checked })}
+                                />
+                              </td>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={emp.can_share_files}
+                                  disabled={rowBusy}
+                                  aria-label={`Allow file sharing for ${emp.name}`}
+                                  onChange={(e) => void toggleEmployeePerm(emp.email, { can_share_files: e.target.checked })}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </TableFrame>
+                )}
+              </section>
 
               {data.reports.length > 0 && (
-                <div className="card">
-                  <h3 style={{ marginBottom: '10px' }}>Reported Messages</h3>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>Reported By</th>
-                        <th>Reason</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.reports.map((r) => (
-                        <tr key={r.id}>
-                          <td>{r.reported_by}</td>
-                          <td>{r.reason}</td>
-                          <td style={{ textTransform: 'capitalize' }}>{r.status}</td>
-                          <td style={{ display: 'flex', gap: '6px' }}>
-                            <button type="button" className="btn btn-secondary" onClick={() => void reviewReport(r.id, 'dismissed')}>
-                              Dismiss
-                            </button>
-                            <button type="button" className="btn btn-danger" onClick={() => void reviewReport(r.id, 'action_taken', true)}>
-                              Remove Message
-                            </button>
-                          </td>
+                <section className="panel">
+                  <PanelHeader
+                    title="Reported Messages"
+                    subtitle={`${data.reports.length} moderation ${data.reports.length === 1 ? 'report' : 'reports'}`}
+                  />
+                  <TableFrame label="Reported messages" pagination={reportPage}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Reported By</th>
+                          <th>Reason</th>
+                          <th>Status</th>
+                          <th className="actions-col">Actions</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {reportPage.items.map((r) => (
+                          <tr key={r.id}>
+                            <td>{r.reported_by}</td>
+                            <td className="table-wrap-cell">{r.reason}</td>
+                            <td className="capitalize">
+                              <Badge tone={reportTone(r.status)} dot>{r.status.replace(/_/g, ' ')}</Badge>
+                            </td>
+                            <td className="actions-col">
+                              <div className="inline-flex items-center justify-end gap-[6px]">
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={busyId === r.id}
+                                  onClick={() => void reviewReport(r.id, 'dismissed')}
+                                >
+                                  Dismiss
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  disabled={busyId === r.id}
+                                  onClick={() => setConfirmRemoveReport(r)}
+                                >
+                                  Remove Message
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </TableFrame>
+                </section>
               )}
 
               {data.auditEvents.length > 0 && (
-                <div className="card">
-                  <h3 style={{ marginBottom: '10px' }}>Recent Communication Audit Log</h3>
-                  <table className="table">
+                <section className="panel">
+                  <PanelHeader
+                    title="Recent Communication Audit Log"
+                    subtitle={`${data.auditEvents.length} recorded events`}
+                  />
+                  <TableFrame label="Communication audit log" pagination={auditPage}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Time</th>
+                          <th>Actor</th>
+                          <th>Action</th>
+                          <th>Target</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {auditPage.items.map((ev) => (
+                          <tr key={ev.id}>
+                            <td className="tabular">{formatTimestamp(ev.created_at, timezone)}</td>
+                            <td>{ev.actor_email ?? '—'}</td>
+                            <td><Badge tone="neutral">{ev.action.replace(/_/g, ' ')}</Badge></td>
+                            <td className="mono">{ev.target_type}: {ev.target_id}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </TableFrame>
+                </section>
+              )}
+            </>
+          )}
+
+          {section === 'groups' && (
+            <section className="panel">
+              <PanelHeader
+                title="Groups"
+                subtitle={`${filteredGroups.length} of ${data.groups.length} groups`}
+                actions={
+                  <SearchInput
+                    value={search}
+                    onChange={setSearch}
+                    placeholder="Search groups…"
+                    className="toolbar-grow"
+                  />
+                }
+              />
+              {filteredGroups.length === 0 ? (
+                <EmptyState
+                  icon={<UsersRound size={22} />}
+                  title={data.groups.length ? 'No matching groups' : 'No groups created yet'}
+                  description={
+                    data.groups.length
+                      ? 'Try clearing your search filter.'
+                      : 'Groups created by team members in this organisation will appear here.'
+                  }
+                />
+              ) : (
+                <TableFrame label="Organisation groups" pagination={groupPage}>
+                  <table>
                     <thead>
                       <tr>
-                        <th>Time</th>
-                        <th>Actor</th>
-                        <th>Action</th>
-                        <th>Target</th>
+                        <th>Group</th>
+                        <th className="num">Members</th>
+                        <th>Created By</th>
+                        <th>Status</th>
+                        <th className="actions-col">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {data.auditEvents.slice(0, 15).map((ev) => (
-                        <tr key={ev.id}>
-                          <td>{new Date(ev.created_at).toLocaleString()}</td>
-                          <td>{ev.actor_email ?? '—'}</td>
-                          <td>{ev.action}</td>
-                          <td>{ev.target_type}: {ev.target_id}</td>
+                      {groupPage.items.map((g) => (
+                        <tr key={g.id}>
+                          <td>
+                            <div className="user-cell-text">
+                              <span className="user-cell-name">{g.name || 'Unnamed Group'}</span>
+                              {g.description && <span className="user-cell-sub">{g.description}</span>}
+                            </div>
+                          </td>
+                          <td className="num">{g.member_count}</td>
+                          <td>{g.created_by ?? '—'}</td>
+                          <td>
+                            <Badge tone={g.archived_at ? 'neutral' : 'positive'} dot>
+                              {g.archived_at ? 'Archived' : 'Active'}
+                            </Badge>
+                          </td>
+                          <td className="actions-col">
+                            <div className="inline-flex items-center justify-end gap-[6px]">
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={busyId === g.id}
+                                onClick={() => void manageGroup(g.id, g.archived_at ? 'unarchive' : 'archive')}
+                              >
+                                {g.archived_at ? 'Unarchive' : 'Archive'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                disabled={busyId === g.id}
+                                onClick={() => setConfirmDeleteGroup(g)}
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableFrame>
               )}
-            </div>
-          )}
-
-          {section === 'groups' && (
-            <div className="card">
-              {data.groups.length === 0 ? (
-                <p className="muted">No groups created in this organisation yet.</p>
-              ) : (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Group</th>
-                      <th>Members</th>
-                      <th>Created By</th>
-                      <th>Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.groups.map((g) => (
-                      <tr key={g.id}>
-                        <td>
-                          <strong>{g.name || 'Unnamed Group'}</strong>
-                          {g.description && <div className="muted" style={{ fontSize: '12px' }}>{g.description}</div>}
-                        </td>
-                        <td>{g.member_count}</td>
-                        <td>{g.created_by ?? '—'}</td>
-                        <td>{g.archived_at ? 'Archived' : 'Active'}</td>
-                        <td style={{ display: 'flex', gap: '6px' }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => void manageGroup(g.id, g.archived_at ? 'unarchive' : 'archive')}
-                          >
-                            {g.archived_at ? 'Unarchive' : 'Archive'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            onClick={() => void manageGroup(g.id, 'delete')}
-                          >
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+            </section>
           )}
 
           {section === 'files' && (
-            <div className="card">
-              <div style={{ marginBottom: '12px', display: 'flex', justifyContent: 'space-between' }}>
-                <strong>{data.stats.totalAttachments} shared files</strong>
-                <span className="muted">Total storage used: {formatBytes(data.stats.totalStorageBytes)}</span>
-              </div>
-              {data.sharedFiles.length === 0 ? (
-                <p className="muted">No shared chat attachments in this organisation yet.</p>
+            <section className="panel">
+              <PanelHeader
+                title="Shared Files"
+                subtitle={`${data.stats.totalAttachments} shared files · Total storage used: ${formatBytes(data.stats.totalStorageBytes)}`}
+                actions={
+                  <SearchInput
+                    value={search}
+                    onChange={setSearch}
+                    placeholder="Search files or uploader…"
+                    className="toolbar-grow"
+                  />
+                }
+              />
+              {filteredFiles.length === 0 ? (
+                <EmptyState
+                  icon={<FolderOpen size={22} />}
+                  title={data.sharedFiles.length ? 'No matching files' : 'No shared files yet'}
+                  description={
+                    data.sharedFiles.length
+                      ? 'Try adjusting your search query.'
+                      : 'Attachments shared in organisation conversations will appear here.'
+                  }
+                />
               ) : (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>File</th>
-                      <th>Type</th>
-                      <th>Size</th>
-                      <th>Uploaded By</th>
-                      <th>Uploaded At</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.sharedFiles.map((f) => (
-                      <tr key={f.id}>
-                        <td>{f.file_name}</td>
-                        <td style={{ textTransform: 'uppercase' }}>{f.file_ext}</td>
-                        <td>{formatBytes(f.file_size)}</td>
-                        <td>{f.uploader_name}</td>
-                        <td>{new Date(f.created_at).toLocaleString()}</td>
+                <TableFrame label="Shared files" pagination={filePage}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>File</th>
+                        <th>Type</th>
+                        <th className="num">Size</th>
+                        <th>Uploaded By</th>
+                        <th>Uploaded At</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {filePage.items.map((f) => (
+                        <tr key={f.id}>
+                          <td className="font-medium">{f.file_name}</td>
+                          <td><Badge tone="neutral">{f.file_ext.toUpperCase()}</Badge></td>
+                          <td className="num">{formatBytes(f.file_size)}</td>
+                          <td>{f.uploader_name}</td>
+                          <td className="tabular">{formatTimestamp(f.created_at, timezone)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </TableFrame>
               )}
-            </div>
+            </section>
           )}
 
           {section === 'settings' && draftSettings && (
-            <div className="card" style={{ display: 'grid', gap: '14px', maxWidth: '640px' }}>
-              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Enable organisation internal chat</span>
-                <input
-                  type="checkbox"
-                  checked={draftSettings.chat_enabled}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, chat_enabled: e.target.checked })}
-                />
-              </label>
-              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Allow employees to create groups</span>
-                <input
-                  type="checkbox"
-                  checked={draftSettings.allow_group_creation}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, allow_group_creation: e.target.checked })}
-                />
-              </label>
-              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Allow file sharing in messages</span>
-                <input
-                  type="checkbox"
-                  checked={draftSettings.allow_file_sharing}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, allow_file_sharing: e.target.checked })}
-                />
-              </label>
-              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Allow chat outside working hours</span>
-                <input
-                  type="checkbox"
-                  checked={draftSettings.allow_after_hours}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, allow_after_hours: e.target.checked })}
-                />
-              </label>
-              <label style={{ display: 'grid', gap: '4px' }}>
-                <span>Maximum file size (MB)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  className="input"
-                  value={Math.round(draftSettings.max_file_size_bytes / (1024 * 1024))}
-                  onChange={(e) =>
-                    setDraftSettings({
-                      ...draftSettings,
-                      max_file_size_bytes: Math.max(1, Math.min(100, Number(e.target.value) || 25)) * 1024 * 1024,
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: 'grid', gap: '4px' }}>
-                <span>Allowed file extensions (comma-separated)</span>
+            <form
+              className="panel max-w-2xl"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveSettings();
+              }}
+            >
+              <PanelHeader
+                title="Policy & Storage Limits"
+                subtitle="Control messaging features, allowed attachment formats, and retention."
+                actions={settingsDirty ? <Badge tone="warning" dot>Unsaved changes</Badge> : undefined}
+              />
+
+              <div className="space-y-2">
+                <label className="checkbox-row justify-between">
+                  <span>Enable organisation internal chat</span>
+                  <input
+                    type="checkbox"
+                    checked={draftSettings.chat_enabled}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, chat_enabled: e.target.checked })}
+                  />
+                </label>
+                <label className="checkbox-row justify-between">
+                  <span>Allow employees to create groups</span>
+                  <input
+                    type="checkbox"
+                    checked={draftSettings.allow_group_creation}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, allow_group_creation: e.target.checked })}
+                  />
+                </label>
+                <label className="checkbox-row justify-between">
+                  <span>Allow file sharing in messages</span>
+                  <input
+                    type="checkbox"
+                    checked={draftSettings.allow_file_sharing}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, allow_file_sharing: e.target.checked })}
+                  />
+                </label>
+                <label className="checkbox-row justify-between">
+                  <span>Allow chat outside working hours</span>
+                  <input
+                    type="checkbox"
+                    checked={draftSettings.allow_after_hours}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, allow_after_hours: e.target.checked })}
+                  />
+                </label>
+              </div>
+
+              <div className="fields-grid">
+                <label className="field">
+                  <span className="field-label">Maximum file size (MB)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    className="input tabular"
+                    value={Math.round(draftSettings.max_file_size_bytes / (1024 * 1024))}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        max_file_size_bytes: Math.max(1, Math.min(100, Number(e.target.value) || 25)) * 1024 * 1024,
+                      })
+                    }
+                  />
+                  <span className="field-hint">1 – 100 MB per attachment</span>
+                </label>
+                <label className="field">
+                  <span className="field-label">Message retention policy (days)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    className="input tabular"
+                    value={draftSettings.message_retention_days}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        message_retention_days: Math.max(1, Math.min(3650, Number(e.target.value) || 365)),
+                      })
+                    }
+                  />
+                  <span className="field-hint">1 – 3650 days</span>
+                </label>
+              </div>
+
+              <label className="field">
+                <span className="field-label">Allowed file extensions (comma-separated)</span>
                 <input
                   type="text"
                   className="input"
                   value={allowedTypesText}
                   onChange={(e) => setAllowedTypesText(e.target.value)}
+                  placeholder="png, jpg, pdf, docx, xlsx"
                 />
               </label>
-              <label style={{ display: 'grid', gap: '4px' }}>
-                <span>Message retention policy (days)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={3650}
-                  className="input"
-                  value={draftSettings.message_retention_days}
-                  onChange={(e) =>
-                    setDraftSettings({
-                      ...draftSettings,
-                      message_retention_days: Math.max(1, Math.min(3650, Number(e.target.value) || 365)),
-                    })
-                  }
-                />
-              </label>
-              <label style={{ display: 'grid', gap: '4px' }}>
-                <span>Notification policy</span>
+
+              <label className="field">
+                <span className="field-label">Notification policy</span>
                 <select
-                  className="input"
+                  className="select"
                   value={draftSettings.notification_policy}
                   onChange={(e) =>
                     setDraftSettings({
@@ -544,20 +774,67 @@ export function AdminCommunicationPage({
                   <option value="disabled">Disabled</option>
                 </select>
               </label>
-              <div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  disabled={saving}
-                  onClick={() => void saveSettings()}
+                  className="btn btn-secondary"
+                  disabled={saving || !settingsDirty}
+                  onClick={() => {
+                    setDraftSettings(data.settings);
+                    setAllowedTypesText((data.settings.allowed_file_types ?? []).join(', '));
+                  }}
                 >
-                  {saving ? 'Saving…' : 'Save Chat Settings'}
+                  Reset
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={saving}>
+                  <Sliders size={14} />
+                  <span>{saving ? 'Saving…' : 'Save Chat Settings'}</span>
                 </button>
               </div>
-            </div>
+            </form>
           )}
         </>
       )}
-    </section>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteGroup)}
+        onClose={() => { if (!busyId) setConfirmDeleteGroup(null); }}
+        onConfirm={() => { if (confirmDeleteGroup) void manageGroup(confirmDeleteGroup.id, 'delete'); }}
+        title="Delete Group"
+        confirmLabel="Delete Group"
+        tone="danger"
+        busy={Boolean(confirmDeleteGroup && busyId === confirmDeleteGroup.id)}
+        description={
+          confirmDeleteGroup ? (
+            <>
+              Are you sure you want to permanently delete{' '}
+              <strong>{confirmDeleteGroup.name || 'Unnamed Group'}</strong>? All group messages and membership history
+              will be removed.
+            </>
+          ) : null
+        }
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmRemoveReport)}
+        onClose={() => { if (!busyId) setConfirmRemoveReport(null); }}
+        onConfirm={() => {
+          if (confirmRemoveReport) void reviewReport(confirmRemoveReport.id, 'action_taken', true);
+        }}
+        title="Remove Reported Message"
+        confirmLabel="Remove Message"
+        tone="danger"
+        busy={Boolean(confirmRemoveReport && busyId === confirmRemoveReport.id)}
+        description={
+          confirmRemoveReport ? (
+            <>
+              Remove the message reported by <strong>{confirmRemoveReport.reported_by}</strong> (reason:{' '}
+              “{confirmRemoveReport.reason}”)? This moderation action is recorded in the audit log.
+            </>
+          ) : null
+        }
+      />
+    </div>
   );
 }

@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { CalendarDays, Download, FileText } from 'lucide-react';
+import { CalendarDays, Download, FileText, Printer } from 'lucide-react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
-import { AlertBanner, EmptyState, PanelHeader, StatCard } from './components';
+import { AlertBanner, EmptyState, LoadingState, PanelHeader, StatCard } from './components';
 import type { Activity, User } from './api';
+import { exportToExcel, printReport } from './attendance/exportUtils';
+import { formatDurationSeconds } from './formatters';
 import { employeeDailyActivity, reportCsv, validReportRange } from './reportUtils';
 
 export function ReportPage({ today, users, load, onSelectEmployee }: {
@@ -24,10 +26,7 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
     active: sum.active + row.monitored_seconds, idle: sum.idle + (row.idle_seconds ?? 0),
     shots: sum.shots + row.screenshots_count,
   }), { active: 0, idle: 0, shots: 0 });
-  const hours = (seconds: number) => {
-    const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = Math.floor(seconds % 60);
-    return `${h}h ${String(m).padStart(2, '0')}m${s ? ` ${String(s).padStart(2, '0')}s` : ''}`;
-  };
+  const hours = (seconds: number) => formatDurationSeconds(seconds, true);
 
   async function runReport(s: string, e: string) {
     if (!validReportRange(s, e)) {
@@ -55,6 +54,26 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
     link.download = `sky-track-report-${result.start}-${result.end}.csv`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportExcel() {
+    if (!result) return;
+    const headers = ['Date', 'Employee', ...(byDevice ? ['Device'] : []), 'Active time', 'Idle time', 'Paused', 'Captures'];
+    const excelRows = rows.map(row => [
+      row.local_date,
+      row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id,
+      ...(byDevice ? [row.device_name ?? row.device_id ?? '—'] : []),
+      hours(row.monitored_seconds),
+      hours(row.idle_seconds ?? 0),
+      hours(row.manual_pause_seconds + (row.system_pause_seconds ?? 0)),
+      row.screenshots_count,
+    ]);
+    exportToExcel(
+      `sky-track-report-${result.start}-${result.end}.xls`,
+      `Working Hours Report (${result.start} to ${result.end})`,
+      headers,
+      excelRows,
+    );
   }
 
   function selectRange(days: number) {
@@ -89,25 +108,46 @@ export function ReportPage({ today, users, load, onSelectEmployee }: {
       <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => selectRange(7)}>Last 7 days</button>
       <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => selectRange(30)}>Last 30 days</button>
     </form>
-    {error && <AlertBanner tone="error">{error}</AlertBanner>}
+    {error && <AlertBanner tone="error" onDismiss={() => setError('')}>{error}</AlertBanner>}
+    {loading && <LoadingState message="Generating working hours report…" />}
     {result && <>
       <div className="report-summary">
         <StatCard label="Active time" value={hours(totals.active)} />
         <StatCard label="Idle time" value={hours(totals.idle)} />
         <StatCard label="Screenshots" value={totals.shots} />
       </div>
-      <div className="report-result-head"><p>{result.start} to {result.end} · {rows.length} {byDevice ? 'device' : 'employee'}-day records</p>
-        <button className="btn btn-secondary" disabled={!rows.length} onClick={exportCsv}><Download size={15} /> Export CSV</button></div>
+      <div className="report-result-head">
+        <p>{result.start} to {result.end} · {rows.length} {byDevice ? 'device' : 'employee'}-day records</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={!rows.length} onClick={exportCsv}><Download size={14} /> Export CSV</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={!rows.length} onClick={exportExcel}><Download size={14} /> Excel</button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={!rows.length} onClick={printReport}><Printer size={14} /> Print / PDF</button>
+        </div>
+      </div>
       {rows.length ? <TableFrame label="Activity report" pagination={page}><table>
-        <thead><tr><th>Date</th><th>Employee</th>{byDevice && <th>Device</th>}<th>Active time</th><th>Idle time</th><th>Paused</th><th>Captures</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Employee</th>
+            {byDevice && <th>Device</th>}
+            <th className="num">Active time</th>
+            <th className="num">Idle time</th>
+            <th className="num">Paused</th>
+            <th className="num">Captures</th>
+          </tr>
+        </thead>
         <tbody>{page.items.map((row, i) => <tr key={`${row.local_date}-${row.user_id}-${row.device_id}-${i}`}>
-          <td>{row.local_date}</td><td>{names.get(row.user_id) && onSelectEmployee ? (
-            <button type="button" className="emp-link-btn" onClick={() => onSelectEmployee(names.get(row.user_id)!, row.local_date)}>
+          <td className="tabular">{row.local_date}</td>
+          <td>{names.get(row.user_id) && onSelectEmployee ? (
+            <button type="button" className="emp-link-btn user-cell-name" onClick={() => onSelectEmployee(names.get(row.user_id)!, row.local_date)}>
               {row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id}
             </button>
-          ) : (row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id)}</td>{byDevice && <td>{row.device_name ?? row.device_id ?? '—'}</td>}
-          <td>{hours(row.monitored_seconds)}</td><td>{hours(row.idle_seconds ?? 0)}</td>
-          <td>{hours(row.manual_pause_seconds + (row.system_pause_seconds ?? 0))}</td><td>{row.screenshots_count}</td>
+          ) : (row.employee_name ?? names.get(row.user_id)?.name ?? row.user_id)}</td>
+          {byDevice && <td>{row.device_name ?? row.device_id ?? '—'}</td>}
+          <td className="num">{hours(row.monitored_seconds)}</td>
+          <td className="num">{hours(row.idle_seconds ?? 0)}</td>
+          <td className="num">{hours(row.manual_pause_seconds + (row.system_pause_seconds ?? 0))}</td>
+          <td className="num">{row.screenshots_count}</td>
         </tr>)}</tbody>
       </table></TableFrame> : <EmptyState icon={<FileText size={20} />} title="No activity in this range" />}
     </>}
