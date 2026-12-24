@@ -9,6 +9,7 @@ import type {
   ChatOrgSettings,
   ChatUploadProgressItem,
 } from '@shared/chat';
+import type { ChatCall, ChatCallType } from '@shared/chatCalls';
 import {
   ChatEmptyState,
   ChatHeader,
@@ -32,9 +33,12 @@ export function DesktopChatPanel({
   messagesByConv,
   hasMoreByConv,
   typingByConv,
+  activeCallsByConv = {},
   orgSettings,
   notificationPrefs,
   canCreateGroups = true,
+  canMakeCalls = true,
+  inCall = false,
   uploads,
   loading,
   connected,
@@ -42,6 +46,8 @@ export function DesktopChatPanel({
   expanded,
   onToggleExpand,
   onSelectConversation,
+  onStartCall,
+  onJoinCall,
   onSendMessage,
   onEditMessage,
   onDeleteMessage,
@@ -66,9 +72,12 @@ export function DesktopChatPanel({
   messagesByConv: Record<string, ChatMessage[]>;
   hasMoreByConv: Record<string, boolean>;
   typingByConv: Record<string, string[]>;
+  activeCallsByConv?: Record<string, ChatCall>;
   orgSettings: ChatOrgSettings | null;
   notificationPrefs: ChatNotificationPreferences;
   canCreateGroups?: boolean;
+  canMakeCalls?: boolean;
+  inCall?: boolean;
   uploads: ChatUploadProgressItem[];
   loading: boolean;
   connected: boolean;
@@ -76,6 +85,8 @@ export function DesktopChatPanel({
   expanded: boolean;
   onToggleExpand: () => void;
   onSelectConversation: (id: string | null) => void;
+  onStartCall?: (conversationId: string, callType: ChatCallType) => Promise<void> | void;
+  onJoinCall?: (callId: string, withVideo: boolean) => Promise<void> | void;
   onSendMessage: (
     conversationId: string,
     content: string,
@@ -362,6 +373,7 @@ export function DesktopChatPanel({
           <ConversationList
             conversations={conversations}
             employees={employees}
+            activeCallsByConv={activeCallsByConv}
             currentUserId={currentUserId}
             selectedId={selectedId}
             searchQuery={searchQuery}
@@ -391,6 +403,17 @@ export function DesktopChatPanel({
                 expanded={expanded}
                 searchOpen={msgSearchOpen}
                 activeRightPanel={rightPanel}
+                activeCallForConv={activeCallsByConv[selectedConv.id] ?? null}
+                inCall={inCall}
+                allowCalls={
+                  canMakeCalls &&
+                  (orgSettings?.chat_enabled ?? true) &&
+                  (orgSettings?.allow_calls ?? true) &&
+                  !selectedConv.archived_at
+                }
+                allowVideoCalls={orgSettings?.allow_video_calls ?? true}
+                onStartCall={(callType) => void onStartCall?.(selectedConv.id, callType)}
+                onJoinCall={(callId, withVideo) => void onJoinCall?.(callId, withVideo)}
                 onBack={() => onSelectConversation(null)}
                 onToggleExpand={onToggleExpand}
                 onToggleMute={() => void onToggleMuteConversation(selectedConv.id, !selectedConv.is_muted)}

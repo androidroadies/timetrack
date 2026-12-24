@@ -1,5 +1,6 @@
-import { ArrowLeft, Bell, BellOff, FolderOpen, Maximize2, Minimize2, Search, Users } from 'lucide-react';
+import { ArrowLeft, Bell, BellOff, FolderOpen, Maximize2, Minimize2, Phone, Search, Users, Video } from 'lucide-react';
 import type { ChatConversation } from '@shared/chat';
+import type { ChatCall, ChatCallType } from '@shared/chatCalls';
 import { EmployeeAvatar } from './EmployeeAvatar';
 
 export function ChatHeader({
@@ -9,6 +10,12 @@ export function ChatHeader({
   expanded,
   searchOpen = false,
   activeRightPanel = 'none',
+  activeCallForConv = null,
+  inCall = false,
+  allowCalls = true,
+  allowVideoCalls = true,
+  onStartCall,
+  onJoinCall,
   onToggleExpand,
   onBack,
   onToggleMute,
@@ -22,6 +29,12 @@ export function ChatHeader({
   expanded: boolean;
   searchOpen?: boolean;
   activeRightPanel?: 'none' | 'members' | 'files';
+  activeCallForConv?: ChatCall | null;
+  inCall?: boolean;
+  allowCalls?: boolean;
+  allowVideoCalls?: boolean;
+  onStartCall?: (callType: ChatCallType) => void;
+  onJoinCall?: (callId: string, withVideo: boolean) => void;
   onToggleExpand: () => void;
   onBack?: () => void;
   onToggleMute: () => void;
@@ -88,6 +101,47 @@ export function ChatHeader({
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
+        {activeCallForConv && allowCalls && !inCall && onJoinCall ? (
+          <button
+            type="button"
+            onClick={() => onJoinCall(activeCallForConv.id, activeCallForConv.call_type === 'video' && allowVideoCalls)}
+            title="Join ongoing call"
+            className="mr-1 inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+          >
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" aria-hidden="true" />
+            <span>
+              Join ({activeCallForConv.participants.filter((p) => p.status === 'joined').length})
+            </span>
+          </button>
+        ) : (
+          allowCalls &&
+          onStartCall && (
+            <>
+              <button
+                type="button"
+                disabled={inCall}
+                onClick={() => onStartCall('audio')}
+                title={inCall ? 'Already in a call' : 'Start voice call'}
+                aria-label="Start voice call"
+                className="dt-icon-btn h-7 w-7 disabled:opacity-40"
+              >
+                <Phone className="h-3.5 w-3.5" />
+              </button>
+              {allowVideoCalls && (
+                <button
+                  type="button"
+                  disabled={inCall}
+                  onClick={() => onStartCall('video')}
+                  title={inCall ? 'Already in a call' : 'Start video call'}
+                  aria-label="Start video call"
+                  className="dt-icon-btn h-7 w-7 disabled:opacity-40"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </>
+          )
+        )}
         <button
           type="button"
           onClick={onToggleSearch}

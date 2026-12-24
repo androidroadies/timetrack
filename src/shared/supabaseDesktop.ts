@@ -78,6 +78,8 @@ export type SupabaseDesktopApi = {
   }): Promise<boolean>;
   chatSetUnreadCount(count: number): Promise<void>;
   chatSetWindowMode(mode: 'compact' | 'chat_compact' | 'chat_expanded'): Promise<void>;
+  chatSetCallState(active: boolean, callId?: string | null): Promise<void>;
+  chatRequestMediaAccess(kind: 'microphone' | 'camera'): Promise<{ granted: boolean; status: string }>;
   chatDownloadAttachment(attachmentId: string, suggestedFileName: string): Promise<{ saved: boolean; path?: string }>;
   onOpenChatConversation(listener: (conversationId: string) => void): () => void;
   onWindowFocusChange?(listener: (focused: boolean) => void): () => void;

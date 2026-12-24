@@ -124,6 +124,8 @@ const supabaseDesktop: SupabaseDesktopApi = {
   chatNotify: (payload) => ipcRenderer.invoke('supabase:chat-notify', payload),
   chatSetUnreadCount: (count) => ipcRenderer.invoke('supabase:chat-unread', count),
   chatSetWindowMode: (mode) => ipcRenderer.invoke('supabase:chat-resize', mode),
+  chatSetCallState: (active, callId) => ipcRenderer.invoke('supabase:chat-call-state', active, callId),
+  chatRequestMediaAccess: (kind) => ipcRenderer.invoke('supabase:chat-media-permission', kind),
   chatDownloadAttachment: (attachmentId, suggestedFileName) =>
     ipcRenderer.invoke('supabase:chat-download', attachmentId, suggestedFileName),
   onOpenChatConversation: (listener) => {

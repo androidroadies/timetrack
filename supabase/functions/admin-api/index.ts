@@ -202,6 +202,18 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
     return configured ? JSON.parse(configured) : [{ urls: 'stun:stun.cloudflare.com:3478' }]
   }
 
+  function chatCallIceServers() {
+    const configured = getEnv('CHAT_CALL_ICE_SERVERS')
+    if (configured) {
+      try {
+        return JSON.parse(configured)
+      } catch {
+        // Fall through to LIVE_SCREEN_ICE_SERVERS
+      }
+    }
+    return liveScreenIceServers()
+  }
+
   function liveScreenId(value: unknown) {
     if (typeof value !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
       fail(400, 'Invalid live screen request')
@@ -550,7 +562,9 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
     if (typeof action === 'string' && action.startsWith('desktop_')) {
       const user = await authenticate(req, ['employee'])
       const orgId = user.organization_id!
-      if (action === 'desktop_chat') return handleDesktopChat({ db, fail, checked }, user, orgId, body)
+      if (action === 'desktop_chat') {
+        return handleDesktopChat({ db, fail, checked, getIceServers: chatCallIceServers }, user, orgId, body)
+      }
       if (action === 'desktop_live_screen') return desktopLiveScreen(user, orgId, body)
       if (action === 'desktop_logout') {
         const token = req.headers.get('authorization')!.slice(7)

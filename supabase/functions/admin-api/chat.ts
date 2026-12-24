@@ -1,3 +1,5 @@
+import { handleDesktopChatCall, loadActiveCallsForUser } from './chatCalls.ts'
+
 export interface ChatActor {
   user_id: string
   email: string
@@ -15,6 +17,7 @@ export interface ChatHelpers {
   db: ChatDbClient
   fail: (status: number, message: string) => never
   checked: <T>(result: { data: T; error: unknown }) => T
+  getIceServers?: () => Array<{ urls: string | string[]; username?: string; credential?: string }>
   adminAudit?: (entry: {
     actor_user_id: string
     actor_email: string
@@ -212,12 +215,20 @@ async function getOrgChatSettings(ctx: ChatHelpers, orgId: string) {
   const existing = ctx.checked(
     await ctx.db.from('chat_org_settings').select('*').eq('organization_id', orgId).maybeSingle(),
   )
-  if (existing) return existing
+  if (existing) {
+    return {
+      ...existing,
+      allow_calls: existing.allow_calls !== false,
+      allow_video_calls: existing.allow_video_calls !== false,
+    }
+  }
   const defaults = {
     organization_id: orgId,
     chat_enabled: true,
     allow_group_creation: true,
     allow_file_sharing: true,
+    allow_calls: true,
+    allow_video_calls: true,
     max_file_size_bytes: 26214400,
     allowed_file_types: DEFAULT_ALLOWED_EXTS,
     message_retention_days: 365,
@@ -226,7 +237,11 @@ async function getOrgChatSettings(ctx: ChatHelpers, orgId: string) {
     moderation_enabled: false,
   }
   const inserted = await ctx.db.from('chat_org_settings').upsert(defaults).select('*').maybeSingle()
-  return inserted.data ?? defaults
+  return {
+    ...(inserted.data ?? defaults),
+    allow_calls: (inserted.data ?? defaults).allow_calls !== false,
+    allow_video_calls: (inserted.data ?? defaults).allow_video_calls !== false,
+  }
 }
 
 async function getEmployeeChatPerms(ctx: ChatHelpers, orgId: string, email: string) {
@@ -238,13 +253,19 @@ async function getEmployeeChatPerms(ctx: ChatHelpers, orgId: string, email: stri
       .eq('organization_id', orgId)
       .maybeSingle(),
   )
-  if (existing) return existing
+  if (existing) {
+    return {
+      ...existing,
+      can_make_calls: existing.can_make_calls !== false,
+    }
+  }
   return {
     employee_email: email,
     organization_id: orgId,
     chat_enabled: true,
     can_create_groups: true,
     can_share_files: true,
+    can_make_calls: true,
     dnd_enabled: false,
     show_previews: true,
     sound_enabled: true,
@@ -402,6 +423,30 @@ export async function handleDesktopChat(
   const operation = typeof body.operation === 'string' ? body.operation.trim() : ''
   const orgSettings = await getOrgChatSettings(ctx, orgId)
   const myPerms = await getEmployeeChatPerms(ctx, orgId, actorEmail)
+
+  if (operation.startsWith('call_')) {
+    return handleDesktopChatCall(
+      {
+        ctx,
+        actor,
+        orgId,
+        orgSettings,
+        myPerms,
+        requireActiveMembership,
+        loadUserNames: async (c, o) => {
+          const { byEmail } = await loadOrgUsersMap(c, o)
+          const map = new Map<string, string>()
+          for (const [email, user] of byEmail.entries()) {
+            if (user.status === 'active') map.set(email, user.name)
+          }
+          return map
+        },
+        getIceServers: () => ctx.getIceServers?.() ?? [{ urls: 'stun:stun.cloudflare.com:3478' }],
+      },
+      operation,
+      body,
+    )
+  }
 
   if (operation === 'bootstrap' || operation === 'sync') {
     // Heartbeat presence passively on sync unless explicitly skipped
@@ -620,6 +665,22 @@ export async function handleDesktopChat(
       }
     }
 
+    // Active & incoming calls across the user's conversations (best-effort for rolling migrations)
+    let activeCallsByConv: Record<string, Record<string, unknown>> = {}
+    let incomingCalls: Array<Record<string, unknown>> = []
+    try {
+      const nameMap = new Map<string, string>()
+      for (const [email, user] of byEmail.entries()) nameMap.set(email, user.name)
+      const convNameMap = new Map<string, string | null>(
+        conversations.map((c) => [String(c.id), c.name ? String(c.name) : null]),
+      )
+      const callState = await loadActiveCallsForUser(ctx, orgId, actorEmail, convIds, nameMap, convNameMap)
+      activeCallsByConv = callState.activeCallsByConv
+      incomingCalls = callState.incomingCalls
+    } catch {
+      // Ignore if chat_calls tables are not yet migrated
+    }
+
     return {
       me: byEmail.get(actorEmail) ?? {
         id: actorEmail,
@@ -637,6 +698,8 @@ export async function handleDesktopChat(
       conversations,
       totalUnread,
       typingByConv,
+      activeCallsByConv,
+      incomingCalls,
     }
   }
 
@@ -1465,6 +1528,7 @@ export async function handleDesktopChat(
       chat_enabled: myPerms.chat_enabled,
       can_create_groups: myPerms.can_create_groups,
       can_share_files: myPerms.can_share_files,
+      can_make_calls: myPerms.can_make_calls !== false,
       dnd_enabled: typeof body.dnd_enabled === 'boolean' ? body.dnd_enabled : myPerms.dnd_enabled,
       show_previews: typeof body.show_previews === 'boolean' ? body.show_previews : myPerms.show_previews,
       sound_enabled: typeof body.sound_enabled === 'boolean' ? body.sound_enabled : myPerms.sound_enabled,
@@ -1751,8 +1815,26 @@ export async function handleAdminChat(
         chat_enabled: p ? Boolean(p.chat_enabled) : true,
         can_create_groups: p ? Boolean(p.can_create_groups) : true,
         can_share_files: p ? Boolean(p.can_share_files) : true,
+        can_make_calls: p ? p.can_make_calls !== false : true,
       }
     })
+
+    let totalCalls = 0
+    let activeCalls = 0
+    try {
+      const [allCallsRes, liveCallsRes] = await Promise.all([
+        ctx.db.from('chat_calls').select('id', { count: 'exact', head: true }).eq('organization_id', orgId),
+        ctx.db
+          .from('chat_calls')
+          .select('id', { count: 'exact', head: true })
+          .eq('organization_id', orgId)
+          .in('status', ['ringing', 'active']),
+      ])
+      totalCalls = allCallsRes?.count ?? 0
+      activeCalls = liveCallsRes?.count ?? 0
+    } catch {
+      // Ignore if chat_calls migration is pending
+    }
 
     const totalStorageBytes = attachments.reduce((sum, a) => sum + Number(a.file_size ?? 0), 0)
 
@@ -1768,6 +1850,8 @@ export async function handleAdminChat(
         totalAttachments: attachments.length,
         totalStorageBytes,
         openReports: reports.filter((r) => r.status === 'open').length,
+        totalCalls,
+        activeCalls,
       },
       employees,
       groups: groups.map((g) => ({
@@ -1814,6 +1898,9 @@ export async function handleAdminChat(
         typeof patch.allow_group_creation === 'boolean' ? patch.allow_group_creation : current.allow_group_creation,
       allow_file_sharing:
         typeof patch.allow_file_sharing === 'boolean' ? patch.allow_file_sharing : current.allow_file_sharing,
+      allow_calls: typeof patch.allow_calls === 'boolean' ? patch.allow_calls : current.allow_calls !== false,
+      allow_video_calls:
+        typeof patch.allow_video_calls === 'boolean' ? patch.allow_video_calls : current.allow_video_calls !== false,
       max_file_size_bytes: maxBytes,
       allowed_file_types: allowedExts,
       message_retention_days: retentionDays,
@@ -1846,6 +1933,7 @@ export async function handleAdminChat(
       can_create_groups:
         typeof body.can_create_groups === 'boolean' ? body.can_create_groups : current.can_create_groups,
       can_share_files: typeof body.can_share_files === 'boolean' ? body.can_share_files : current.can_share_files,
+      can_make_calls: typeof body.can_make_calls === 'boolean' ? body.can_make_calls : current.can_make_calls !== false,
       dnd_enabled: current.dnd_enabled,
       show_previews: current.show_previews,
       sound_enabled: current.sound_enabled,
@@ -1856,6 +1944,7 @@ export async function handleAdminChat(
       chat_enabled: next.chat_enabled,
       can_create_groups: next.can_create_groups,
       can_share_files: next.can_share_files,
+      can_make_calls: next.can_make_calls,
     })
     return { permissions: next }
   }

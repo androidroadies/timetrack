@@ -16,6 +16,7 @@ import {
   resetChatNotificationWatermark,
 } from '@shared/chatNotifications';
 import type { SupabaseDesktopApi } from '@shared/supabaseDesktop';
+import type { ChatCall } from '@shared/chatCalls';
 
 export interface InAppChatNotification {
   id: string;
@@ -32,6 +33,7 @@ type BootstrapResponse = {
     chat_enabled: boolean;
     can_create_groups: boolean;
     can_share_files: boolean;
+    can_make_calls?: boolean;
     dnd_enabled: boolean;
     show_previews: boolean;
     sound_enabled: boolean;
@@ -40,6 +42,8 @@ type BootstrapResponse = {
   conversations: ChatConversation[];
   totalUnread: number;
   typingByConv: Record<string, string[]>;
+  activeCallsByConv?: Record<string, ChatCall>;
+  incomingCalls?: ChatCall[];
 };
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -95,6 +99,8 @@ export function useDesktopChat(params: {
   const [messagesByConv, setMessagesByConv] = useState<Record<string, ChatMessage[]>>({});
   const [hasMoreByConv, setHasMoreByConv] = useState<Record<string, boolean>>({});
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
+  const [activeCallsByConv, setActiveCallsByConv] = useState<Record<string, ChatCall>>({});
+  const [incomingCalls, setIncomingCalls] = useState<ChatCall[]>([]);
   const [orgSettings, setOrgSettings] = useState<ChatOrgSettings | null>(null);
   const [myPermissions, setMyPermissions] = useState<BootstrapResponse['myPermissions'] | null>(null);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
@@ -211,6 +217,8 @@ export function useDesktopChat(params: {
         setOrgSettings(res.orgSettings ?? null);
         setMyPermissions(res.myPermissions ?? null);
         setTypingByConv(res.typingByConv ?? {});
+        setActiveCallsByConv(res.activeCallsByConv ?? {});
+        setIncomingCalls(res.incomingCalls ?? []);
         const unread = res.totalUnread ?? 0;
         setTotalUnread(unread);
         publishUnreadCount(unread);
@@ -399,6 +407,8 @@ export function useDesktopChat(params: {
       setMessagesByConv({});
       setSelectedConversationId(null);
       setTotalUnread(0);
+      setActiveCallsByConv({});
+      setIncomingCalls([]);
       setInAppNotifications([]);
       resetChatNotificationWatermark(watermarkRef.current);
       publishUnreadCount(0);
@@ -791,6 +801,8 @@ export function useDesktopChat(params: {
     messagesByConv,
     hasMoreByConv,
     typingByConv,
+    activeCallsByConv,
+    incomingCalls,
     orgSettings,
     myPermissions,
     selectedConversationId,
@@ -805,6 +817,10 @@ export function useDesktopChat(params: {
     dismissInAppNotification,
     openFromInAppNotification,
     refresh: () => syncBootstrap(false),
+    refreshConversationMessages: (conversationId: string) => {
+      void syncBootstrap(true);
+      void fetchMessages(conversationId, { markRead: isActivelyViewingConversation(conversationId) });
+    },
     selectConversation,
     startDirectMessage,
     createGroup,

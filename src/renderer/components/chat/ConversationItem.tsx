@@ -1,4 +1,4 @@
-import { BellOff, Pin, Users } from 'lucide-react';
+import { BellOff, Phone, Pin, Users } from 'lucide-react';
 import type { ChatConversation } from '@shared/chat';
 import { EmployeeAvatar } from './EmployeeAvatar';
 import { UnreadBadge } from './UnreadBadge';
@@ -7,11 +7,13 @@ export function ConversationItem({
   conversation,
   currentUserId,
   selected,
+  hasActiveCall = false,
   onSelect,
 }: {
   conversation: ChatConversation;
   currentUserId: string;
   selected: boolean;
+  hasActiveCall?: boolean;
   onSelect: () => void;
 }) {
   const otherMember =
@@ -65,6 +67,15 @@ export function ConversationItem({
             {conversation.last_message_preview || 'No messages yet'}
           </span>
           <div className="flex shrink-0 items-center gap-1">
+            {hasActiveCall && (
+              <span
+                className="inline-flex items-center gap-0.5 rounded-full bg-emerald-600/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-500"
+                title="Active call in progress"
+              >
+                <Phone className="h-2.5 w-2.5 animate-pulse" aria-hidden="true" />
+                Live
+              </span>
+            )}
             {conversation.is_pinned && <Pin className="h-3 w-3 text-[var(--dt-text-muted)]" aria-hidden="true" />}
             {conversation.is_muted && <BellOff className="h-3 w-3 text-[var(--dt-text-muted)]" aria-hidden="true" />}
             <UnreadBadge count={conversation.unread_count ?? 0} />

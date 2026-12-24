@@ -42,6 +42,10 @@ const TABLE_UNIQUES: Record<string, UniqueSpec[]> = {
   ],
   chat_conversation_members: [{ cols: ['conversation_id', 'employee_email'] }],
   chat_messages: [{ cols: ['conversation_id', 'sender_email', 'client_message_id'] }],
+  chat_calls: [
+    { cols: ['conversation_id'], where: (r) => r.status === 'ringing' || r.status === 'active' },
+  ],
+  chat_call_participants: [{ cols: ['call_id', 'employee_email'] }],
 };
 
 const DEFAULT_PK: Record<string, string[]> = {
@@ -141,6 +145,9 @@ export function createMockFullSupabase() {
     chat_employee_permissions: [],
     chat_reported_messages: [],
     chat_audit_events: [],
+    chat_calls: [],
+    chat_call_participants: [],
+    chat_call_signals: [],
   };
 
   const storageFiles = new Map<string, { bucket: string; path: string; bytes: Uint8Array; contentType: string }>();
@@ -253,6 +260,7 @@ export function createMockFullSupabase() {
       'chat_conversations', 'chat_conversation_members', 'chat_messages', 'chat_message_attachments',
       'chat_message_reactions', 'chat_message_receipts', 'chat_user_presence', 'chat_org_settings',
       'chat_employee_permissions', 'chat_reported_messages', 'chat_audit_events',
+      'chat_calls', 'chat_call_participants', 'chat_call_signals',
     ];
     for (const t of orgScoped) {
       tables[t] = ensureTable(t).filter((r) => r.organization_id !== orgId);
@@ -491,6 +499,8 @@ export function createMockFullSupabase() {
                     chat_enabled: true,
                     allow_group_creation: true,
                     allow_file_sharing: true,
+                    allow_calls: true,
+                    allow_video_calls: true,
                     max_file_size_bytes: 26214400,
                     allowed_file_types: ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'txt', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'zip', 'mp3', 'wav', 'mp4'],
                     message_retention_days: 365,

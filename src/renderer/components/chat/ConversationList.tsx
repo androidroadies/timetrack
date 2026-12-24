@@ -1,11 +1,13 @@
 import { Bell, MessageSquarePlus, Search, Users, X } from 'lucide-react';
 import type { ChatConversation, ChatEmployee } from '@shared/chat';
+import type { ChatCall } from '@shared/chatCalls';
 import { ConversationItem } from './ConversationItem';
 import { EmployeeAvatar } from './EmployeeAvatar';
 
 export function ConversationList({
   conversations,
   employees = [],
+  activeCallsByConv = {},
   currentUserId,
   selectedId,
   searchQuery,
@@ -20,6 +22,7 @@ export function ConversationList({
 }: {
   conversations: ChatConversation[];
   employees?: ChatEmployee[];
+  activeCallsByConv?: Record<string, ChatCall>;
   currentUserId: string;
   selectedId: string | null;
   searchQuery: string;
@@ -141,6 +144,7 @@ export function ConversationList({
                 conversation={c}
                 currentUserId={currentUserId}
                 selected={c.id === selectedId}
+                hasActiveCall={Boolean(activeCallsByConv[c.id])}
                 onSelect={() => onSelect(c.id)}
               />
             ))}

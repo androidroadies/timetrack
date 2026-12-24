@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderOpen, MessageSquare, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
+import { FolderOpen, MessageSquare, PhoneCall, ShieldAlert, Sliders, UsersRound } from 'lucide-react';
 import type { ChatOrgSettings } from '../../../src/shared/chat';
 import { TableFrame, useTablePage } from '../../../src/shared/TableFrame';
 import { api } from '../api';
@@ -29,6 +29,8 @@ type AdminChatOverview = {
     totalAttachments: number;
     totalStorageBytes: number;
     openReports: number;
+    totalCalls?: number;
+    activeCalls?: number;
   };
   employees: Array<{
     id: string;
@@ -41,6 +43,7 @@ type AdminChatOverview = {
     chat_enabled: boolean;
     can_create_groups: boolean;
     can_share_files: boolean;
+    can_make_calls?: boolean;
   }>;
   groups: Array<{
     id: string;
@@ -195,6 +198,8 @@ export function AdminCommunicationPage({
       draftSettings.chat_enabled !== data.settings.chat_enabled ||
       draftSettings.allow_group_creation !== data.settings.allow_group_creation ||
       draftSettings.allow_file_sharing !== data.settings.allow_file_sharing ||
+      (draftSettings.allow_calls !== false) !== (data.settings.allow_calls !== false) ||
+      (draftSettings.allow_video_calls !== false) !== (data.settings.allow_video_calls !== false) ||
       draftSettings.allow_after_hours !== data.settings.allow_after_hours ||
       draftSettings.max_file_size_bytes !== data.settings.max_file_size_bytes ||
       draftSettings.message_retention_days !== data.settings.message_retention_days ||
@@ -229,7 +234,7 @@ export function AdminCommunicationPage({
 
   async function toggleEmployeePerm(
     email: string,
-    patch: { chat_enabled?: boolean; can_create_groups?: boolean; can_share_files?: boolean },
+    patch: { chat_enabled?: boolean; can_create_groups?: boolean; can_share_files?: boolean; can_make_calls?: boolean },
   ) {
     if (busyId) return;
     setBusyId(email);
@@ -335,7 +340,7 @@ export function AdminCommunicationPage({
         <>
           {section === 'overview' && (
             <>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
                 <StatCard
                   label="Chat-Enabled"
                   value={`${data.stats.chatEnabledEmployees} / ${data.stats.totalEmployees}`}
@@ -348,6 +353,11 @@ export function AdminCommunicationPage({
                   icon={<UsersRound size={15} className="muted" />}
                 />
                 <StatCard label="Total Messages" value={data.stats.totalMessages} />
+                <StatCard
+                  label="Calls (Live / Total)"
+                  value={`${data.stats.activeCalls ?? 0} / ${data.stats.totalCalls ?? 0}`}
+                  icon={<PhoneCall size={15} className="muted" />}
+                />
                 <StatCard
                   label="Attachment Storage"
                   value={formatBytes(data.stats.totalStorageBytes)}
@@ -389,6 +399,7 @@ export function AdminCommunicationPage({
                           <th>Chat Access</th>
                           <th>Create Groups</th>
                           <th>File Sharing</th>
+                          <th>Voice &amp; Video Calls</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -430,6 +441,15 @@ export function AdminCommunicationPage({
                                   disabled={rowBusy}
                                   aria-label={`Allow file sharing for ${emp.name}`}
                                   onChange={(e) => void toggleEmployeePerm(emp.email, { can_share_files: e.target.checked })}
+                                />
+                              </td>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={emp.can_make_calls !== false}
+                                  disabled={rowBusy}
+                                  aria-label={`Allow voice and video calls for ${emp.name}`}
+                                  onChange={(e) => void toggleEmployeePerm(emp.email, { can_make_calls: e.target.checked })}
                                 />
                               </td>
                             </tr>
@@ -697,6 +717,29 @@ export function AdminCommunicationPage({
                     type="checkbox"
                     checked={draftSettings.allow_file_sharing}
                     onChange={(e) => setDraftSettings({ ...draftSettings, allow_file_sharing: e.target.checked })}
+                  />
+                </label>
+                <label className="checkbox-row justify-between">
+                  <span>Allow voice &amp; group calls in chat</span>
+                  <input
+                    type="checkbox"
+                    checked={draftSettings.allow_calls !== false}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        allow_calls: e.target.checked,
+                        ...(e.target.checked ? {} : { allow_video_calls: false }),
+                      })
+                    }
+                  />
+                </label>
+                <label className="checkbox-row justify-between">
+                  <span>Allow video cameras during chat calls</span>
+                  <input
+                    type="checkbox"
+                    disabled={draftSettings.allow_calls === false}
+                    checked={draftSettings.allow_calls !== false && draftSettings.allow_video_calls !== false}
+                    onChange={(e) => setDraftSettings({ ...draftSettings, allow_video_calls: e.target.checked })}
                   />
                 </label>
                 <label className="checkbox-row justify-between">

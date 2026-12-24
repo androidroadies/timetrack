@@ -127,6 +127,8 @@ export interface ChatOrgSettings {
   chat_enabled: boolean;
   allow_group_creation: boolean;
   allow_file_sharing: boolean;
+  allow_calls?: boolean;
+  allow_video_calls?: boolean;
   max_file_size_bytes: number;
   allowed_file_types: string[];
   message_retention_days: number;

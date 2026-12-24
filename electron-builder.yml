@@ -57,6 +57,8 @@ mac:
         - arm64
   extendInfo:
     NSScreenCaptureUsageDescription: "Employee Monitor requires Screen Recording permission to capture authorized periodic screenshots during active monitoring sessions."
+    NSMicrophoneUsageDescription: "Sky Track requires Microphone access so you can join voice and video calls in team chat."
+    NSCameraUsageDescription: "Sky Track requires Camera access so you can share video during team chat calls."
     LSUIElement: false
 dmg:
   title: "${productName} ${version}"

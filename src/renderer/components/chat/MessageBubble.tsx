@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, CheckCheck, Copy, Forward, Pencil, Pin, Reply, Smile, Trash2 } from 'lucide-react';
+import { Check, CheckCheck, Copy, Forward, Pencil, Phone, PhoneMissed, Pin, Reply, Smile, Trash2, Video } from 'lucide-react';
 import type { ChatAttachment, ChatMessage } from '@shared/chat';
 import { MessageAttachment } from './MessageAttachment';
 
@@ -35,6 +35,34 @@ export function MessageBubble({
   const isDeleted = Boolean(message.deleted_at);
   const isRead = (message.receipts ?? []).some((r) => Boolean(r.read_at));
   const isDelivered = (message.receipts ?? []).some((r) => Boolean(r.delivered_at));
+
+  if (message.message_type === 'system' && !isDeleted) {
+    const lower = message.content.toLowerCase();
+    const isMissed = lower.includes('missed') || lower.includes('declined');
+    const isVideo = lower.includes('video');
+    return (
+      <div className="flex justify-center py-0.5">
+        <div
+          className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium"
+          style={{
+            background: 'var(--dt-elevated)',
+            borderColor: 'var(--dt-border)',
+            color: isMissed ? 'var(--dt-danger-text)' : 'var(--dt-text-secondary)',
+          }}
+        >
+          {isMissed ? (
+            <PhoneMissed className="h-3 w-3 shrink-0" aria-hidden="true" />
+          ) : isVideo ? (
+            <Video className="h-3 w-3 shrink-0 text-[var(--dt-accent-text)]" aria-hidden="true" />
+          ) : lower.includes('call') ? (
+            <Phone className="h-3 w-3 shrink-0 text-emerald-500" aria-hidden="true" />
+          ) : null}
+          <span>{message.content}</span>
+          <span className="text-[10px] text-[var(--dt-text-muted)]">· {time}</span>
+        </div>
+      </div>
+    );
+  }
 
   const reactionCounts = new Map<string, number>();
   for (const r of message.reactions ?? []) {

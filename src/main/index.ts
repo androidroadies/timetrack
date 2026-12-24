@@ -10,6 +10,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
 } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
@@ -305,6 +306,9 @@ async function bootstrap(): Promise<void> {
     let lifetimePermissionUntil = 0;
     let shiftRequesterId: string | undefined;
     let choosingScreen = false;
+    let chatCallActive = false;
+    let activeChatCallId: string | null = null;
+    let choosingChatCallScreen = false;
     let screenLocked = false;
     let sleeping = false;
     let captureGeneration = 0;
@@ -459,55 +463,104 @@ async function bootstrap(): Promise<void> {
     const canCaptureLifetime = () => Date.now() < lifetimePermissionUntil && lifetimeRequestId === screenRequest?.id &&
       canSelectScreen() && monitor.state().status === 'monitoring';
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-      callback(contents === mainWindow?.webContents && permission === 'display-capture' &&
-        details.isMainFrame && ((!sharingScreen && canSelectScreen()) || canCaptureLifetime()));
+      const isMain = contents === mainWindow?.webContents && Boolean(details.isMainFrame);
+      if (isMain && permission === 'media' && chatCallActive) {
+        callback(true);
+        return;
+      }
+      if (isMain && permission === 'display-capture') {
+        callback((!sharingScreen && canSelectScreen()) || canCaptureLifetime() || (chatCallActive && !choosingChatCallScreen));
+        return;
+      }
+      callback(false);
     });
-    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
-      contents === mainWindow?.webContents && permission === 'display-capture' &&
-      details.isMainFrame && canSelectScreen(),
-    );
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => {
+      const isMain = contents === mainWindow?.webContents && Boolean(details.isMainFrame);
+      if (isMain && permission === 'media') return chatCallActive;
+      if (isMain && permission === 'display-capture') return canSelectScreen() || chatCallActive;
+      return false;
+    });
     session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
       const win = mainWindow;
-      if (!win || !request.frame || request.frame !== win.webContents.mainFrame || !request.userGesture ||
-          request.audioRequested || !request.videoRequested || !canSelectScreen() || choosingScreen || sharingScreen) {
+      if (!win || !request.frame || request.frame !== win.webContents.mainFrame || !request.userGesture || !request.videoRequested) {
         callback({});
         return;
       }
-      const generation = captureGeneration;
-      const pending = screenRequest;
-      choosingScreen = true;
-      void (async () => {
-        try {
-          const displays = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-          if (!displays.length || win.isDestroyed() || generation !== captureGeneration) return callback({});
-          const cancel = displays.length;
-          const { response } = await dialog.showMessageBox(win, {
-            title: 'Share your screen',
-            message: `Choose a display to share with ${pending?.requester_email}.`,
-            detail: 'Everything visible on the selected display can be seen. You can stop sharing from Sky Track or its tray menu.',
-            buttons: [...displays.map(source => `Share ${source.name}`), 'Cancel'],
-            defaultId: cancel,
-            cancelId: cancel,
-          });
-          const display = displays[response];
-          if (!display || generation !== captureGeneration || pending?.id !== screenRequest?.id ||
-              !canSelectScreen() || win.isDestroyed()) return callback({});
-          sharingScreen = true;
-          captureRequestId = pending?.id;
-          const identity = screen.getAllDisplays().find(item => String(item.id) === display.display_id && item.label);
-          captureDisplay = identity ? { id: display.display_id, label: identity.label } : undefined;
-          win.webContents.setBackgroundThrottling(false);
-          callback({ video: display });
-        } catch {
-          clearLiveScreen();
-          callback({});
-        } finally {
-          choosingScreen = false;
-        }
-      })();
+      // Branch 1: Admin Live Screen Monitoring approval
+      if (!request.audioRequested && canSelectScreen() && !choosingScreen && !sharingScreen) {
+        const generation = captureGeneration;
+        const pending = screenRequest;
+        choosingScreen = true;
+        void (async () => {
+          try {
+            const displays = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+            if (!displays.length || win.isDestroyed() || generation !== captureGeneration) return callback({});
+            const cancel = displays.length;
+            const { response } = await dialog.showMessageBox(win, {
+              title: 'Share your screen',
+              message: `Choose a display to share with ${pending?.requester_email}.`,
+              detail: 'Everything visible on the selected display can be seen. You can stop sharing from Sky Track or its tray menu.',
+              buttons: [...displays.map(source => `Share ${source.name}`), 'Cancel'],
+              defaultId: cancel,
+              cancelId: cancel,
+            });
+            const display = displays[response];
+            if (!display || generation !== captureGeneration || pending?.id !== screenRequest?.id ||
+                !canSelectScreen() || win.isDestroyed()) return callback({});
+            sharingScreen = true;
+            captureRequestId = pending?.id;
+            const identity = screen.getAllDisplays().find(item => String(item.id) === display.display_id && item.label);
+            captureDisplay = identity ? { id: display.display_id, label: identity.label } : undefined;
+            win.webContents.setBackgroundThrottling(false);
+            callback({ video: display });
+          } catch {
+            clearLiveScreen();
+            callback({});
+          } finally {
+            choosingScreen = false;
+          }
+        })();
+        return;
+      }
+      // Branch 2: Active Chat Call screen share
+      if (chatCallActive && !choosingChatCallScreen) {
+        const expectedCallId = activeChatCallId;
+        choosingChatCallScreen = true;
+        void (async () => {
+          try {
+            const displays = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+            if (!displays.length || win.isDestroyed() || !chatCallActive || activeChatCallId !== expectedCallId) {
+              return callback({});
+            }
+            const cancel = displays.length;
+            const { response } = await dialog.showMessageBox(win, {
+              title: 'Share screen in call',
+              message: 'Choose a display to share in your team call.',
+              detail: 'Participants in this call will see everything on the selected display until you stop sharing.',
+              buttons: [...displays.map(source => `Share ${source.name}`), 'Cancel'],
+              defaultId: cancel,
+              cancelId: cancel,
+            });
+            const display = displays[response];
+            if (!display || win.isDestroyed() || !chatCallActive || activeChatCallId !== expectedCallId) {
+              return callback({});
+            }
+            win.webContents.setBackgroundThrottling(false);
+            callback({ video: display });
+          } catch {
+            callback({});
+          } finally {
+            choosingChatCallScreen = false;
+          }
+        })();
+        return;
+      }
+      callback({});
     });
     ipcMain.handle('supabase:logout', async () => {
       stopLiveScreen();
+      chatCallActive = false;
+      activeChatCallId = null;
       const next = await monitor.logout();
       idleNotifier.dismiss();
       return next;
@@ -589,6 +642,29 @@ async function bootstrap(): Promise<void> {
             ? { width: Math.min(460, work.width - 40), height: Math.min(680, work.height - 40) }
             : { width: Math.min(440, work.width - 40), height: Math.min(610, work.height - 40) };
       mainWindow.setSize(target.width, target.height, true);
+    });
+    ipcMain.handle('supabase:chat-call-state', (event, active: unknown, callId: unknown) => {
+      if (!isMainFrame(event)) return;
+      chatCallActive = active === true;
+      activeChatCallId = chatCallActive && typeof callId === 'string' && callId.trim() ? callId.trim() : null;
+      if (chatCallActive) {
+        mainWindow?.webContents.setBackgroundThrottling(false);
+      }
+    });
+    ipcMain.handle('supabase:chat-media-permission', async (event, kind: unknown) => {
+      if (!isMainFrame(event) || (kind !== 'microphone' && kind !== 'camera')) {
+        return { granted: false, status: 'denied' };
+      }
+      if (process.platform !== 'darwin') {
+        return { granted: true, status: 'granted' };
+      }
+      const status = systemPreferences.getMediaAccessStatus(kind);
+      if (status === 'granted') return { granted: true, status };
+      if (status === 'not-determined') {
+        const granted = await systemPreferences.askForMediaAccess(kind);
+        return { granted, status: granted ? 'granted' : 'denied' };
+      }
+      return { granted: false, status };
     });
     ipcMain.handle('supabase:chat-download', async (_event, attachmentId: unknown, suggestedFileName: unknown) => {
       if (typeof attachmentId !== 'string' || !attachmentId.trim()) {

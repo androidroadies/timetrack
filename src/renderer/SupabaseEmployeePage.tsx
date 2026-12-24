@@ -34,6 +34,11 @@ import type { AppUpdateState, SupabaseDesktopApi, SupabaseDesktopState } from '@
 import { EmployeeLiveScreen } from './EmployeeLiveScreen';
 import { DesktopChatPanel } from './components/chat/DesktopChatPanel';
 import { UnreadBadge } from './components/chat/UnreadBadge';
+import { ActiveCallView } from './components/chat/calls/ActiveCallView';
+import { CallAudioMixer } from './components/chat/calls/CallAudioMixer';
+import { CallFloatingBar } from './components/chat/calls/CallFloatingBar';
+import { IncomingCallOverlay } from './components/chat/calls/IncomingCallOverlay';
+import { useChatCalls } from './hooks/useChatCalls';
 import { useDesktopChat } from './hooks/useDesktopChat';
 
 const bridge = (window as unknown as { supabaseDesktop: SupabaseDesktopApi }).supabaseDesktop;
@@ -137,6 +142,47 @@ export function SupabaseEmployeePage() {
     activeTab,
     onNotificationOpenConversation: handleOpenFromNotification,
   });
+
+  const handleExpandForCall = useCallback(() => {
+    setActiveTab('chat');
+    setChatExpanded(true);
+    void bridge.chatSetWindowMode?.('chat_expanded').catch(() => undefined);
+  }, []);
+
+  const calls = useChatCalls({
+    bridge,
+    userEmail: state?.user?.email ?? null,
+    notificationPrefs: {
+      dnd_enabled: Boolean(chat.myPermissions?.dnd_enabled),
+      show_previews: chat.myPermissions?.show_previews !== false,
+      sound_enabled: chat.myPermissions?.sound_enabled !== false,
+    },
+    bootstrapActiveCallsByConv: chat.activeCallsByConv,
+    bootstrapIncomingCalls: chat.incomingCalls,
+    onCallEndedRefreshChat: chat.refreshConversationMessages,
+    onExpandForCall: handleExpandForCall,
+  });
+
+  const activeCallConversation = calls.activeCall
+    ? chat.conversations.find((c) => c.id === calls.activeCall?.conversation_id) ?? null
+    : null;
+  const activeCallTitle = (() => {
+    if (!calls.activeCall) return '';
+    if (calls.activeCall.mode === 'group') {
+      return activeCallConversation?.name || calls.activeCall.conversation_name || 'Group Call';
+    }
+    const meLower = state?.user?.email?.toLowerCase() ?? '';
+    const peer = calls.activeCall.participants.find((p) => p.employee_email !== meLower);
+    return peer?.name || peer?.employee_email || calls.activeCall.initiated_by_name || 'Voice Call';
+  })();
+  const canEndActiveCallForAll = Boolean(
+    calls.activeCall &&
+      state?.user &&
+      (calls.activeCall.initiated_by === state.user.email.toLowerCase() ||
+        activeCallConversation?.my_role === 'owner' ||
+        activeCallConversation?.my_role === 'admin'),
+  );
+  const allowVideoCalls = chat.orgSettings?.allow_video_calls !== false;
 
   const switchTab = (next: 'time_tracking' | 'chat') => {
     setActiveTab(next);
@@ -475,6 +521,74 @@ export function SupabaseEmployeePage() {
         </div>
       )}
 
+      {/* Always-mounted remote call audio mixer while a call is active */}
+      {state?.user && calls.activeCall && <CallAudioMixer remotePeers={calls.remotePeers} />}
+
+      {/* Minimized Persistent Call Bar (works on both Chat & Time Tracking tabs) */}
+      {state?.user && calls.activeCall && calls.minimized && (
+        <CallFloatingBar
+          call={calls.activeCall}
+          title={activeCallTitle}
+          elapsedSeconds={calls.elapsedSeconds}
+          audioMuted={calls.audioMuted}
+          videoEnabled={calls.videoEnabled}
+          allowVideoCalls={allowVideoCalls}
+          onToggleMute={() => void calls.toggleMute()}
+          onToggleCamera={() => void calls.toggleCamera()}
+          onExpand={() => calls.setMinimized(false)}
+          onLeave={() => void calls.leaveCall()}
+        />
+      )}
+
+      {/* Incoming Call Ringing Overlay (works on both Chat & Time Tracking tabs) */}
+      {state?.user && calls.incomingCall && (
+        <IncomingCallOverlay
+          call={calls.incomingCall}
+          allowVideoCalls={allowVideoCalls}
+          busy={calls.busy}
+          onAcceptVoice={() => void calls.joinCall(calls.incomingCall!.id, false)}
+          onAcceptVideo={() => void calls.joinCall(calls.incomingCall!.id, true)}
+          onDecline={() => void calls.declineIncomingCall(calls.incomingCall!.id)}
+        />
+      )}
+
+      {/* Full Active Call View */}
+      {state?.user && calls.activeCall && !calls.minimized && (
+        <ActiveCallView
+          call={calls.activeCall}
+          title={activeCallTitle}
+          currentUserEmail={state.user.email}
+          currentUserName={state.user.name}
+          elapsedSeconds={calls.elapsedSeconds}
+          remotePeers={calls.remotePeers}
+          localCameraStream={calls.localCameraStream}
+          localScreenStream={calls.localScreenStream}
+          audioMuted={calls.audioMuted}
+          videoEnabled={calls.videoEnabled}
+          screenSharing={calls.screenSharing}
+          allowVideoCalls={allowVideoCalls}
+          canEndForAll={canEndActiveCallForAll}
+          callNotice={calls.callNotice}
+          callError={calls.callError}
+          audioDevices={calls.audioDevices}
+          videoDevices={calls.videoDevices}
+          selectedAudioDeviceId={calls.selectedAudioDeviceId}
+          selectedVideoDeviceId={calls.selectedVideoDeviceId}
+          onToggleMute={() => void calls.toggleMute()}
+          onToggleCamera={() => void calls.toggleCamera()}
+          onToggleScreenShare={() => void calls.toggleScreenShare()}
+          onSwitchAudioDevice={(id) => void calls.switchAudioDevice(id)}
+          onSwitchVideoDevice={(id) => void calls.switchVideoDevice(id)}
+          onMinimize={() => calls.setMinimized(true)}
+          onLeave={() => void calls.leaveCall()}
+          onEndForAll={() => void calls.endCallForAll()}
+          onDismissNotice={() => {
+            calls.clearCallNotice();
+            calls.clearCallError();
+          }}
+        />
+      )}
+
       {/* Main Content Body */}
       {isChatView && state?.user ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -490,6 +604,7 @@ export function SupabaseEmployeePage() {
               messagesByConv={chat.messagesByConv}
               hasMoreByConv={chat.hasMoreByConv}
               typingByConv={chat.typingByConv}
+              activeCallsByConv={calls.activeCallsByConv}
               orgSettings={chat.orgSettings}
               notificationPrefs={{
                 dnd_enabled: Boolean(chat.myPermissions?.dnd_enabled),
@@ -497,13 +612,17 @@ export function SupabaseEmployeePage() {
                 sound_enabled: chat.myPermissions?.sound_enabled !== false,
               }}
               canCreateGroups={chat.myPermissions?.can_create_groups !== false}
+              canMakeCalls={chat.myPermissions?.can_make_calls !== false}
+              inCall={Boolean(calls.activeCall)}
               uploads={chat.uploads}
               loading={chat.loading}
               connected={chat.connected}
-              error={chat.chatError}
+              error={calls.callError || chat.chatError}
               expanded={chatExpanded}
               onToggleExpand={toggleChatExpanded}
               onSelectConversation={chat.selectConversation}
+              onStartCall={calls.startCall}
+              onJoinCall={calls.joinCall}
               onSendMessage={chat.sendMessage}
               onEditMessage={chat.editMessage}
               onDeleteMessage={chat.deleteMessage}
