@@ -20,7 +20,14 @@ export type Session = {
 export function readSession(): Session | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(sessionKey) ?? 'null') as Session | null;
-    if (value?.token && Date.parse(value.expires) > Date.now()) return value;
+    if (
+      value?.token &&
+      value.user &&
+      typeof value.user === 'object' &&
+      Date.parse(value.expires) > Date.now()
+    ) {
+      return value;
+    }
   } catch { /* Ignore invalid local state. */ }
   sessionStorage.removeItem(sessionKey);
   return null;

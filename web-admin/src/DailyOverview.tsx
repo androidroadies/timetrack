@@ -1,12 +1,13 @@
 import { CheckCircle2, Clock, LogOut, Users } from 'lucide-react';
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { TableFrame, useTablePage } from '../../src/shared/TableFrame';
 import type { Activity as DailyActivity, DailyUsage, Segment, Settings, UsageEntry, User } from './api';
 import { EmptyState, LoadingState, SearchInput } from './components';
 import { formatTime12h, getLocalDateString, getZonedHourAndMinutes } from './formatters';
 import { employeeDailyActivity } from './reportUtils';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const WorkTrends = lazy(() => import('./WorkTrends').then(m => ({ default: m.WorkTrends })));
+const WorkTrends = lazyWithRetry(() => import('./WorkTrends').then(m => ({ default: m.WorkTrends })));
 
 type SortKey = 'name' | 'punch_in' | 'punch_out' | 'working_seconds' | 'online_seconds' | 'monitored_seconds' | 'productive_seconds';
 

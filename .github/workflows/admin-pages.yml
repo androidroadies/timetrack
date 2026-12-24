@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'web-admin/**'
+      - 'src/shared/**'
       - 'vite.admin.config.ts'
       - 'tsconfig.admin.json'
       - 'package.json'
@@ -37,7 +38,8 @@ jobs:
         run: |
           npm run build:admin
           mkdir -p web-admin-dist/admin
-          sed 's|./assets/|../assets/|g' web-admin-dist/index.html > web-admin-dist/admin/index.html
+          sed 's|./admin-site/assets/|../admin-site/assets/|g' web-admin-dist/index.html > web-admin-dist/admin/index.html
+          touch web-admin-dist/.nojekyll
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

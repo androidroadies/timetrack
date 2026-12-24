@@ -70,7 +70,7 @@ export function SettingsPage({
   async function downloadMacWebsiteBlockProfile() {
     await run(async () => {
       const { settings: latest } = await call<{ settings: Dashboard['settings'] }>('settings');
-      if (!latest.blocked_urls) throw new Error('The workspace blocklist is unavailable.');
+      if (!Array.isArray(latest?.blocked_urls)) throw new Error('The workspace blocklist is unavailable.');
       const profile = await macWebsiteBlockProfile(latest.organization_id, latest.blocked_urls);
       const url = URL.createObjectURL(new Blob([profile], { type: 'application/x-apple-aspen-config' }));
       const link = document.createElement('a');
@@ -188,7 +188,7 @@ export function SettingsPage({
           </div>
         </section>
 
-        {settings.blocked_urls !== undefined && (
+        {Array.isArray(settings.blocked_urls) && (
           <section className="settings-card full-span">
             <div className="settings-card-head">
               <h2>Website blocking</h2>
@@ -265,7 +265,7 @@ export function SettingsPage({
                     type="checkbox"
                     name="working_days"
                     value={d.id}
-                    defaultChecked={settings.working_days.includes(d.id)}
+                    defaultChecked={Array.isArray(settings.working_days) && settings.working_days.includes(d.id)}
                   />
                   <span>{d.label}</span>
                 </label>

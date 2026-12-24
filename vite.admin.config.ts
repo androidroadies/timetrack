@@ -11,7 +11,11 @@ export default defineConfig(({ mode }) => {
     root,
     base: './',
     plugins: [react(), tailwindcss()],
-    build: { outDir: path.resolve(import.meta.dirname, 'web-admin-dist'), emptyOutDir: true },
+    build: {
+      outDir: path.resolve(import.meta.dirname, 'web-admin-dist'),
+      assetsDir: 'admin-site/assets',
+      emptyOutDir: true,
+    },
     server: {
       port: 5174,
       proxy: VITE_SUPABASE_URL ? {

@@ -1,25 +1,26 @@
 import { auditDevice, auditDeviceKey, filterAuditLogs, formatActionLabel } from './audit';
 import { DailyOverview } from './DailyOverview';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const AlertsPage = lazy(() => import('./AlertsPage').then(m => ({ default: m.AlertsPage })));
-const DevicesPage = lazy(() => import('./DevicesPage').then(m => ({ default: m.DevicesPage })));
-const EmployeeDetailDrawer = lazy(() => import('./EmployeeDetailDrawer').then(m => ({ default: m.EmployeeDetailDrawer })));
-const GalleryPage = lazy(() => import('./GalleryPage').then(m => ({ default: m.GalleryPage })));
-const LandingPage = lazy(() => import('./LandingPage').then(m => ({ default: m.LandingPage })));
-const ReportPage = lazy(() => import('./ReportPage').then(m => ({ default: m.ReportPage })));
-const ScreenshotLightbox = lazy(() => import('./ScreenshotLightbox').then(m => ({ default: m.ScreenshotLightbox })));
-const SettingsPage = lazy(() => import('./SettingsPage').then(m => ({ default: m.SettingsPage })));
-const WorkSchedulePage = lazy(() => import('./attendance/WorkSchedulePage').then(m => ({ default: m.WorkSchedulePage })));
-const AttendanceReportsPage = lazy(() => import('./attendance/AttendanceReportsPage').then(m => ({ default: m.AttendanceReportsPage })));
-const BreakManagementPage = lazy(() => import('./attendance/BreakManagementPage').then(m => ({ default: m.BreakManagementPage })));
-const LeaveManagementPage = lazy(() => import('./attendance/LeaveManagementPage').then(m => ({ default: m.LeaveManagementPage })));
-const AttendanceSettingsPage = lazy(() => import('./attendance/AttendanceSettingsPage').then(m => ({ default: m.AttendanceSettingsPage })));
-const AdminCommunicationPage = lazy(() => import('./communication/AdminCommunicationPage').then(m => ({ default: m.AdminCommunicationPage })));
-const SuperAdminPage = lazy(() => import('./SuperAdminPage').then(m => ({ default: m.SuperAdminPage })));
-const TeamsPage = lazy(() => import('./teams/TeamsPage').then(m => ({ default: m.TeamsPage })));
-const TimelinePage = lazy(() => import('./TimelinePage').then(m => ({ default: m.TimelinePage })));
+const AlertsPage = lazyWithRetry(() => import('./AlertsPage').then(m => ({ default: m.AlertsPage })));
+const DevicesPage = lazyWithRetry(() => import('./DevicesPage').then(m => ({ default: m.DevicesPage })));
+const EmployeeDetailDrawer = lazyWithRetry(() => import('./EmployeeDetailDrawer').then(m => ({ default: m.EmployeeDetailDrawer })));
+const GalleryPage = lazyWithRetry(() => import('./GalleryPage').then(m => ({ default: m.GalleryPage })));
+const LandingPage = lazyWithRetry(() => import('./LandingPage').then(m => ({ default: m.LandingPage })));
+const ReportPage = lazyWithRetry(() => import('./ReportPage').then(m => ({ default: m.ReportPage })));
+const ScreenshotLightbox = lazyWithRetry(() => import('./ScreenshotLightbox').then(m => ({ default: m.ScreenshotLightbox })));
+const SettingsPage = lazyWithRetry(() => import('./SettingsPage').then(m => ({ default: m.SettingsPage })));
+const WorkSchedulePage = lazyWithRetry(() => import('./attendance/WorkSchedulePage').then(m => ({ default: m.WorkSchedulePage })));
+const AttendanceReportsPage = lazyWithRetry(() => import('./attendance/AttendanceReportsPage').then(m => ({ default: m.AttendanceReportsPage })));
+const BreakManagementPage = lazyWithRetry(() => import('./attendance/BreakManagementPage').then(m => ({ default: m.BreakManagementPage })));
+const LeaveManagementPage = lazyWithRetry(() => import('./attendance/LeaveManagementPage').then(m => ({ default: m.LeaveManagementPage })));
+const AttendanceSettingsPage = lazyWithRetry(() => import('./attendance/AttendanceSettingsPage').then(m => ({ default: m.AttendanceSettingsPage })));
+const AdminCommunicationPage = lazyWithRetry(() => import('./communication/AdminCommunicationPage').then(m => ({ default: m.AdminCommunicationPage })));
+const SuperAdminPage = lazyWithRetry(() => import('./SuperAdminPage').then(m => ({ default: m.SuperAdminPage })));
+const TeamsPage = lazyWithRetry(() => import('./teams/TeamsPage').then(m => ({ default: m.TeamsPage })));
+const TimelinePage = lazyWithRetry(() => import('./TimelinePage').then(m => ({ default: m.TimelinePage })));
 
 import {
   AlertBanner,
@@ -27,6 +28,7 @@ import {
   type BadgeTone,
   ConfirmDialog,
   EmptyState,
+  ErrorBoundary,
   LoadingState,
   Modal,
   PanelHeader,
@@ -276,7 +278,7 @@ function App() {
 
   const token = session?.token;
   const isManager = session?.user.role === 'manager';
-  const zone = data?.settings.timezone ?? 'Asia/Kolkata';
+  const zone = data?.settings?.timezone ?? 'Asia/Kolkata';
   const attendanceOrganizationId = selectedOrg?.id ?? session?.user.organization_id;
   const pageTitle = adminRoutes.find(route => route.id === tab)?.label ?? tab;
 
@@ -629,7 +631,7 @@ function App() {
   const today = dateKey(zone);
   const selectedOverviewDate = overviewDate || today;
   const activity = useMemo(() => (data?.activities ?? []).filter(a => a.local_date === selectedOverviewDate), [data?.activities, selectedOverviewDate]);
-  const onlineWindow = Math.max(180, (data?.settings.sync_interval_seconds ?? 60) * 3) * 1000;
+  const onlineWindow = Math.max(180, (data?.settings?.sync_interval_seconds ?? 60) * 3) * 1000;
 
   const isUserOnline = useCallback(
     (id: string) => devices.some(d => d.user_id === id && Date.now() - Date.parse(d.last_seen) < onlineWindow),
@@ -1179,6 +1181,7 @@ function App() {
             </>
           )}
 
+          <ErrorBoundary resetKey={tab}>
           <Suspense fallback={<section className="panel"><LoadingState message="Loading module…" /></section>}>
           {data && tab === 'Devices' && allowedRouteIds.has(tab) && (
             <DevicesPage
@@ -1217,7 +1220,7 @@ function App() {
           )}
           {data && tab === 'Gallery' && allowedRouteIds.has(tab) && (
             <GalleryPage
-              key={data.settings.organization_id}
+              key={data.settings?.organization_id ?? 'default'}
               users={users}
               zone={zone}
               currentUserId={session.user.user_id}
@@ -1233,7 +1236,7 @@ function App() {
               }}
             />
           )}
-          {data && tab === 'Settings' && allowedRouteIds.has(tab) && (
+          {data && data.settings && tab === 'Settings' && allowedRouteIds.has(tab) && (
             <SettingsPage
               settings={data.settings}
               zone={zone}
@@ -1317,6 +1320,7 @@ function App() {
             />
           )}
           </Suspense>
+          </ErrorBoundary>
 
           {data && tab === 'Employees' && allowedRouteIds.has(tab) && (
             <section className="panel">
@@ -1830,45 +1834,53 @@ function App() {
       )}
 
       {lightbox && (
-        <Suspense fallback={null}>
-          <ScreenshotLightbox
-            shots={lightbox.shots}
-            index={lightbox.index}
-            appLogs={lightbox.appLogs}
-            userName={lightbox.userId ? userMap.get(lightbox.userId)?.name : undefined}
-            timezone={zone}
-            canFlag={!isManager}
-            flaggingShotId={flaggingShotId}
-            onFlagShot={handleFlagLightboxShot}
-            onChangeIndex={nextIndex => setLightbox(prev => (prev ? { ...prev, index: nextIndex } : prev))}
-            onClose={() => setLightbox(null)}
-          />
-        </Suspense>
+        <ErrorBoundary resetKey={lightbox.index} onReset={() => setLightbox(null)}>
+          <Suspense fallback={null}>
+            <ScreenshotLightbox
+              shots={lightbox.shots}
+              index={lightbox.index}
+              appLogs={lightbox.appLogs}
+              userName={lightbox.userId ? userMap.get(lightbox.userId)?.name : undefined}
+              timezone={zone}
+              canFlag={!isManager}
+              flaggingShotId={flaggingShotId}
+              onFlagShot={handleFlagLightboxShot}
+              onChangeIndex={nextIndex => setLightbox(prev => (prev ? { ...prev, index: nextIndex } : prev))}
+              onClose={() => setLightbox(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {panelUser && data && (
-        <Suspense fallback={null}>
-          <EmployeeDetailDrawer
-            key={JSON.stringify([data.settings.organization_id, panelUser.user.user_id, panelUser.date ?? selectedOverviewDate])}
-            user={userMap.get(panelUser.user.user_id) ?? panelUser.user}
-            date={panelUser.date ?? selectedOverviewDate}
-            timezone={zone}
-            onlineWindow={onlineWindow}
-            devices={devices}
-            activities={data.activities}
-            teams={orgTeams}
-            canLiveScreen={!isManager}
-            canUnassignTeam={!isManager}
-            onAssignTeam={(userId, nextTeamId) => assignEmployeeTeamInline(userId, nextTeamId)}
-            loadGallery={loadEmployeeGallery}
-            liveScreenCall={call}
-            onClose={() => setPanelUser(null)}
-          />
-        </Suspense>
+        <ErrorBoundary resetKey={panelUser.user.user_id} onReset={() => setPanelUser(null)}>
+          <Suspense fallback={null}>
+            <EmployeeDetailDrawer
+              key={JSON.stringify([data.settings?.organization_id, panelUser.user.user_id, panelUser.date ?? selectedOverviewDate])}
+              user={userMap.get(panelUser.user.user_id) ?? panelUser.user}
+              date={panelUser.date ?? selectedOverviewDate}
+              timezone={zone}
+              onlineWindow={onlineWindow}
+              devices={devices}
+              activities={data.activities}
+              teams={orgTeams}
+              canLiveScreen={!isManager}
+              canUnassignTeam={!isManager}
+              onAssignTeam={(userId, nextTeamId) => assignEmployeeTeamInline(userId, nextTeamId)}
+              loadGallery={loadEmployeeGallery}
+              liveScreenCall={call}
+              onClose={() => setPanelUser(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
       </div>
     </>
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary fullScreen>
+    <App />
+  </ErrorBoundary>,
+);

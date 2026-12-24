@@ -3,6 +3,7 @@ export { Badge, type BadgeTone } from './Badge';
 export { ConfirmDialog } from './ConfirmDialog';
 export { EmployeeMultiPicker } from './EmployeeMultiPicker';
 export { EmptyState } from './EmptyState';
+export { ErrorBoundary } from './ErrorBoundary';
 export { LoadingState } from './LoadingState';
 export { Modal } from './Modal';
 export { Pagination } from './Pagination';

@@ -235,7 +235,12 @@ export function TeamsPage({
     try {
       const res = await call<TeamDetailPayload>('get_team_details', { teamId: targetId });
       if (reqId !== detailReqRef.current) return;
-      setDetail(res);
+      setDetail({
+        ...res,
+        members: Array.isArray(res.members) ? res.members : [],
+        childTeams: Array.isArray(res.childTeams) ? res.childTeams : [],
+        alertRules: Array.isArray(res.alertRules) ? res.alertRules : [],
+      });
       setSelectedMemberIds([]);
       if (!res.isUnassigned && res.effectiveTrackingSettings) {
         const own = res.trackingSettings;
