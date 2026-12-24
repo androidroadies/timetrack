@@ -197,17 +197,6 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
     }
   }, [approve, checkedIn, inbox.iceServers, pending, reopensWithLifetime, shiftApproval]);
 
-  async function revokeLifetime() {
-    stop();
-    try {
-      await bridge.revokeLifetimeScreen();
-      setLifetimeApproval(undefined);
-      setMessage('Lifetime approval revoked.');
-    } catch {
-      setMessage('Could not remove the saved approval. Try revoking it again.');
-    }
-  }
-
   async function decline() {
     const id = inbox.request?.id;
     if (!id) return;
@@ -219,8 +208,7 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
 
   const lifetimeOnly = inbox.lifetimeOnly === true || !!lifetimeApproval;
   const showRequest = pending && !reopensWithLifetime;
-  const showLifetimeStatus = !sharing && !shiftApproval && Boolean(lifetimeApproval);
-  const showPanel = showRequest || (!sharing && shiftApproval) || showLifetimeStatus || message;
+  const showPanel = showRequest || (!sharing && shiftApproval) || message;
   const panel = showPanel ? (
     <section
       className="mt-2 rounded-xl border p-3 text-xs"
@@ -309,24 +297,6 @@ export function EmployeeLiveScreen({ bridge, checkedIn }: { bridge: SupabaseDesk
             onClick={() => stop('Shift approval revoked.')}
           >
             Revoke shift approval
-          </button>
-        </div>
-      )}
-      {showLifetimeStatus && lifetimeApproval && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold text-[var(--dt-accent-text)]">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Lifetime screen access active</span>
-          </div>
-          <p className="text-[var(--dt-text-secondary)]">
-            {lifetimeApproval.adminEmail} can reopen live view while you’re checked in. No viewer is connected.
-          </p>
-          <button
-            type="button"
-            className="dt-btn-secondary rounded-lg px-3 py-1.5 text-xs font-semibold"
-            onClick={() => void revokeLifetime()}
-          >
-            Revoke lifetime approval
           </button>
         </div>
       )}
