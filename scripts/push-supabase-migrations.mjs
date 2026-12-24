@@ -7,11 +7,19 @@ const token = process.env.SUPABASE_ACCESS_TOKEN
 if (ref !== 'kiwiwaulrwquokzukdsn' || !token) throw new Error('Expected the timetrack project and a Supabase access token.')
 
 // The session pooler supports IPv4 and preserves the role across statements.
-const response = await fetch(`https://api.supabase.com/v1/projects/${ref}/cli/login-role`, {
+const requestLogin = () => fetch(`https://api.supabase.com/v1/projects/${ref}/cli/login-role`, {
   method: 'POST',
   headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
   body: JSON.stringify({ read_only: false }),
 })
+let response = await requestLogin()
+// Supabase sometimes answers with a brief 5xx. Nothing has touched the database yet, so asking again is safe.
+for (const seconds of [5, 15, 30, 60]) {
+  if (response.status < 500) break
+  console.log(`Temporary database login returned HTTP ${response.status}. Trying again in ${seconds}s.`)
+  await new Promise(resolve => setTimeout(resolve, seconds * 1000))
+  response = await requestLogin()
+}
 if (!response.ok) throw new Error(`Could not create temporary database login (HTTP ${response.status}).`)
 const { role, password } = await response.json()
 if (typeof role !== 'string' || !/^[a-z_][a-z0-9_]*$/.test(role) || typeof password !== 'string' || !password) {
