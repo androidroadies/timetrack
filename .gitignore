@@ -15,3 +15,4 @@ web-admin/.env.local
 supabase/.temp/
 server/.env
 storage/
+database/mariadb/*_data.sql
