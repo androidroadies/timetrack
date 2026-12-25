@@ -272,7 +272,7 @@ var S3StorageAdapter = class {
   }
 };
 function getS3ConfigFromEnv(env = process.env) {
-  const bucket = env.AWS_S3_BUCKET?.trim() || "";
+  const bucket = env.AWS_S3_BUCKET?.trim() || env.AWS_BUCKET?.trim() || "";
   const screenshotsBucket = env.AWS_S3_BUCKET_SCREENSHOTS?.trim() || "";
   const chatBucket = env.AWS_S3_BUCKET_CHAT?.trim() || "";
   const hasAnyBucket = Boolean(bucket || screenshotsBucket && chatBucket);
@@ -287,7 +287,7 @@ function getS3ConfigFromEnv(env = process.env) {
     screenshotsBucket: screenshotsBucket || void 0,
     chatBucket: chatBucket || void 0,
     endpoint: env.AWS_S3_ENDPOINT?.trim() || void 0,
-    forcePathStyle: String(env.AWS_S3_FORCE_PATH_STYLE || "").toLowerCase() === "true"
+    forcePathStyle: String(env.AWS_S3_FORCE_PATH_STYLE || env.AWS_USE_PATH_STYLE_ENDPOINT || "").toLowerCase() === "true"
   };
 }
 
@@ -296,8 +296,16 @@ loadEnvFile();
 async function main() {
   const cfg = getS3ConfigFromEnv();
   if (!cfg) {
+    const detected = [
+      `AWS_REGION=${Boolean(process.env.AWS_REGION?.trim())}`,
+      `AWS_DEFAULT_REGION=${Boolean(process.env.AWS_DEFAULT_REGION?.trim())}`,
+      `AWS_S3_BUCKET=${Boolean(process.env.AWS_S3_BUCKET?.trim())}`,
+      `AWS_BUCKET=${Boolean(process.env.AWS_BUCKET?.trim())}`,
+      `AWS_ACCESS_KEY_ID=${Boolean(process.env.AWS_ACCESS_KEY_ID?.trim())}`,
+      `AWS_SECRET_ACCESS_KEY=${Boolean(process.env.AWS_SECRET_ACCESS_KEY?.trim())}`
+    ].join(", ");
     console.error(
-      "S3 is not configured. Set AWS_REGION and AWS_S3_BUCKET (or AWS_S3_BUCKET_SCREENSHOTS + AWS_S3_BUCKET_CHAT)."
+      `S3 is not configured. Set AWS_REGION and AWS_S3_BUCKET (or AWS_BUCKET). Detected: ${detected}`
     );
     process.exit(1);
   }

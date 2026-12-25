@@ -123,6 +123,20 @@ describe('S3StorageAdapter', () => {
       endpoint: undefined,
       forcePathStyle: false,
     });
+    expect(
+      getS3ConfigFromEnv({
+        AWS_DEFAULT_REGION: 'eu-north-1',
+        AWS_BUCKET: 'skytimetrack',
+        AWS_USE_PATH_STYLE_ENDPOINT: 'false',
+      }),
+    ).toEqual({
+      region: 'eu-north-1',
+      bucket: 'skytimetrack',
+      screenshotsBucket: undefined,
+      chatBucket: undefined,
+      endpoint: undefined,
+      forcePathStyle: false,
+    });
   });
 
   it('rejects unsupported logical buckets', async () => {

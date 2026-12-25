@@ -7,8 +7,16 @@ loadEnvFile();
 async function main() {
   const cfg = getS3ConfigFromEnv();
   if (!cfg) {
+    const detected = [
+      `AWS_REGION=${Boolean(process.env.AWS_REGION?.trim())}`,
+      `AWS_DEFAULT_REGION=${Boolean(process.env.AWS_DEFAULT_REGION?.trim())}`,
+      `AWS_S3_BUCKET=${Boolean(process.env.AWS_S3_BUCKET?.trim())}`,
+      `AWS_BUCKET=${Boolean(process.env.AWS_BUCKET?.trim())}`,
+      `AWS_ACCESS_KEY_ID=${Boolean(process.env.AWS_ACCESS_KEY_ID?.trim())}`,
+      `AWS_SECRET_ACCESS_KEY=${Boolean(process.env.AWS_SECRET_ACCESS_KEY?.trim())}`,
+    ].join(', ');
     console.error(
-      'S3 is not configured. Set AWS_REGION and AWS_S3_BUCKET (or AWS_S3_BUCKET_SCREENSHOTS + AWS_S3_BUCKET_CHAT).',
+      `S3 is not configured. Set AWS_REGION and AWS_S3_BUCKET (or AWS_BUCKET). Detected: ${detected}`,
     );
     process.exit(1);
   }

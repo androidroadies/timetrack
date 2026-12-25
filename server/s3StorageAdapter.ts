@@ -233,7 +233,7 @@ export class S3StorageAdapter {
 }
 
 export function getS3ConfigFromEnv(env: NodeJS.ProcessEnv = process.env): S3StorageConfig | null {
-  const bucket = env.AWS_S3_BUCKET?.trim() || '';
+  const bucket = env.AWS_S3_BUCKET?.trim() || env.AWS_BUCKET?.trim() || '';
   const screenshotsBucket = env.AWS_S3_BUCKET_SCREENSHOTS?.trim() || '';
   const chatBucket = env.AWS_S3_BUCKET_CHAT?.trim() || '';
   const hasAnyBucket = Boolean(bucket || (screenshotsBucket && chatBucket));
@@ -250,6 +250,7 @@ export function getS3ConfigFromEnv(env: NodeJS.ProcessEnv = process.env): S3Stor
     screenshotsBucket: screenshotsBucket || undefined,
     chatBucket: chatBucket || undefined,
     endpoint: env.AWS_S3_ENDPOINT?.trim() || undefined,
-    forcePathStyle: String(env.AWS_S3_FORCE_PATH_STYLE || '').toLowerCase() === 'true',
+    forcePathStyle:
+      String(env.AWS_S3_FORCE_PATH_STYLE || env.AWS_USE_PATH_STYLE_ENDPOINT || '').toLowerCase() === 'true',
   };
 }
