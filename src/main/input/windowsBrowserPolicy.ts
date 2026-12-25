@@ -10,46 +10,38 @@ const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'Wi
 const policyScript = String.raw`
 $ErrorActionPreference = 'Stop'
 $rules = ConvertFrom-Json $env:SKYTRACK_BROWSER_RULES
+$view = if ([Environment]::Is64BitOperatingSystem) {
+  [Microsoft.Win32.RegistryView]::Registry64
+} else {
+  [Microsoft.Win32.RegistryView]::Default
+}
 $user = [Microsoft.Win32.Registry]::CurrentUser
-$machine = [Microsoft.Win32.Registry]::LocalMachine
-$destination = if ($machineWrite) { $machine } else { $user }
+$machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+$rwRights = [System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::SetValue
+$rwCheck = [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree
 $statePath = 'Software\Sky Track\BrowserPolicy'
 $targets = @(
   @{ name = 'Chrome'; path = 'Software\Policies\Google\Chrome\URLBlocklist'; values = @($rules.chromium) },
   @{ name = 'Edge'; path = 'Software\Policies\Microsoft\Edge\URLBlocklist'; values = @($rules.chromium) },
   @{ name = 'Firefox'; path = 'Software\Policies\Mozilla\Firefox\WebsiteFilter\Block'; values = @($rules.firefox) }
 )
-$problems = [System.Collections.Generic.List[string]]::new()
-$requiresAdmin = $false
-foreach ($target in $targets) {
+
+function Test-AccessDenied($exception) {
+  $cause = $exception.GetBaseException()
+  return ($cause -is [UnauthorizedAccessException] -or $cause -is [System.Security.SecurityException])
+}
+
+function Write-PolicyToHive($destination, $target, [bool]$keepEmptyKey) {
+  $readState = $null
   $state = $null
   $policy = $null
-  $machinePolicy = $null
-  $machineState = $null
   try {
-    if (-not $machineWrite) {
-      $machineState = $machine.OpenSubKey($statePath)
-      $machineOwned = $machineState -and $machineState.GetValue($target.name)
-      $machinePolicy = $machine.OpenSubKey($target.path)
-      if ($machineOwned -or ($target.values.Count -gt 0 -and $machinePolicy -and $machinePolicy.ValueCount -gt 0)) {
-        $actual = if ($machinePolicy) { $machinePolicy.GetValueNames() | ForEach-Object { $machinePolicy.GetValue($_) } }
-        $missing = @($target.values | Where-Object { $actual -cnotcontains $_ })
-        if ($missing.Count -gt 0 -or ($machineOwned -and @($actual | Where-Object { $null -ne $_ }).Count -ne $target.values.Count)) {
-          if ($machineOwned) {
-            $requiresAdmin = $true
-            $problems.Add($target.name + ': administrator approval is needed to update the device policy')
-            continue
-          }
-          throw 'a machine policy already controls this blocklist'
-        }
-        # Machine policy takes precedence. Remove any previous Sky Track rules for this user.
-        $target.values = @()
-      }
-    }
-    $state = $destination.OpenSubKey($statePath)
-    $previous = if ($state) { $state.GetValue($target.name) } else { $null }
-    if (-not $previous -and $target.values.Count -eq 0) { continue }
-    $policy = $destination.OpenSubKey($target.path, $true)
+    $readState = $destination.OpenSubKey($statePath, $false)
+    $previous = if ($readState) { $readState.GetValue($target.name) } else { $null }
+    if ($readState) { $readState.Dispose(); $readState = $null }
+    if (-not $previous -and $target.values.Count -eq 0) { return 'noop' }
+
+    $policy = $destination.OpenSubKey($target.path, $rwCheck, $rwRights)
 
     # An interrupted write may leave either the previous or the next value in each slot.
     $owned = @{}
@@ -68,8 +60,8 @@ foreach ($target in $targets) {
       }
     }
 
-    if ($state) { $state.Dispose() }
-    $state = $destination.CreateSubKey($statePath)
+    $state = $destination.OpenSubKey($statePath, $rwCheck, $rwRights)
+    if (-not $state) { $state = $destination.CreateSubKey($statePath) }
     $journal = @()
     $desired = @()
     for ($i = 0; $i -lt $target.values.Count; $i++) {
@@ -95,26 +87,106 @@ foreach ($target in $targets) {
       if ($policy) {
         $policy.Dispose()
         $policy = $null
-        $destination.DeleteSubKey($target.path, $false)
+        if (-not $keepEmptyKey) {
+          $destination.DeleteSubKey($target.path, $false)
+        }
       }
       $state.DeleteValue($target.name, $false)
     } else {
       $state.SetValue($target.name, (ConvertTo-Json -InputObject $desired -Depth 4 -Compress))
     }
+    return 'ok'
   } catch {
-    $cause = $_.Exception.GetBaseException()
-    if (-not $machineWrite -and ($cause -is [UnauthorizedAccessException] -or $cause -is [System.Security.SecurityException])) {
-      $requiresAdmin = $true
-      $problems.Add($target.name + ': Windows requires administrator approval to apply the blocklist')
-    } else {
-      $problems.Add($target.name + ': ' + $_.Exception.Message)
+    if (Test-AccessDenied $_.Exception) {
+      return 'denied'
     }
+    throw
   } finally {
-    if ($machineState) { $machineState.Dispose() }
-    if ($machinePolicy) { $machinePolicy.Dispose() }
+    if ($readState) { $readState.Dispose() }
     if ($policy) { $policy.Dispose() }
     if ($state) { $state.Dispose() }
   }
+}
+
+function Clear-UserPolicyBestEffort($target) {
+  try {
+    $emptyTarget = @{ name = $target.name; path = $target.path; values = @() }
+    [void](Write-PolicyToHive $user $emptyTarget $false)
+  } catch {
+    # Machine policy already takes precedence.
+  }
+}
+
+$problems = [System.Collections.Generic.List[string]]::new()
+$requiresAdmin = $false
+try {
+  foreach ($target in $targets) {
+    $machinePolicy = $null
+    $machineState = $null
+    try {
+      if ($machineWrite) {
+        $outcome = Write-PolicyToHive $machine $target $true
+        if ($outcome -eq 'denied') {
+          throw 'Windows requires administrator approval to apply the blocklist'
+        }
+        continue
+      }
+
+      $machineState = $machine.OpenSubKey($statePath, $false)
+      $machineOwned = $machineState -and $machineState.GetValue($target.name)
+      $machinePolicy = $machine.OpenSubKey($target.path, $false)
+      if ($machineOwned -or ($target.values.Count -gt 0 -and $machinePolicy -and $machinePolicy.ValueCount -gt 0)) {
+        $actual = if ($machinePolicy) { $machinePolicy.GetValueNames() | ForEach-Object { $machinePolicy.GetValue($_) } }
+        $missing = @($target.values | Where-Object { $actual -cnotcontains $_ })
+        if ($missing.Count -gt 0 -or ($machineOwned -and @($actual | Where-Object { $null -ne $_ }).Count -ne $target.values.Count)) {
+          if ($machineOwned) {
+            if ($machinePolicy) { $machinePolicy.Dispose(); $machinePolicy = $null }
+            if ($machineState) { $machineState.Dispose(); $machineState = $null }
+            $outcome = Write-PolicyToHive $machine $target $true
+            if ($outcome -eq 'ok' -or $outcome -eq 'noop') {
+              Clear-UserPolicyBestEffort $target
+              continue
+            }
+            $requiresAdmin = $true
+            $problems.Add($target.name + ': administrator approval is needed to update the device policy')
+            continue
+          }
+          throw 'a machine policy already controls this blocklist'
+        }
+        # Machine policy takes precedence. Remove any previous Sky Track rules for this user.
+        Clear-UserPolicyBestEffort $target
+        continue
+      }
+
+      if ($machinePolicy) { $machinePolicy.Dispose(); $machinePolicy = $null }
+      if ($machineState) { $machineState.Dispose(); $machineState = $null }
+
+      # Prefer writing directly to HKLM when the installer granted delegated write access or the app is elevated.
+      $machineOutcome = Write-PolicyToHive $machine $target $true
+      if ($machineOutcome -eq 'ok') {
+        Clear-UserPolicyBestEffort $target
+        continue
+      }
+
+      $userOutcome = Write-PolicyToHive $user $target $false
+      if ($userOutcome -eq 'denied') {
+        $requiresAdmin = $true
+        $problems.Add($target.name + ': Windows requires administrator approval to apply the blocklist')
+      }
+    } catch {
+      if (-not $machineWrite -and (Test-AccessDenied $_.Exception)) {
+        $requiresAdmin = $true
+        $problems.Add($target.name + ': Windows requires administrator approval to apply the blocklist')
+      } else {
+        $problems.Add($target.name + ': ' + $_.Exception.Message)
+      }
+    } finally {
+      if ($machineState) { $machineState.Dispose() }
+      if ($machinePolicy) { $machinePolicy.Dispose() }
+    }
+  }
+} finally {
+  $machine.Dispose()
 }
 ConvertTo-Json -InputObject @{ problems = @($problems.ToArray()); requiresAdmin = $requiresAdmin } -Compress
 if ($machineWrite -and $problems.Count -gt 0) { exit 1 }

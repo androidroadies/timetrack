@@ -15,6 +15,8 @@ asar: true
 extraResources:
   - from: src/main/input/windowsMouseMonitor.ps1
     to: input/windowsMouseMonitor.ps1
+  - from: src/main/input/windowsBrowserPolicySetup.ps1
+    to: input/windowsBrowserPolicySetup.ps1
 afterPack: ./scripts/sign-macos.cjs
 compression: normal
 publish:
@@ -30,12 +32,14 @@ win:
 nsis:
   artifactName: Sky-Track-Setup-${version}.${ext}
   oneClick: false
-  perMachine: false
+  perMachine: true
+  allowElevation: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   runAfterFinish: true
   shortcutName: Sky Track
+  include: build/installer.nsh
 mac:
   category: public.app-category.productivity
   icon: assets/icon.png
