@@ -14145,6 +14145,10 @@ function createMariaDbClient(config, storage2) {
   };
 }
 
+// server/s3StorageAdapter.ts
+var import_client_s3 = require("@aws-sdk/client-s3");
+var import_s3_request_presigner = require("@aws-sdk/s3-request-presigner");
+
 // server/storageAdapter.ts
 var import_node_crypto2 = __toESM(require("crypto"));
 var import_promises = __toESM(require("fs/promises"));
@@ -14381,6 +14385,207 @@ function guessMimeType(objectPath) {
   return map[ext] ?? "application/octet-stream";
 }
 
+// server/s3StorageAdapter.ts
+var ALLOWED_LOGICAL_BUCKETS = /* @__PURE__ */ new Set(["screenshots", "chat-attachments"]);
+function normalizeS3Key(raw) {
+  const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleaned || cleaned.includes("\0")) {
+    throw new Error("Invalid storage path");
+  }
+  const parts = cleaned.split("/");
+  for (const part of parts) {
+    if (!part || part === "." || part === "..") {
+      throw new Error("Invalid storage path segment");
+    }
+  }
+  return parts.join("/");
+}
+function encodeCopySourceKey(key) {
+  return key.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+}
+var S3StorageAdapter = class {
+  client;
+  screenshotsBucket;
+  chatBucket;
+  sharedBucket;
+  region;
+  constructor(config) {
+    this.region = config.region.trim();
+    if (!this.region) {
+      throw new Error("AWS_REGION is required for S3 storage");
+    }
+    const screenshotsBucket = (config.screenshotsBucket || config.bucket || "").trim();
+    const chatBucket = (config.chatBucket || config.bucket || "").trim();
+    if (!screenshotsBucket || !chatBucket) {
+      throw new Error(
+        "Set AWS_S3_BUCKET (or both AWS_S3_BUCKET_SCREENSHOTS and AWS_S3_BUCKET_CHAT) for S3 storage"
+      );
+    }
+    this.screenshotsBucket = screenshotsBucket;
+    this.chatBucket = chatBucket;
+    this.sharedBucket = screenshotsBucket === chatBucket;
+    this.client = config.client ?? new import_client_s3.S3Client({
+      region: this.region,
+      ...config.endpoint ? { endpoint: config.endpoint.trim() } : {},
+      ...config.forcePathStyle ? { forcePathStyle: true } : {}
+    });
+  }
+  resolveTarget(logicalBucket, objectPath) {
+    if (!ALLOWED_LOGICAL_BUCKETS.has(logicalBucket)) {
+      throw new Error(`Unsupported storage bucket: ${logicalBucket}`);
+    }
+    const normalizedPath = normalizeS3Key(objectPath);
+    const bucket = logicalBucket === "screenshots" ? this.screenshotsBucket : this.chatBucket;
+    const key = this.sharedBucket ? `${logicalBucket}/${normalizedPath}` : normalizedPath;
+    return { bucket, key, normalizedPath };
+  }
+  getBuckets() {
+    return this.sharedBucket ? [this.screenshotsBucket] : [this.screenshotsBucket, this.chatBucket];
+  }
+  async checkHealth() {
+    const buckets = this.getBuckets();
+    for (const Bucket of buckets) {
+      await this.client.send(new import_client_s3.HeadBucketCommand({ Bucket }));
+    }
+    return { ok: true, buckets };
+  }
+  from(logicalBucket) {
+    const self = this;
+    return {
+      async upload(objectPath, body, options) {
+        try {
+          const { bucket, key, normalizedPath } = self.resolveTarget(logicalBucket, objectPath);
+          const payload = body instanceof ArrayBuffer ? new Uint8Array(body) : body;
+          await self.client.send(
+            new import_client_s3.PutObjectCommand({
+              Bucket: bucket,
+              Key: key,
+              Body: payload,
+              ContentType: options?.contentType || guessMimeType(normalizedPath),
+              ...options?.upsert === false ? { IfNoneMatch: "*" } : {}
+            })
+          );
+          return { data: { path: normalizedPath }, error: null };
+        } catch (err) {
+          const e = err;
+          if (e?.name === "PreconditionFailed" || e?.$metadata?.httpStatusCode === 412) {
+            return { data: null, error: { message: "The resource already exists", statusCode: "409" } };
+          }
+          return { data: null, error: { message: err instanceof Error ? err.message : "S3 upload failed" } };
+        }
+      },
+      async remove(paths) {
+        try {
+          const valid = paths.filter(Boolean);
+          if (!valid.length) return { data: [], error: null };
+          const targets = valid.map((p) => self.resolveTarget(logicalBucket, p));
+          const bucket = targets[0].bucket;
+          for (let i = 0; i < targets.length; i += 1e3) {
+            const batch = targets.slice(i, i + 1e3);
+            const res = await self.client.send(
+              new import_client_s3.DeleteObjectsCommand({
+                Bucket: bucket,
+                Delete: {
+                  Objects: batch.map((t) => ({ Key: t.key })),
+                  Quiet: true
+                }
+              })
+            );
+            if (res.Errors && res.Errors.length > 0) {
+              return {
+                data: null,
+                error: { message: `S3 delete failed for ${res.Errors.length} object(s)` }
+              };
+            }
+          }
+          return { data: valid.map((p) => ({ name: p })), error: null };
+        } catch (err) {
+          return { data: null, error: { message: err instanceof Error ? err.message : "S3 delete failed" } };
+        }
+      },
+      async copy(fromPath, toPath) {
+        try {
+          const src = self.resolveTarget(logicalBucket, fromPath);
+          const dst = self.resolveTarget(logicalBucket, toPath);
+          await self.client.send(
+            new import_client_s3.CopyObjectCommand({
+              Bucket: dst.bucket,
+              Key: dst.key,
+              CopySource: `${src.bucket}/${encodeCopySourceKey(src.key)}`
+            })
+          );
+          return { data: { path: dst.normalizedPath }, error: null };
+        } catch (err) {
+          return { data: null, error: { message: err instanceof Error ? err.message : "S3 copy failed" } };
+        }
+      },
+      async createSignedUrl(objectPath, expiresInSeconds) {
+        try {
+          const { bucket, key } = self.resolveTarget(logicalBucket, objectPath);
+          const expiresIn = Math.max(10, Math.min(604800, Math.floor(expiresInSeconds)));
+          const signedUrl = await (0, import_s3_request_presigner.getSignedUrl)(
+            self.client,
+            new import_client_s3.GetObjectCommand({ Bucket: bucket, Key: key }),
+            { expiresIn }
+          );
+          return { data: { signedUrl }, error: null };
+        } catch (err) {
+          return { data: null, error: { message: err instanceof Error ? err.message : "S3 sign failed" } };
+        }
+      },
+      async createSignedUrls(paths, expiresInSeconds) {
+        const results = [];
+        for (const raw of paths) {
+          const res = await this.createSignedUrl(raw, expiresInSeconds);
+          results.push({
+            path: raw,
+            signedUrl: res.data?.signedUrl ?? null,
+            error: res.error?.message ?? null
+          });
+        }
+        return { data: results, error: null };
+      },
+      async createSignedUploadUrl(objectPath, options) {
+        try {
+          const { bucket, key, normalizedPath } = self.resolveTarget(logicalBucket, objectPath);
+          const signedUrl = await (0, import_s3_request_presigner.getSignedUrl)(
+            self.client,
+            new import_client_s3.PutObjectCommand({
+              Bucket: bucket,
+              Key: key,
+              ContentType: guessMimeType(normalizedPath),
+              ...options?.upsert === false ? { IfNoneMatch: "*" } : {}
+            }),
+            { expiresIn: 2 * 60 * 60 }
+          );
+          return { data: { signedUrl, path: normalizedPath, token: "" }, error: null };
+        } catch (err) {
+          return { data: null, error: { message: err instanceof Error ? err.message : "S3 upload sign failed" } };
+        }
+      }
+    };
+  }
+};
+function getS3ConfigFromEnv(env = process.env) {
+  const bucket = env.AWS_S3_BUCKET?.trim() || "";
+  const screenshotsBucket = env.AWS_S3_BUCKET_SCREENSHOTS?.trim() || "";
+  const chatBucket = env.AWS_S3_BUCKET_CHAT?.trim() || "";
+  const hasAnyBucket = Boolean(bucket || screenshotsBucket && chatBucket);
+  if (!hasAnyBucket) return null;
+  const region = env.AWS_REGION?.trim() || env.AWS_DEFAULT_REGION?.trim() || "";
+  if (!region) {
+    throw new Error("AWS_REGION must be set when S3 bucket env vars are configured");
+  }
+  return {
+    region,
+    bucket: bucket || void 0,
+    screenshotsBucket: screenshotsBucket || void 0,
+    chatBucket: chatBucket || void 0,
+    endpoint: env.AWS_S3_ENDPOINT?.trim() || void 0,
+    forcePathStyle: String(env.AWS_S3_FORCE_PATH_STYLE || "").toLowerCase() === "true"
+  };
+}
+
 // server/index.ts
 loadEnvFile();
 function resolveDefaultStaticDir() {
@@ -14397,17 +14602,23 @@ var STORAGE_ROOT = import_node_path3.default.resolve(process.env.STORAGE_ROOT ||
 var STORAGE_SIGNING_SECRET = (process.env.STORAGE_SIGNING_SECRET || "").trim();
 var STATIC_DIR = resolveDefaultStaticDir();
 var MAX_REQUEST_BYTES = 35 * 1024 * 1024;
-if (!STORAGE_SIGNING_SECRET || STORAGE_SIGNING_SECRET.length < 16) {
-  console.error(
-    `FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables (cwd=${process.cwd()}, received length=${STORAGE_SIGNING_SECRET.length}).`
-  );
-  process.exit(1);
-}
-var storage = new LocalDiskStorageAdapter({
-  rootDir: STORAGE_ROOT,
-  publicBaseUrl: PUBLIC_BASE_URL,
-  signingSecret: STORAGE_SIGNING_SECRET
-});
+var s3Config = getS3ConfigFromEnv();
+var localStorage = s3Config ? null : (() => {
+  if (!STORAGE_SIGNING_SECRET || STORAGE_SIGNING_SECRET.length < 16) {
+    console.error(
+      `FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables (cwd=${process.cwd()}, received length=${STORAGE_SIGNING_SECRET.length}).`
+    );
+    process.exit(1);
+  }
+  return new LocalDiskStorageAdapter({
+    rootDir: STORAGE_ROOT,
+    publicBaseUrl: PUBLIC_BASE_URL,
+    signingSecret: STORAGE_SIGNING_SECRET
+  });
+})();
+var s3Storage = s3Config ? new S3StorageAdapter(s3Config) : null;
+var storage = s3Storage ?? localStorage;
+var storageMode = s3Storage ? "s3" : "local";
 var db = createMariaDbClient(getMariaConfigFromEnv(), storage);
 var adminApiHandler = createAdminApiHandler({
   db,
@@ -14542,11 +14753,11 @@ var server = import_node_http.default.createServer(async (req, res) => {
         await db.ping();
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ ok: true, db: "mariadb" }));
+        res.end(JSON.stringify({ ok: true, db: "mariadb", storage: storageMode }));
       } catch {
         res.statusCode = 503;
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ ok: false, db: "unreachable" }));
+        res.end(JSON.stringify({ ok: false, db: "unreachable", storage: storageMode }));
       }
       return;
     }
@@ -14563,14 +14774,19 @@ var server = import_node_http.default.createServer(async (req, res) => {
       return;
     }
     if (pathname === "/storage/download" && (req.method === "GET" || req.method === "HEAD")) {
+      if (!localStorage) {
+        res.statusCode = 404;
+        res.end("Local storage disabled (using S3)");
+        return;
+      }
       const token = url.searchParams.get("token") || "";
-      const payload = storage.verifyToken(token, "download");
+      const payload = localStorage.verifyToken(token, "download");
       if (!payload) {
         res.statusCode = 403;
         res.end("Invalid or expired storage URL");
         return;
       }
-      const result = await storage.readObjectRange(payload.bucket, payload.objectPath, req.headers.range);
+      const result = await localStorage.readObjectRange(payload.bucket, payload.objectPath, req.headers.range);
       if (!result) {
         res.statusCode = 404;
         res.end("Not found");
@@ -14589,15 +14805,20 @@ var server = import_node_http.default.createServer(async (req, res) => {
       return;
     }
     if (pathname === "/storage/upload" && (req.method === "PUT" || req.method === "POST")) {
+      if (!localStorage) {
+        res.statusCode = 404;
+        res.end("Local storage disabled (using S3)");
+        return;
+      }
       const token = url.searchParams.get("token") || "";
-      const payload = storage.verifyToken(token, "upload");
+      const payload = localStorage.verifyToken(token, "upload");
       if (!payload) {
         res.statusCode = 403;
         res.end("Invalid or expired upload URL");
         return;
       }
       const body = await readRawBody(req, MAX_REQUEST_BYTES);
-      await storage.writeObject(payload.bucket, payload.objectPath, body);
+      await localStorage.writeObject(payload.bucket, payload.objectPath, body);
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ ok: true, path: payload.objectPath }));

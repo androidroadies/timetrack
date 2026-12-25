@@ -6,6 +6,7 @@ import { createAdminApiHandler } from '../supabase/functions/admin-api/index.ts'
 import { createRetentionCleanupHandler } from '../supabase/functions/retention-cleanup/index.ts';
 import { getMariaConfigFromEnv, loadEnvFile } from './env.ts';
 import { createMariaDbClient } from './mariadbClient.ts';
+import { getS3ConfigFromEnv, S3StorageAdapter } from './s3StorageAdapter.ts';
 import { guessMimeType, LocalDiskStorageAdapter } from './storageAdapter.ts';
 
 loadEnvFile();
@@ -26,18 +27,26 @@ const STORAGE_SIGNING_SECRET = (process.env.STORAGE_SIGNING_SECRET || '').trim()
 const STATIC_DIR = resolveDefaultStaticDir();
 const MAX_REQUEST_BYTES = 35 * 1024 * 1024; // 35 MB cap (chat files max 25 MB + multipart/json overhead)
 
-if (!STORAGE_SIGNING_SECRET || STORAGE_SIGNING_SECRET.length < 16) {
-  console.error(
-    `FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables (cwd=${process.cwd()}, received length=${STORAGE_SIGNING_SECRET.length}).`,
-  );
-  process.exit(1);
-}
+const s3Config = getS3ConfigFromEnv();
+const localStorage = s3Config
+  ? null
+  : (() => {
+      if (!STORAGE_SIGNING_SECRET || STORAGE_SIGNING_SECRET.length < 16) {
+        console.error(
+          `FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables (cwd=${process.cwd()}, received length=${STORAGE_SIGNING_SECRET.length}).`,
+        );
+        process.exit(1);
+      }
+      return new LocalDiskStorageAdapter({
+        rootDir: STORAGE_ROOT,
+        publicBaseUrl: PUBLIC_BASE_URL,
+        signingSecret: STORAGE_SIGNING_SECRET,
+      });
+    })();
 
-const storage = new LocalDiskStorageAdapter({
-  rootDir: STORAGE_ROOT,
-  publicBaseUrl: PUBLIC_BASE_URL,
-  signingSecret: STORAGE_SIGNING_SECRET,
-});
+const s3Storage = s3Config ? new S3StorageAdapter(s3Config) : null;
+const storage = s3Storage ?? localStorage!;
+const storageMode: 's3' | 'local' = s3Storage ? 's3' : 'local';
 
 const db = createMariaDbClient(getMariaConfigFromEnv(), storage);
 
@@ -185,11 +194,11 @@ const server = http.createServer(async (req, res) => {
         await db.ping();
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ ok: true, db: 'mariadb' }));
+        res.end(JSON.stringify({ ok: true, db: 'mariadb', storage: storageMode }));
       } catch {
         res.statusCode = 503;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ ok: false, db: 'unreachable' }));
+        res.end(JSON.stringify({ ok: false, db: 'unreachable', storage: storageMode }));
       }
       return;
     }
@@ -209,14 +218,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/storage/download' && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!localStorage) {
+        res.statusCode = 404;
+        res.end('Local storage disabled (using S3)');
+        return;
+      }
       const token = url.searchParams.get('token') || '';
-      const payload = storage.verifyToken(token, 'download');
+      const payload = localStorage.verifyToken(token, 'download');
       if (!payload) {
         res.statusCode = 403;
         res.end('Invalid or expired storage URL');
         return;
       }
-      const result = await storage.readObjectRange(payload.bucket, payload.objectPath, req.headers.range);
+      const result = await localStorage.readObjectRange(payload.bucket, payload.objectPath, req.headers.range);
       if (!result) {
         res.statusCode = 404;
         res.end('Not found');
@@ -236,15 +250,20 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/storage/upload' && (req.method === 'PUT' || req.method === 'POST')) {
+      if (!localStorage) {
+        res.statusCode = 404;
+        res.end('Local storage disabled (using S3)');
+        return;
+      }
       const token = url.searchParams.get('token') || '';
-      const payload = storage.verifyToken(token, 'upload');
+      const payload = localStorage.verifyToken(token, 'upload');
       if (!payload) {
         res.statusCode = 403;
         res.end('Invalid or expired upload URL');
         return;
       }
       const body = await readRawBody(req, MAX_REQUEST_BYTES);
-      await storage.writeObject(payload.bucket, payload.objectPath, body);
+      await localStorage.writeObject(payload.bucket, payload.objectPath, body);
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ ok: true, path: payload.objectPath }));

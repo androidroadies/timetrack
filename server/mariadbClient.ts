@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import mysql from 'mysql2/promise';
 import { SCHEMA_META, type TableMeta } from './schemaMeta.ts';
 import type { LocalDiskStorageAdapter } from './storageAdapter.ts';
+import type { S3StorageAdapter } from './s3StorageAdapter.ts';
+
+type StorageAdapter = LocalDiskStorageAdapter | S3StorageAdapter;
 
 type Row = Record<string, unknown>;
 type DbError = { code?: string; message: string };
@@ -795,7 +798,7 @@ export interface MariaDbConfig {
   connectionLimit?: number;
 }
 
-export function createMariaDbClient(config: MariaDbConfig, storage: LocalDiskStorageAdapter) {
+export function createMariaDbClient(config: MariaDbConfig, storage: StorageAdapter) {
   const pool = mysql.createPool({
     host: config.host,
     port: config.port,

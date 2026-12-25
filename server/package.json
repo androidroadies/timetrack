@@ -6,9 +6,12 @@
   "main": "dist/index.cjs",
   "scripts": {
     "start": "node dist/index.cjs",
-    "bootstrap": "node dist/bootstrap.cjs"
+    "bootstrap": "node dist/bootstrap.cjs",
+    "check:aws": "node dist/check-aws.cjs"
   },
   "dependencies": {
-    "mysql2": "^3.14.0"
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/s3-request-presigner": "^3.1197.0",
+    "mysql2": "^3.27.0"
   }
 }
