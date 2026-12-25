@@ -810,7 +810,8 @@ export function createAdminApiHandler(deps: AdminApiDeps) {
         const pauseReasons = new Map<string, string>()
         const breakTypeIds = new Map<string, string>()
         const segments = []
-        if (Array.isArray(body.segments) && body.segments.length <= 100) {
+        if (Array.isArray(body.segments)) {
+          if (body.segments.length > 100) fail(400, 'Too many segments')
           for (const segment of body.segments) {
             if (!segment || typeof segment !== 'object' || !['monitoring','paused_manual','paused_system','idle'].includes(segment.type) ||
               !Number.isFinite(Date.parse(segment.start_at)) || (segment.end_at && !Number.isFinite(Date.parse(segment.end_at)))) fail(400, 'Invalid segment')
