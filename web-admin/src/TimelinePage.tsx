@@ -86,29 +86,12 @@ function segmentOverlapHours(seg: Segment, timeZone: string): Map<number, number
   return map;
 }
 
-function segmentLabel(type: string): string {
-  switch (type.toLowerCase()) {
-    case 'active':
-    case 'monitored':
-    case 'monitoring':
-      return 'Active';
-    case 'idle':
-      return 'Idle';
-    case 'manual_pause':
-    case 'paused':
-      return 'Manual pause';
-    case 'system_pause':
-      return 'System pause';
-    default:
-      return type.replace(/_/g, ' ');
-  }
-}
-
-function segmentTone(type: string): 'active' | 'idle' | 'paused' {
+function segmentTone(type: string): 'active' | 'idle' | 'manual_pause' | 'system_pause' {
   const t = type.toLowerCase();
   if (t === 'active' || t === 'monitored' || t === 'monitoring') return 'active';
   if (t === 'idle') return 'idle';
-  return 'paused';
+  if (t === 'system_pause' || t === 'paused_system') return 'system_pause';
+  return 'manual_pause';
 }
 
 export function TimelinePage({
@@ -211,9 +194,9 @@ export function TimelinePage({
 
   // Precompute hourly buckets per employee once per data update for snappy rendering
   const hourlySummaries = useMemo(() => {
-    const byUser = new Map<string, Array<{ activeSec: number; idleSec: number; pausedSec: number; shotCount: number }>>();
+    const byUser = new Map<string, Array<{ activeSec: number; idleSec: number; manualPausedSec: number; systemPausedSec: number; shotCount: number }>>();
     for (const [userId, emp] of Object.entries(dayData)) {
-      const buckets = HOURS.map(() => ({ activeSec: 0, idleSec: 0, pausedSec: 0, shotCount: 0 }));
+      const buckets = HOURS.map(() => ({ activeSec: 0, idleSec: 0, manualPausedSec: 0, systemPausedSec: 0, shotCount: 0 }));
       for (const seg of emp.segments) {
         const tone = segmentTone(seg.type);
         for (const [h, sec] of segmentOverlapHours(seg, timezone).entries()) {
@@ -221,7 +204,8 @@ export function TimelinePage({
           if (!b) continue;
           if (tone === 'active') b.activeSec += sec;
           else if (tone === 'idle') b.idleSec += sec;
-          else b.pausedSec += sec;
+          else if (tone === 'system_pause') b.systemPausedSec += sec;
+          else b.manualPausedSec += sec;
         }
       }
       for (const shot of emp.shots) {
@@ -313,7 +297,8 @@ export function TimelinePage({
       <div className="timeline-legend-bar">
         <span className="legend-item"><span className="legend-dot active" /> Active</span>
         <span className="legend-item"><span className="legend-dot idle" /> Idle</span>
-        <span className="legend-item"><span className="legend-dot paused" /> Paused or no activity</span>
+        <span className="legend-item"><span className="legend-dot paused" /> Paused</span>
+        <span className="legend-item"><span className="legend-dot empty" /> No activity</span>
         <span className="legend-hint">Click any hour block to view screenshots &amp; activity details</span>
       </div>
 
@@ -362,18 +347,27 @@ export function TimelinePage({
                       const b = buckets?.[hour];
                       const activeSec = b?.activeSec ?? 0;
                       const idleSec = b?.idleSec ?? 0;
-                      const pausedSec = b?.pausedSec ?? 0;
+                      const manualPausedSec = b?.manualPausedSec ?? 0;
+                      const systemPausedSec = b?.systemPausedSec ?? 0;
+                      const pausedSec = manualPausedSec + systemPausedSec;
                       const totalSec = activeSec + idleSec + pausedSec;
                       const hasActivity = totalSec > 0 || (b?.shotCount ?? 0) > 0;
 
                       let cellTone = 'empty';
+                      let status = 'No activity';
                       if (hasActivity) {
-                        if (activeSec >= idleSec && activeSec >= pausedSec) cellTone = 'active';
-                        else if (idleSec >= pausedSec) cellTone = 'idle';
-                        else cellTone = 'paused';
+                        if (activeSec >= idleSec && activeSec >= pausedSec) {
+                          cellTone = 'active';
+                          status = 'Active';
+                        } else if (idleSec >= pausedSec) {
+                          cellTone = 'idle';
+                          status = 'Idle';
+                        } else {
+                          cellTone = 'paused';
+                          status = systemPausedSec > manualPausedSec ? 'System pause' : 'Manual pause';
+                        }
                       }
 
-                      const status = cellTone === 'empty' ? 'No activity' : segmentLabel(cellTone);
                       const label = `${user.name} · ${formatHourRange(hour)} · ${status}`;
 
                       return (
