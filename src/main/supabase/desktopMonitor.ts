@@ -42,7 +42,8 @@ export function supabaseDesktopConfig() {
   const key = process.env.SUPABASE_PUBLISHABLE_KEY || (typeof __BUILD_SUPABASE_KEY__ !== 'undefined' ? __BUILD_SUPABASE_KEY__ : '') || '';
   if (url && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url))
     throw new Error('SUPABASE_URL must be an HTTPS API URL or local development URL.');
-  return { url, key, enabled: Boolean(url && key) };
+  const isSupabaseHost = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url);
+  return { url, key, enabled: Boolean(url && (!isSupabaseHost || key)) };
 }
 
 export class SupabaseDesktopMonitor {
@@ -98,7 +99,8 @@ export class SupabaseDesktopMonitor {
   private async request<T>(action: string, payload: Record<string, unknown> = {}, token = this.session?.token): Promise<T> {
     const { url, key } = supabaseDesktopConfig();
     const response = await fetch(url + '/functions/v1/admin-api', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', apikey: key,
+      method: 'POST', headers: { 'Content-Type': 'application/json',
+        ...(key ? { apikey: key } : {}),
         ...(token ? { Authorization: 'Bearer ' + token } : {}) },
       body: JSON.stringify({ ...payload, action }), signal: AbortSignal.timeout(
         action === 'desktop_live_screen' ? 8000 : action === 'desktop_settings' ? 10000 : 60000),
@@ -131,7 +133,7 @@ export class SupabaseDesktopMonitor {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          apikey: key,
+          ...(key ? { apikey: key } : {}),
           Authorization: 'Bearer ' + this.session.token,
         },
         body: JSON.stringify({ ...payload, action: 'desktop_chat', operation }),

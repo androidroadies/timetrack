@@ -30,11 +30,11 @@ const rootFolderId =
 const supabaseUrl =
   process.env.SUPABASE_URL ??
   dotEnv.SUPABASE_URL ??
-  'https://kiwiwaulrwquokzukdsn.supabase.co';
+  'https://skytrack.vmsaccounts.com';
 const supabaseKey =
   process.env.SUPABASE_PUBLISHABLE_KEY ??
   dotEnv.SUPABASE_PUBLISHABLE_KEY ??
-  'sb_publishable_HgJdi1L-ZoZAZjVV5Uca7w_NevX4RYH';
+  '';
 
 export default defineConfig({
   tsconfig: 'tsconfig.main.json',
