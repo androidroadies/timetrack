@@ -23,7 +23,30 @@
  */
 
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import fs from 'node:fs';
 import path from 'node:path';
+
+function loadLocalEnv() {
+  for (const candidate of [path.resolve('.env'), path.resolve('.env.local')]) {
+    if (!fs.existsSync(candidate)) continue;
+    const raw = fs.readFileSync(candidate, 'utf8').replace(/^\uFEFF/, '');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      if (process.env[key] !== undefined && process.env[key].trim() !== '') continue;
+      let val = trimmed.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (val !== '') process.env[key] = val;
+    }
+  }
+}
+
+loadLocalEnv();
 
 const DEFAULT_BUCKETS = ['screenshots', 'chat-attachments'];
 const args = process.argv.slice(2);
