@@ -10227,25 +10227,30 @@ var import_node_path = __toESM(require("path"));
 function loadEnvFile(filePath) {
   const candidates = filePath ? [filePath] : [
     import_node_path.default.resolve(process.cwd(), ".env"),
-    import_node_path.default.resolve(process.cwd(), "server", ".env")
+    import_node_path.default.resolve(process.cwd(), "server", ".env"),
+    import_node_path.default.resolve(__dirname, "..", ".env"),
+    import_node_path.default.resolve(__dirname, "..", "..", ".env")
   ];
+  const seen = /* @__PURE__ */ new Set();
   for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
     if (!import_node_fs.default.existsSync(candidate)) continue;
-    const raw = import_node_fs.default.readFileSync(candidate, "utf8");
+    const raw = import_node_fs.default.readFileSync(candidate, "utf8").replace(/^\uFEFF/, "");
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#")) continue;
       const eq = trimmed.indexOf("=");
       if (eq <= 0) continue;
       const key = trimmed.slice(0, eq).trim();
-      if (process.env[key] !== void 0) continue;
+      if (process.env[key] !== void 0 && process.env[key].trim() !== "") continue;
       let val = trimmed.slice(eq + 1).trim();
       if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
         val = val.slice(1, -1);
       }
-      process.env[key] = val;
+      if (val !== "") process.env[key] = val;
     }
-    break;
+    console.log(`Loaded env file: ${candidate}`);
   }
 }
 function getMariaConfigFromEnv() {
@@ -14389,11 +14394,13 @@ function resolveDefaultStaticDir() {
 var PORT = Number(process.env.PORT || 3e3);
 var PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
 var STORAGE_ROOT = import_node_path3.default.resolve(process.env.STORAGE_ROOT || import_node_path3.default.join(process.cwd(), "storage"));
-var STORAGE_SIGNING_SECRET = process.env.STORAGE_SIGNING_SECRET || "";
+var STORAGE_SIGNING_SECRET = (process.env.STORAGE_SIGNING_SECRET || "").trim();
 var STATIC_DIR = resolveDefaultStaticDir();
 var MAX_REQUEST_BYTES = 35 * 1024 * 1024;
 if (!STORAGE_SIGNING_SECRET || STORAGE_SIGNING_SECRET.length < 16) {
-  console.error("FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables.");
+  console.error(
+    `FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables (cwd=${process.cwd()}, received length=${STORAGE_SIGNING_SECRET.length}).`
+  );
   process.exit(1);
 }
 var storage = new LocalDiskStorageAdapter({

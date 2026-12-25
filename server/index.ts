@@ -22,12 +22,14 @@ function resolveDefaultStaticDir(): string {
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
 const STORAGE_ROOT = path.resolve(process.env.STORAGE_ROOT || path.join(process.cwd(), 'storage'));
-const STORAGE_SIGNING_SECRET = process.env.STORAGE_SIGNING_SECRET || '';
+const STORAGE_SIGNING_SECRET = (process.env.STORAGE_SIGNING_SECRET || '').trim();
 const STATIC_DIR = resolveDefaultStaticDir();
 const MAX_REQUEST_BYTES = 35 * 1024 * 1024; // 35 MB cap (chat files max 25 MB + multipart/json overhead)
 
 if (!STORAGE_SIGNING_SECRET || STORAGE_SIGNING_SECRET.length < 16) {
-  console.error('FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables.');
+  console.error(
+    `FATAL: Set STORAGE_SIGNING_SECRET (at least 16 random characters) in environment variables (cwd=${process.cwd()}, received length=${STORAGE_SIGNING_SECRET.length}).`,
+  );
   process.exit(1);
 }
 

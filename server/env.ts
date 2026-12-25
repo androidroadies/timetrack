@@ -7,25 +7,30 @@ export function loadEnvFile(filePath?: string): void {
     : [
         path.resolve(process.cwd(), '.env'),
         path.resolve(process.cwd(), 'server', '.env'),
+        path.resolve(__dirname, '..', '.env'),
+        path.resolve(__dirname, '..', '..', '.env'),
       ];
 
+  const seen = new Set<string>();
   for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
     if (!fs.existsSync(candidate)) continue;
-    const raw = fs.readFileSync(candidate, 'utf8');
+    const raw = fs.readFileSync(candidate, 'utf8').replace(/^\uFEFF/, '');
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       const eq = trimmed.indexOf('=');
       if (eq <= 0) continue;
       const key = trimmed.slice(0, eq).trim();
-      if (process.env[key] !== undefined) continue;
+      if (process.env[key] !== undefined && process.env[key]!.trim() !== '') continue;
       let val = trimmed.slice(eq + 1).trim();
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
       }
-      process.env[key] = val;
+      if (val !== '') process.env[key] = val;
     }
-    break;
+    console.log(`Loaded env file: ${candidate}`);
   }
 }
 

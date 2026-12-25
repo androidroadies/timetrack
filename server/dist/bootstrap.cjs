@@ -32,25 +32,30 @@ var import_node_path = __toESM(require("path"));
 function loadEnvFile(filePath) {
   const candidates = filePath ? [filePath] : [
     import_node_path.default.resolve(process.cwd(), ".env"),
-    import_node_path.default.resolve(process.cwd(), "server", ".env")
+    import_node_path.default.resolve(process.cwd(), "server", ".env"),
+    import_node_path.default.resolve(__dirname, "..", ".env"),
+    import_node_path.default.resolve(__dirname, "..", "..", ".env")
   ];
+  const seen = /* @__PURE__ */ new Set();
   for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
     if (!import_node_fs.default.existsSync(candidate)) continue;
-    const raw = import_node_fs.default.readFileSync(candidate, "utf8");
+    const raw = import_node_fs.default.readFileSync(candidate, "utf8").replace(/^\uFEFF/, "");
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#")) continue;
       const eq = trimmed.indexOf("=");
       if (eq <= 0) continue;
       const key = trimmed.slice(0, eq).trim();
-      if (process.env[key] !== void 0) continue;
+      if (process.env[key] !== void 0 && process.env[key].trim() !== "") continue;
       let val = trimmed.slice(eq + 1).trim();
       if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
         val = val.slice(1, -1);
       }
-      process.env[key] = val;
+      if (val !== "") process.env[key] = val;
     }
-    break;
+    console.log(`Loaded env file: ${candidate}`);
   }
 }
 function getMariaConfigFromEnv() {
