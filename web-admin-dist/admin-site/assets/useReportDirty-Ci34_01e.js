@@ -1,0 +1,1 @@
+import{_t as e,yt as t}from"./index-DQMqYn7p.js";var n=t(e(),1);function r(e,t){(0,n.useEffect)(()=>(t?.(e),()=>t?.(!1)),[e,t])}export{r as t};

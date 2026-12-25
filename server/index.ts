@@ -1,4 +1,5 @@
 import http from 'node:http';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createAdminApiHandler } from '../supabase/functions/admin-api/index.ts';
@@ -9,11 +10,20 @@ import { guessMimeType, LocalDiskStorageAdapter } from './storageAdapter.ts';
 
 loadEnvFile();
 
+function resolveDefaultStaticDir(): string {
+  if (process.env.ADMIN_STATIC_DIR) return path.resolve(process.env.ADMIN_STATIC_DIR);
+  const localDir = path.join(process.cwd(), 'web-admin-dist');
+  if (fsSync.existsSync(localDir)) return localDir;
+  const parentDir = path.resolve(process.cwd(), '..', 'web-admin-dist');
+  if (fsSync.existsSync(parentDir)) return parentDir;
+  return localDir;
+}
+
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
 const STORAGE_ROOT = path.resolve(process.env.STORAGE_ROOT || path.join(process.cwd(), 'storage'));
 const STORAGE_SIGNING_SECRET = process.env.STORAGE_SIGNING_SECRET || '';
-const STATIC_DIR = path.resolve(process.env.ADMIN_STATIC_DIR || path.join(process.cwd(), 'web-admin-dist'));
+const STATIC_DIR = resolveDefaultStaticDir();
 const MAX_REQUEST_BYTES = 35 * 1024 * 1024; // 35 MB cap (chat files max 25 MB + multipart/json overhead)
 
 if (!STORAGE_SIGNING_SECRET || STORAGE_SIGNING_SECRET.length < 16) {

@@ -1,5 +1,7 @@
 node_modules/
 dist/
+!server/dist/
+server/dist/*.map
 release/
 coverage/
 .env
@@ -8,10 +10,8 @@ coverage/
 .DS_Store
 Thumbs.db
 
-web-admin-dist/
 web-admin/.env.local
 .env.admin.local
 supabase/.temp/
-server/dist/
 server/.env
 storage/
