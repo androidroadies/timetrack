@@ -43,6 +43,8 @@ describe('admin formatters and attendance status mapping', () => {
       ['checked_out', 'Checked Out', 'neutral'],
       ['currently_working', 'Currently Working', 'positive'],
       ['on_break', 'On Break', 'warning'],
+      ['paused_system', 'System Pause', 'neutral'],
+      ['system_pause', 'System Pause', 'neutral'],
       ['present', 'Present', 'positive'],
       ['absent', 'Absent', 'danger'],
       ['late_arrival', 'Late Arrival', 'warning'],
@@ -57,6 +59,9 @@ describe('admin formatters and attendance status mapping', () => {
       expect(getAttendanceStatusDisplay(status)).toEqual({ label, tone });
     }
     expect(getAttendanceStatusDisplay('present', { onBreak: true })).toEqual({ label: 'On Break', tone: 'warning' });
+    expect(
+      getAttendanceStatusDisplay('present', { isPaused: true, checkedIn: true, checkedOut: false, isToday: true }),
+    ).toEqual({ label: 'System Pause', tone: 'neutral' });
     expect(
       getAttendanceStatusDisplay('present', { checkedIn: true, checkedOut: false, isToday: true }),
     ).toEqual({ label: 'Currently Working', tone: 'positive' });

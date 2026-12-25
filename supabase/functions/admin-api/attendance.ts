@@ -1943,7 +1943,7 @@ export async function handleAttendanceAction(
 
     const [activeBreaksRes, desktopSegmentsRes, desktopActivitiesRes, breakTypesRes] = await Promise.all([
       recordIds.length > 0
-        ? db.from('break_sessions').select('user_id,attendance_record_id').eq('organization_id', orgId).in('attendance_record_id', recordIds).is('end_at', null)
+        ? db.from('break_sessions').select('user_id,attendance_record_id,start_at,is_paid').eq('organization_id', orgId).in('attendance_record_id', recordIds).is('end_at', null)
         : Promise.resolve({ data: [], error: null }),
       missingUserIds.length > 0
         ? db.from('time_segments').select('user_id,local_date,type,start_at,end_at,duration_seconds,reason').eq('organization_id', orgId).eq('local_date', dateStr).in('user_id', missingUserIds)
@@ -1956,11 +1956,19 @@ export async function handleAttendanceAction(
         : Promise.resolve({ data: [], error: null }),
     ])
 
-    const activeBreaks = checked(activeBreaksRes) ?? []
+    const activeBreaks = (checked(activeBreaksRes) ?? []) as Array<{
+      user_id: string; attendance_record_id: string; start_at: string; is_paid: boolean
+    }>
     const desktopBreakTypes = (checked(breakTypesRes) ?? []) as Array<{ id: string; name: string; code: string; is_paid: boolean; max_duration_minutes: number }>
     const leaveMap = new Map((checked(leavesRes) ?? []).map(l => [l.user_id, l]))
     const isHoliday = (checked(holidaysRes) ?? []).length > 0
     const breakSet = new Set(activeBreaks.map(b => b.user_id))
+    const openBreaksByRecord = new Map<string, Array<{ start_at: string; is_paid: boolean }>>()
+    for (const b of activeBreaks) {
+      const list = openBreaksByRecord.get(b.attendance_record_id) ?? []
+      list.push({ start_at: b.start_at, is_paid: Boolean(b.is_paid) })
+      openBreaksByRecord.set(b.attendance_record_id, list)
+    }
     const defaultShiftRow = checked(defaultShiftRes) as FallbackShiftInfo | null
     const shiftMap = new Map<string, FallbackShiftInfo>()
     for (const a of (checked(assignmentsRes) ?? [])) {
@@ -1992,8 +2000,12 @@ export async function handleAttendanceAction(
 
     // Reconcile desktop tracking records for employees who checked in via Sky Track desktop app without a direct attendance_records row yet
     const desktopOnBreakUsers = new Set<string>()
+    const desktopSystemPausedUsers = new Set<string>()
     for (const [uid, devs] of devsByUser) {
-      if (devs.some(d => d.status === 'paused_manual')) desktopOnBreakUsers.add(uid)
+      const hasMonitoring = devs.some(d => d.status === 'monitoring')
+      const hasManualPause = devs.some(d => d.status === 'paused_manual')
+      if (hasManualPause) desktopOnBreakUsers.add(uid)
+      else if (!hasMonitoring && devs.some(d => d.status === 'paused_system')) desktopSystemPausedUsers.add(uid)
     }
     for (const emp of allOrgEmployeesList) {
       if (recMap.has(emp.user_id)) continue
@@ -2025,6 +2037,7 @@ export async function handleAttendanceAction(
     )
 
     const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
     const rows = employees.map(emp => {
       const rec = recMap.get(emp.user_id) ?? null
       const lv = leaveMap.get(emp.user_id) ?? null
@@ -2057,6 +2070,47 @@ export async function handleAttendanceAction(
         status = 'absent'
       }
 
+      const isOpenToday = Boolean(
+        dateStr === orgToday && rec && rec.check_in_at && !rec.check_out_at && status !== 'missing_checkout',
+      )
+      const isSystemPaused = Boolean(isOpenToday && !onBreak && desktopSystemPausedUsers.has(emp.user_id))
+
+      let grossMinutes = rec?.gross_minutes || 0
+      let totalBreakMinutes = rec?.total_break_minutes || 0
+      let paidBreakMinutes = rec?.paid_break_minutes || 0
+      let unpaidBreakMinutes = rec?.unpaid_break_minutes || 0
+      let netMinutes = rec?.net_minutes || 0
+
+      if (isOpenToday && rec?.check_in_at) {
+        const liveGrossSecs = diffSeconds(rec.check_in_at, nowIso)
+        let openTotalSecs = 0
+        let openPaidSecs = 0
+        let openUnpaidSecs = 0
+        if (rec.id) {
+          for (const ob of (openBreaksByRecord.get(rec.id) ?? [])) {
+            const secs = diffSeconds(ob.start_at, nowIso)
+            openTotalSecs += secs
+            if (ob.is_paid) openPaidSecs += secs
+            else openUnpaidSecs += secs
+          }
+        } else {
+          for (const seg of (segsByUser.get(emp.user_id) ?? [])) {
+            if (seg.type !== 'paused_manual' || seg.end_at) continue
+            const secs = diffSeconds(seg.start_at, nowIso)
+            const matched = desktopBreakTypes.length ? matchDesktopBreakType(seg.reason, desktopBreakTypes) : null
+            openTotalSecs += secs
+            if (matched?.is_paid) openPaidSecs += secs
+            else openUnpaidSecs += secs
+          }
+        }
+        grossMinutes = Math.floor(liveGrossSecs / 60)
+        totalBreakMinutes = (rec.total_break_minutes || 0) + Math.floor(openTotalSecs / 60)
+        paidBreakMinutes = (rec.paid_break_minutes || 0) + Math.floor(openPaidSecs / 60)
+        unpaidBreakMinutes = (rec.unpaid_break_minutes || 0) + Math.floor(openUnpaidSecs / 60)
+        const totalUnpaidSecs = (rec.unpaid_break_minutes || 0) * 60 + openUnpaidSecs
+        netMinutes = Math.floor(Math.max(0, liveGrossSecs - totalUnpaidSecs) / 60)
+      }
+
       return {
         user_id: emp.user_id,
         name: emp.name,
@@ -2067,11 +2121,11 @@ export async function handleAttendanceAction(
         scheduled_end_at: rec?.scheduled_end_at || null,
         check_in_at: rec?.check_in_at || null,
         check_out_at: rec?.check_out_at || null,
-        gross_minutes: rec?.gross_minutes || 0,
-        total_break_minutes: rec?.total_break_minutes || 0,
-        paid_break_minutes: rec?.paid_break_minutes || 0,
-        unpaid_break_minutes: rec?.unpaid_break_minutes || 0,
-        net_minutes: rec?.net_minutes || 0,
+        gross_minutes: grossMinutes,
+        total_break_minutes: totalBreakMinutes,
+        paid_break_minutes: paidBreakMinutes,
+        unpaid_break_minutes: unpaidBreakMinutes,
+        net_minutes: netMinutes,
         late_minutes: rec?.late_minutes || 0,
         early_departure_minutes: rec?.early_departure_minutes || 0,
         overtime_minutes: rec?.overtime_minutes || 0,
@@ -2079,6 +2133,7 @@ export async function handleAttendanceAction(
         is_late: rec?.is_late || false,
         is_early_departure: rec?.is_early_departure || false,
         on_break: onBreak,
+        is_paused: isSystemPaused,
         status,
         record_id: rec?.id || null,
       }
@@ -2094,8 +2149,9 @@ export async function handleAttendanceAction(
       on_leave: rows.filter(r => r.status === 'leave').length,
       holidays: rows.filter(r => r.status === 'holiday').length,
       weekly_offs: rows.filter(r => r.status === 'weekly_off').length,
-      currently_working: rows.filter(r => r.check_in_at && !r.check_out_at && !r.on_break && r.status !== 'missing_checkout').length,
+      currently_working: rows.filter(r => r.check_in_at && !r.check_out_at && !r.on_break && !r.is_paused && r.status !== 'missing_checkout').length,
       currently_on_break: rows.filter(r => r.on_break).length,
+      currently_paused: rows.filter(r => r.is_paused).length,
       missing_checkouts: rows.filter(r => r.status === 'missing_checkout').length,
       total_gross_minutes: rows.reduce((s, r) => s + r.gross_minutes, 0),
       total_net_minutes: rows.reduce((s, r) => s + r.net_minutes, 0),

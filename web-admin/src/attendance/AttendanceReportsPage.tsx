@@ -25,6 +25,7 @@ interface DailyRow {
   is_late: boolean;
   is_early_departure: boolean;
   on_break: boolean;
+  is_paused?: boolean;
   status: string;
 }
 
@@ -158,6 +159,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, view: r
       if (q && !r.name.toLowerCase().includes(q) && !r.email.toLowerCase().includes(q) && !r.department.toLowerCase().includes(q)) return false;
       if (statusFilter) {
         if (statusFilter === 'on_break') return Boolean(r.on_break);
+        if (statusFilter === 'paused') return Boolean(r.is_paused);
         if (statusFilter === 'late') return Boolean(r.is_late);
         if (r.status !== statusFilter) return false;
       }
@@ -242,6 +244,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, view: r
   function statusOf(r: DailyRow) {
     return getAttendanceStatusDisplay(r.status, {
       onBreak: r.on_break,
+      isPaused: r.is_paused,
       checkedIn: Boolean(r.check_in_at),
       checkedOut: Boolean(r.check_out_at),
       isToday: date === today,
@@ -328,6 +331,7 @@ export function AttendanceReportsPage({ token, organizationId, timezone, view: r
               <option value="half_day">Half Day</option>
               <option value="leave">Approved Leave</option>
               <option value="on_break">On Break</option>
+              <option value="paused">System Pause</option>
               <option value="late">Late Arrival</option>
               <option value="missing_checkout">Missing Check-Out</option>
             </select>

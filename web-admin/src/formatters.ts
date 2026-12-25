@@ -149,10 +149,13 @@ export interface AttendanceStatusDisplay {
  */
 export function getAttendanceStatusDisplay(
   status: string,
-  options?: { onBreak?: boolean; checkedIn?: boolean; checkedOut?: boolean; isToday?: boolean },
+  options?: { onBreak?: boolean; isPaused?: boolean; checkedIn?: boolean; checkedOut?: boolean; isToday?: boolean },
 ): AttendanceStatusDisplay {
   if (options?.onBreak) {
     return { label: 'On Break', tone: 'warning' };
+  }
+  if (options?.isPaused) {
+    return { label: 'System Pause', tone: 'neutral' };
   }
   if (options?.isToday && options.checkedIn && !options.checkedOut && status === 'present') {
     return { label: 'Currently Working', tone: 'positive' };
@@ -166,6 +169,9 @@ export function getAttendanceStatusDisplay(
       return { label: 'Currently Working', tone: 'positive' };
     case 'on_break':
       return { label: 'On Break', tone: 'warning' };
+    case 'paused_system':
+    case 'system_pause':
+      return { label: 'System Pause', tone: 'neutral' };
     case 'present':
       return { label: 'Present', tone: 'positive' };
     case 'absent':

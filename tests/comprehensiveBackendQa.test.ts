@@ -1470,4 +1470,97 @@ describe('Additional Helpers & Edge Cases', () => {
     const afterDelete = await ctx.callApi('list_break_types', {}, { token: ctx.adminAToken });
     expect(afterDelete.body.breakTypes.some((b: { id: string }) => b.id === customId)).toBe(false);
   });
+
+  it('computes live elapsed gross/break/net for open today shifts, flags paused_system, and rejects >100 segments', async () => {
+    const ctx = await setupMultiOrgHarness();
+    const todayIst = getLocalDate(new Date(), 'Asia/Kolkata');
+    const nowMs = Date.now();
+    const checkInIso = new Date(nowMs - 120 * 60_000).toISOString(); // 2h ago
+    const breakStartIso = new Date(nowMs - 30 * 60_000).toISOString(); // 30m ago
+
+    // Open check-in with an active unpaid manual break
+    const syncRes = await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-LIVE-1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'paused_manual',
+      monitoredSeconds: 5400,
+      manualPauseSeconds: 1800,
+      systemPauseSeconds: 0,
+      screenshotsCount: 2,
+      segments: [
+        { id: 'live-work-1', type: 'monitoring', start_at: checkInIso, end_at: breakStartIso, duration_seconds: 5400, reason: 'user_started' },
+        { id: 'live-brk-1', type: 'paused_manual', start_at: breakStartIso, end_at: null, duration_seconds: 1800, reason: 'user_paused', pause_reason: 'Lunch break' },
+      ],
+    }, { token: ctx.empAToken });
+    expect(syncRes.status).toBe(200);
+
+    const onBreakDaily = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
+    const breakRow = onBreakDaily.body.rows[0];
+    expect(breakRow.on_break).toBe(true);
+    expect(breakRow.is_paused).toBe(false);
+    expect(breakRow.gross_minutes).toBeGreaterThanOrEqual(119);
+    expect(breakRow.gross_minutes).toBeLessThanOrEqual(121);
+    expect(breakRow.total_break_minutes).toBeGreaterThanOrEqual(29);
+    expect(breakRow.total_break_minutes).toBeLessThanOrEqual(31);
+    expect(breakRow.net_minutes).toBeGreaterThanOrEqual(89);
+    expect(breakRow.net_minutes).toBeLessThanOrEqual(91);
+
+    // Transition to paused_system -> not counted as currently_working, flagged as is_paused & currently_paused
+    const pauseStartIso = new Date(nowMs - 10 * 60_000).toISOString();
+    const sysPauseSync = await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-LIVE-1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'paused_system',
+      monitoredSeconds: 5400,
+      manualPauseSeconds: 1200,
+      systemPauseSeconds: 600,
+      screenshotsCount: 2,
+      segments: [
+        { id: 'live-work-1', type: 'monitoring', start_at: checkInIso, end_at: breakStartIso, duration_seconds: 5400, reason: 'user_started' },
+        { id: 'live-brk-1', type: 'paused_manual', start_at: breakStartIso, end_at: pauseStartIso, duration_seconds: 1200, reason: 'user_paused', pause_reason: 'Lunch break' },
+        { id: 'live-sys-1', type: 'paused_system', start_at: pauseStartIso, end_at: null, duration_seconds: 600, reason: 'system_lock_or_sleep' },
+      ],
+    }, { token: ctx.empAToken });
+    expect(sysPauseSync.status).toBe(200);
+
+    const sysPausedDaily = await ctx.callApi('daily_attendance_report', { date: todayIst }, { token: ctx.adminAToken });
+    expect(sysPausedDaily.body.summary.currently_working).toBe(0);
+    expect(sysPausedDaily.body.summary.currently_paused).toBe(1);
+    expect(sysPausedDaily.body.summary.present).toBe(1);
+    expect(sysPausedDaily.body.rows[0].is_paused).toBe(true);
+    expect(sysPausedDaily.body.rows[0].on_break).toBe(false);
+    expect(sysPausedDaily.body.rows[0].gross_minutes).toBeGreaterThanOrEqual(119);
+    expect(sysPausedDaily.body.rows[0].total_break_minutes).toBeGreaterThanOrEqual(19);
+    expect(sysPausedDaily.body.rows[0].net_minutes).toBeGreaterThanOrEqual(99);
+
+    // Oversized segments batch (> 100) must fail with 400 rather than silently dropping segments
+    const tooManySegments = Array.from({ length: 101 }, (_, i) => ({
+      id: `seg-${i}`,
+      type: 'monitoring',
+      start_at: checkInIso,
+      end_at: checkInIso,
+      duration_seconds: 0,
+    }));
+    const oversizedRes = await ctx.callApi('desktop_sync', {
+      deviceId: 'DEV-LIVE-1',
+      deviceName: 'Alice-Laptop',
+      os: 'Windows 11',
+      localDate: todayIst,
+      timezone: 'Asia/Kolkata',
+      status: 'monitoring',
+      monitoredSeconds: 5400,
+      manualPauseSeconds: 1200,
+      systemPauseSeconds: 600,
+      screenshotsCount: 2,
+      segments: tooManySegments,
+    }, { token: ctx.empAToken });
+    expect(oversizedRes.status).toBe(400);
+    expect(oversizedRes.body.error).toMatch(/too many segments/i);
+  });
 });
