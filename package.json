@@ -18,11 +18,13 @@
     "dist:mac": "npm run build && electron-builder --mac",
     "dev:admin": "vite --config vite.admin.config.ts",
     "build:admin": "tsc -p tsconfig.admin.json && vite build --config vite.admin.config.ts",
+    "build:server": "tsup --config tsup.server.config.ts",
     "build:pages-branch": "npm run build:admin && node scripts/publish-branch-site.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
     "lucide-react": "^1.92.0",
+    "mysql2": "^3.27.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7"

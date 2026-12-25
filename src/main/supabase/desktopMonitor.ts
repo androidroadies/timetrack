@@ -40,8 +40,8 @@ declare const __BUILD_SUPABASE_KEY__: string | undefined;
 export function supabaseDesktopConfig() {
   const url = (process.env.SUPABASE_URL || (typeof __BUILD_SUPABASE_URL__ !== 'undefined' ? __BUILD_SUPABASE_URL__ : '') || '').replace(/\/$/, '');
   const key = process.env.SUPABASE_PUBLISHABLE_KEY || (typeof __BUILD_SUPABASE_KEY__ !== 'undefined' ? __BUILD_SUPABASE_KEY__ : '') || '';
-  if (url && !/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url))
-    throw new Error('SUPABASE_URL must be a Supabase HTTPS project URL or local development URL.');
+  if (url && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url))
+    throw new Error('SUPABASE_URL must be an HTTPS API URL or local development URL.');
   return { url, key, enabled: Boolean(url && key) };
 }
 

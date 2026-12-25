@@ -1,9 +1,12 @@
-const projectUrl = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) || 'https://kiwiwaulrwquokzukdsn.supabase.co').replace(/\/$/, '');
-const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) || 'sb_publishable_HgJdi1L-ZoZAZjVV5Uca7w_NevX4RYH';
-const apiBase = import.meta.env.DEV && import.meta.env.VITE_SUPABASE_URL ? '' : projectUrl;
+const customApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
+const projectUrl = (customApiUrl || (import.meta.env.VITE_SUPABASE_URL as string | undefined) || 'https://kiwiwaulrwquokzukdsn.supabase.co').replace(/\/$/, '');
+const key = customApiUrl
+  ? ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) || '')
+  : ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) || 'sb_publishable_HgJdi1L-ZoZAZjVV5Uca7w_NevX4RYH');
+const apiBase = import.meta.env.DEV && (import.meta.env.VITE_API_URL || import.meta.env.VITE_SUPABASE_URL) ? '' : projectUrl;
 const sessionKey = 'timetrack.admin.session';
 
-export const configured = Boolean(projectUrl && key);
+export const configured = Boolean(projectUrl && (customApiUrl || key));
 export type Session = {
   token: string;
   expires: string;
@@ -57,10 +60,14 @@ export function onApiUnauthorized(listener: () => void): () => void {
 }
 
 export async function api<T>(action: string, token?: string, data: Record<string, unknown> = {}): Promise<T> {
-  if (!configured) throw new Error('Supabase configuration is missing.');
+  if (!configured) throw new Error('API configuration is missing.');
   const response = await fetch(apiBase + '/functions/v1/admin-api', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', apikey: key!, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(key ? { apikey: key } : {}),
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
     body: JSON.stringify({ ...data, action }),
     cache: 'no-store',
     signal: action === 'live_screen' ? AbortSignal.timeout(10000) : undefined,

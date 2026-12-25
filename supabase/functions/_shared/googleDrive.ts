@@ -21,15 +21,21 @@ function pemToDer(pem: string): ArrayBuffer {
   return out.buffer
 }
 
+function readEnv(key: string): string | undefined {
+  if (typeof Deno !== 'undefined' && Deno?.env?.get) return Deno.env.get(key)
+  if (typeof process !== 'undefined' && process?.env) return process.env[key]
+  return undefined
+}
+
 export function isGoogleDriveConfigured(): boolean {
-  return Boolean(Deno.env.get('GOOGLE_SERVICE_ACCOUNT_JSON')?.trim())
+  return Boolean(readEnv('GOOGLE_SERVICE_ACCOUNT_JSON')?.trim())
 }
 
 export async function getGoogleDriveToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
     return cachedToken.token
   }
-  const rawJson = Deno.env.get('GOOGLE_SERVICE_ACCOUNT_JSON')
+  const rawJson = readEnv('GOOGLE_SERVICE_ACCOUNT_JSON')
   if (!rawJson) throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured')
   const sa = JSON.parse(rawJson) as ServiceAccount
   if (!sa.client_email || !sa.private_key) throw new Error('Invalid GOOGLE_SERVICE_ACCOUNT_JSON')

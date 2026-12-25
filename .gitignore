@@ -12,3 +12,6 @@ web-admin-dist/
 web-admin/.env.local
 .env.admin.local
 supabase/.temp/
+server/dist/
+server/.env
+storage/
